@@ -1,8 +1,8 @@
 class ApiConstant {
-  static const String baseUrl = "https://filmytell.com/ott/";
+  //static const String baseUrl = "https://filmytell.com/ott/";
 
-  // static const String baseUrl =
-  //     "http://ec2-13-201-27-141.ap-south-1.compute.amazonaws.com:8080/ott/";
+  static const String baseUrl =
+      "http://ec2-13-201-27-141.ap-south-1.compute.amazonaws.com:8080/ott/";
 
   static String legacyLogin = "${baseUrl}user/email/login2";
   static String sessionLogout = "${baseUrl}auth/session/logout";
@@ -18,6 +18,17 @@ class ApiConstant {
   static const String signedPlaybackUrl =
       "${baseUrl}anti-piracy/playback/signed-url";
   static String playbackAnalytics = "${baseUrl}anti-piracy/playback/analytics";
+
+  /// Completion-based attempt counting (opt-in; see PlaybackCompletionFeature).
+  /// Starts a new watch, or refreshes CDN credentials when [sessionId] is set.
+  static String completionSignedPlaybackUrl({String? sessionId}) =>
+      sessionId == null || sessionId.isEmpty
+          ? "${baseUrl}anti-piracy/playback/completion/signed-url"
+          : "${baseUrl}anti-piracy/playback/completion/signed-url"
+              "?sessionId=${Uri.encodeQueryComponent(sessionId)}";
+  static String completionPlaybackProgress(String sessionId) =>
+      "${baseUrl}anti-piracy/playback/completion/"
+      "${Uri.encodeComponent(sessionId)}/progress";
   static String currentWatermark = "${baseUrl}watermark/current";
   static String registration = '${baseUrl}user/RegisterUser';
 

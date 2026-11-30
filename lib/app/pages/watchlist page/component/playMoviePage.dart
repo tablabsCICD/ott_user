@@ -471,7 +471,14 @@ class _PlayMediaPageState extends State<PlayMediaPage>
         country: _resolvePlaybackCountryCode(),
         mediaLoader: _loadSecureMedia,
         pausePlayer: _pauseActivePlayer,
-        type: resolvedType);
+        type: resolvedType,
+        // Completion-based attempt counting (behind its own route switch)
+        // applies to movies, short films and series episodes on Android and
+        // iOS only; web keeps the legacy route.
+        completionCountingEligible: !kIsWeb &&
+            (resolvedType == 'EPISODE' ||
+                resolvedType == ContentType.movie ||
+                resolvedType == ContentType.shortFilm));
     _securePlaybackController = controller;
     controller.addListener(_onSecurePlaybackChanged);
     await controller.start();
@@ -1264,6 +1271,7 @@ class _PlayMediaPageState extends State<PlayMediaPage>
               'positionMs=${player.state.position.inMilliseconds}.',
         );
         if (isBuffering) {
+          _securePlaybackController?.flushCompletionProgress();
           _showControls(persist: true);
         } else if (player.state.playing) {
           _scheduleControlsAutoHide();
@@ -1426,6 +1434,10 @@ class _PlayMediaPageState extends State<PlayMediaPage>
           duration: androidValue.duration,
           isPlaying: androidValue.isPlaying && !androidValue.isBuffering,
         );
+        _securePlaybackController?.onPlaybackPosition(
+          androidValue.position,
+          isPlaying: androidValue.isPlaying && !androidValue.isBuffering,
+        );
       }
       if (androidValue.isPlaying &&
           (androidValue.position - _lastSavedPosition).inSeconds >= 15) {
@@ -1443,6 +1455,10 @@ class _PlayMediaPageState extends State<PlayMediaPage>
     _feedWatchTracker(
       position: state.position,
       duration: state.duration,
+      isPlaying: state.playing && !state.buffering,
+    );
+    _securePlaybackController?.onPlaybackPosition(
+      state.position,
       isPlaying: state.playing && !state.buffering,
     );
 
@@ -1472,7 +1488,16 @@ class _PlayMediaPageState extends State<PlayMediaPage>
         duration: duration,
       );
     }
-    unawaited(_securePlaybackController?.stop());
+    // Legacy route: identical to stop(). Completion route: the final progress
+    // (completed=true) is acknowledged before PLAYBACK_STOP; seeking to the
+    // end is not reported as a completion.
+    unawaited(_securePlaybackController?.completePlayback(
+      position: (androidValue?.isInitialized == true
+              ? androidValue!.position
+              : _player?.state.position) ??
+          Duration.zero,
+      duration: duration ?? Duration.zero,
+    ));
     if (_handlingEnd || !_isSeries) return;
     _handlingEnd = true;
     unawaited(_playNextEpisode());
@@ -1881,6 +1906,7 @@ class _PlayMediaPageState extends State<PlayMediaPage>
   }
 
   void _seekBy(Duration delta) {
+    _securePlaybackController?.flushCompletionProgress();
     _showControls();
     _seekIndicatorTimer?.cancel();
     setState(() {
@@ -2647,6 +2673,7 @@ class _PlayMediaPageState extends State<PlayMediaPage>
       Duration.zero;
 
   void _seekTo(Duration position) {
+    _securePlaybackController?.flushCompletionProgress();
     final youtubeController = _youtubeController;
     if (youtubeController != null) {
       youtubeController.seekTo(position);

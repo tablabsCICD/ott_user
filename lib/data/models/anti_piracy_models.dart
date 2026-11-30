@@ -120,6 +120,82 @@ class SignedPlaybackRequest {
         'platform': platform,
         'deviceIntegrity': deviceIntegrity.toJson(),
       };
+
+  /// Body for POST /anti-piracy/playback/completion/signed-url. The backend
+  /// uses its stored playback source and media duration, so playbackUrl is
+  /// omitted; every other field is identical to the legacy request.
+  Map<String, dynamic> toCompletionJson() =>
+      Map<String, dynamic>.of(toJson())..remove('playbackUrl');
+}
+
+/// Attempt counters returned by the completion-counting endpoints. The
+/// backend is the source of truth; null limits mean the title is unlimited.
+@immutable
+class PlaybackAttemptInfo {
+  const PlaybackAttemptInfo({
+    required this.maxAttempts,
+    required this.attemptsUsed,
+    required this.attemptsRemaining,
+  });
+
+  final int? maxAttempts;
+  final int? attemptsUsed;
+  final int? attemptsRemaining;
+
+  bool get isUnlimited => maxAttempts == null && attemptsRemaining == null;
+
+  /// Returns null when the response carries none of the attempt fields.
+  static PlaybackAttemptInfo? fromJson(Map<String, dynamic> json) {
+    if (!json.containsKey('maxAttempts') &&
+        !json.containsKey('attemptsUsed') &&
+        !json.containsKey('attemptsRemaining')) {
+      return null;
+    }
+    return PlaybackAttemptInfo(
+      maxAttempts: _asInt(json['maxAttempts']),
+      attemptsUsed: _asInt(json['attemptsUsed']),
+      attemptsRemaining: _asInt(json['attemptsRemaining']),
+    );
+  }
+
+  static int? _asInt(dynamic value) {
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value.trim());
+    return null;
+  }
+
+  @override
+  String toString() => 'PlaybackAttemptInfo(max=$maxAttempts, '
+      'used=$attemptsUsed, remaining=$attemptsRemaining)';
+}
+
+/// Response of POST /anti-piracy/playback/completion/{sessionId}/progress.
+@immutable
+class PlaybackCompletionProgressResponse {
+  const PlaybackCompletionProgressResponse({
+    required this.sessionId,
+    required this.durationMs,
+    required this.watchedMs,
+    required this.completed,
+    required this.attempts,
+  });
+
+  final String sessionId;
+  final int? durationMs;
+  final int? watchedMs;
+  final bool completed;
+  final PlaybackAttemptInfo? attempts;
+
+  factory PlaybackCompletionProgressResponse.fromJson(
+    Map<String, dynamic> json,
+  ) =>
+      PlaybackCompletionProgressResponse(
+        sessionId: (json['sessionId'] ?? '').toString(),
+        durationMs: PlaybackAttemptInfo._asInt(json['durationMs']),
+        watchedMs: PlaybackAttemptInfo._asInt(json['watchedMs']),
+        completed: json['completed'] == true,
+        attempts: PlaybackAttemptInfo.fromJson(json),
+      );
 }
 
 class SecureAudioTrack {
@@ -225,6 +301,7 @@ class SignedPlaybackResponse {
     this.audioTracks = const [],
     this.subtitleTracks = const [],
     String? cookieHeader,
+    this.attempts,
   }) : _cookieHeader = cookieHeader;
 
   static const cloudFrontSignedCookies = 'CLOUDFRONT_SIGNED_COOKIES';
@@ -245,6 +322,9 @@ class SignedPlaybackResponse {
   final List<SecureAudioTrack> audioTracks;
   final List<SecureSubtitleTrack> subtitleTracks;
   final String? _cookieHeader;
+
+  /// Only populated by the completion-counting route; null on the legacy one.
+  final PlaybackAttemptInfo? attempts;
 
   String get urlToPlay {
     final signed = signedUrl.trim();
@@ -419,6 +499,7 @@ class SignedPlaybackResponse {
         json['subtitleTracks'],
         SecureSubtitleTrack.fromJson,
       ).where((track) => track.isSupportedVtt).toList(growable: false),
+      attempts: PlaybackAttemptInfo.fromJson(json),
     );
   }
 }

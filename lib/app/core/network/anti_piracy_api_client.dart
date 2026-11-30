@@ -22,10 +22,22 @@ enum SecurePlaybackFailure {
 }
 
 class SecurePlaybackException implements Exception {
-  const SecurePlaybackException(this.failure, this.userMessage);
+  const SecurePlaybackException(
+    this.failure,
+    this.userMessage, {
+    this.statusCode,
+    this.code,
+  });
 
   final SecurePlaybackFailure failure;
   final String userMessage;
+
+  /// HTTP status of a rejected request (null for network/parse failures).
+  final int? statusCode;
+
+  /// Backend error code from the response body, upper-cased (for example
+  /// PLAYBACK_COMPLETION_LIMIT_REACHED). Null when the body carries none.
+  final String? code;
 
   bool get isTransient =>
       failure == SecurePlaybackFailure.network ||
@@ -37,6 +49,14 @@ class SecurePlaybackException implements Exception {
 }
 
 typedef AccessTokenProvider = Future<String?> Function();
+
+/// Backend error codes of the completion-based attempt-counting routes.
+const playbackCompletionDisabledCode = 'PLAYBACK_COMPLETION_DISABLED';
+const playbackCompletionSessionInactiveCode =
+    'PLAYBACK_COMPLETION_SESSION_INACTIVE';
+const playbackProgressTooEarlyCode = 'PLAYBACK_PROGRESS_TOO_EARLY';
+const playbackCompletionLimitReachedCode = 'PLAYBACK_COMPLETION_LIMIT_REACHED';
+const playbackDurationUnavailableCode = 'PLAYBACK_DURATION_UNAVAILABLE';
 
 class AntiPiracyApiClient {
   AntiPiracyApiClient({
@@ -132,6 +152,82 @@ class AntiPiracyApiClient {
       );
     }
   }
+
+  /// POST /anti-piracy/playback/completion/signed-url. Starts a new
+  /// completion-counted watch, or (with [sessionId]) refreshes only the CDN
+  /// credentials of that existing session without spending an attempt.
+  Future<SignedPlaybackResponse> createCompletionSignedPlayback(
+    SignedPlaybackRequest request, {
+    String? sessionId,
+  }) async {
+    SecurityDebugLog.event(
+      'API',
+      sessionId == null
+          ? 'Requesting a completion-counted playback session.'
+          : 'Refreshing CDN credentials of the completion-counted session.',
+    );
+    final response = await _completionRequest(
+      Uri.parse(ApiConstant.completionSignedPlaybackUrl(sessionId: sessionId)),
+      request.toCompletionJson(),
+    );
+    final decoded = _unwrapMap(_decode(response.body));
+    final returnedSessionId = (decoded['sessionId'] ?? '').toString().trim();
+    if (returnedSessionId.isEmpty && sessionId == null) {
+      // A completion session must be a real backend session; never synthesize.
+      throw SecurePlaybackException(
+        SecurePlaybackFailure.invalidResponse,
+        appL10n().msgSecurePlaybackNotPrepared,
+      );
+    }
+    try {
+      return SignedPlaybackResponse.fromJson(
+        {
+          ...decoded,
+          if (returnedSessionId.isEmpty && sessionId != null)
+            'sessionId': sessionId,
+        },
+        platform: request.platform,
+      );
+    } on FormatException {
+      throw SecurePlaybackException(
+        SecurePlaybackFailure.invalidResponse,
+        appL10n().msgSecurePlaybackNotPrepared,
+      );
+    }
+  }
+
+  /// POST /anti-piracy/playback/completion/{sessionId}/progress. [body] is
+  /// sent unchanged so that retries are byte-for-byte identical.
+  Future<PlaybackCompletionProgressResponse> sendCompletionProgress(
+    String sessionId,
+    Map<String, dynamic> body,
+  ) async {
+    final response = await _completionRequest(
+      Uri.parse(ApiConstant.completionPlaybackProgress(sessionId)),
+      body,
+    );
+    final raw = response.body.trim();
+    if (raw.isEmpty) {
+      return PlaybackCompletionProgressResponse(
+        sessionId: sessionId,
+        durationMs: null,
+        watchedMs: null,
+        completed: body['completed'] == true,
+        attempts: null,
+      );
+    }
+    return PlaybackCompletionProgressResponse.fromJson(
+      _unwrapMap(_decode(raw)),
+    );
+  }
+
+  /// Completion requests reuse the shared transport, JWT, timeout and
+  /// redacted logging. Rejections carry statusCode and backend code.
+  Future<http.Response> _completionRequest(
+    Uri uri,
+    Map<String, dynamic> body,
+  ) =>
+      _request('POST', uri, body: body);
 
   Future<void> sendAnalytics(PlaybackAnalyticsRequest request) async {
     await _request(
@@ -254,6 +350,13 @@ class AntiPiracyApiClient {
     if (path.endsWith('/anti-piracy/playback/signed-url')) {
       return 'signed playback';
     }
+    if (path.endsWith('/anti-piracy/playback/completion/signed-url')) {
+      return 'completion signed playback';
+    }
+    if (path.contains('/anti-piracy/playback/completion/') &&
+        path.endsWith('/progress')) {
+      return 'completion progress';
+    }
     if (path.endsWith('/anti-piracy/playback/analytics')) {
       return 'playback analytics';
     }
@@ -302,8 +405,17 @@ class AntiPiracyApiClient {
     );
   }
 
-  String _diagnosticEndpoint(Uri uri) =>
-      '${uri.scheme}://${uri.authority}${uri.path}';
+  String _diagnosticEndpoint(Uri uri) {
+    var path = uri.path;
+    // The completion progress path embeds the session ID; keep it redacted.
+    final progress =
+        RegExp(r'(/anti-piracy/playback/completion/)[^/]+(/progress)$');
+    path = path.replaceFirstMapped(
+      progress,
+      (match) => '${match.group(1)}<redacted>${match.group(2)}',
+    );
+    return '${uri.scheme}://${uri.authority}$path';
+  }
 
   dynamic _redactSensitiveFields(dynamic value) {
     if (value is List) {
@@ -334,11 +446,14 @@ class AntiPiracyApiClient {
   }
 
   SecurePlaybackException _mapStatus(int statusCode, String responseBody) {
+    final code = _errorCode(responseBody);
     switch (statusCode) {
       case 401:
         return SecurePlaybackException(
           SecurePlaybackFailure.unauthenticated,
           appL10n().playerSessionExpired,
+          statusCode: statusCode,
+          code: code,
         );
       case 403:
       case 409:
@@ -346,27 +461,72 @@ class AntiPiracyApiClient {
           return SecurePlaybackException(
             SecurePlaybackFailure.accessDenied,
             appL10n().sysPlaybackDeviceLimitReached,
+            statusCode: statusCode,
+            code: code,
+          );
+        }
+        if (code == playbackCompletionLimitReachedCode) {
+          return SecurePlaybackException(
+            SecurePlaybackFailure.accessDenied,
+            _backendMessage(responseBody) ?? appL10n().sysPlaybackNotAllowed,
+            statusCode: statusCode,
+            code: code,
           );
         }
         return SecurePlaybackException(
           SecurePlaybackFailure.accessDenied,
           appL10n().sysPlaybackNotAllowed,
+          statusCode: statusCode,
+          code: code,
         );
       case 404:
         return SecurePlaybackException(
           SecurePlaybackFailure.notFound,
           appL10n().sysPlaybackContentOrSessionNotFound,
+          statusCode: statusCode,
+          code: code,
         );
       case 429:
         return SecurePlaybackException(
           SecurePlaybackFailure.rateLimited,
           appL10n().sysPlaybackTooManyRequests,
+          statusCode: statusCode,
+          code: code,
         );
       default:
         return SecurePlaybackException(
           SecurePlaybackFailure.server,
           appL10n().msgSecurePlaybackNotPrepared,
+          statusCode: statusCode,
+          code: code,
         );
+    }
+  }
+
+  /// Backend error code from `code`, `errorCode` or `error`, upper-cased.
+  String? _errorCode(String body) {
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is! Map) return null;
+      final nested = decoded['error'];
+      final raw = decoded['code'] ??
+          decoded['errorCode'] ??
+          (nested is Map ? nested['code'] : nested);
+      final value = raw?.toString().trim().toUpperCase() ?? '';
+      return value.isEmpty ? null : value;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String? _backendMessage(String body) {
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is! Map) return null;
+      final value = decoded['message']?.toString().trim() ?? '';
+      return value.isEmpty ? null : value;
+    } catch (_) {
+      return null;
     }
   }
 
