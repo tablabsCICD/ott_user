@@ -2701,6 +2701,15 @@ class AppLocalizationsTa extends AppLocalizations {
       'பணம் செலுத்துதல் சரிபார்ப்பு தோல்வியடைந்தது. பணம் கழிக்கப்பட்டிருந்தால் ஆதரவைத் தொடர்பு கொள்ளவும்.';
 
   @override
+  String get walletPaymentVerificationPending =>
+      'Payment received. We are still confirming it and your wallet will be updated automatically. Please do not pay again for this recharge.';
+
+  @override
+  String walletPaymentNeedsSupport(String reference) {
+    return 'We could not confirm this payment automatically. If money was deducted, please contact support with reference $reference. Please do not pay again for this recharge.';
+  }
+
+  @override
   String get sysPaymentVerificationInvalidResponse =>
       'பணம் செலுத்துதல் சரிபார்ப்பு தவறான பதிலை அளித்தது. பணம் கழிக்கப்பட்டிருந்தால் ஆதரவைத் தொடர்பு கொள்ளவும்.';
 

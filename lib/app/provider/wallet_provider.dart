@@ -8,6 +8,7 @@ import 'package:ott/data/models/response/walletHistory.dart';
 import 'package:ott/data/models/user.dart';
 
 import '../core/network/api_helper.dart';
+import '../core/payment/razorpay/razorpay_wallet_verification.dart';
 import '../core/services/WalletService.dart';
 import '../core/utils/sharepreferences.dart';
 import 'baseProvider.dart';
@@ -16,9 +17,27 @@ import 'package:ott/app/core/utils/app_l10n.dart';
 class WalletProvider extends BaseProvider {
   WalletProvider({
     WalletService? walletService,
-  }) : _walletService = walletService ?? WalletService();
+    bool? clientCreditFallbackDisabled,
+    List<Duration>? balanceRefreshDelays,
+  })  : _walletService = walletService ?? WalletService(),
+        _clientCreditFallbackDisabledOverride = clientCreditFallbackDisabled,
+        _balanceRefreshDelays = balanceRefreshDelays ??
+            const [
+              Duration(seconds: 2),
+              Duration(seconds: 3),
+              Duration(seconds: 5),
+            ];
 
   final WalletService _walletService;
+  final bool? _clientCreditFallbackDisabledOverride;
+  final List<Duration> _balanceRefreshDelays;
+
+  /// Android never credits the wallet from the app: the backend's
+  /// verify-payment response is the authoritative credit. A delayed balance
+  /// is only refreshed again, never compensated with add-amount.
+  bool get _clientCreditFallbackDisabled =>
+      _clientCreditFallbackDisabledOverride ??
+      RazorpayWalletVerificationService.isSupportedPlatform;
   double _walletBalance = 0.0;
   List<Transactions> _transactionHistory = [];
 
@@ -81,6 +100,27 @@ class WalletProvider extends BaseProvider {
       final result = await refreshWalletData();
       if (result['success'] != true) {
         return result;
+      }
+
+      if (expectedAmount != null &&
+          _walletBalance + 0.01 < previousBalance + expectedAmount &&
+          _clientCreditFallbackDisabled) {
+        for (final delay in _balanceRefreshDelays) {
+          await Future.delayed(delay);
+          final retryResult = await refreshWalletData();
+          if (retryResult['success'] == true &&
+              _walletBalance + 0.01 >= previousBalance + expectedAmount) {
+            return {
+              'success': true,
+              'message': appL10n().walletRechargedSuccessfully,
+            };
+          }
+        }
+        // Verified by the backend; the balance view is just behind.
+        return {
+          'success': true,
+          'message': appL10n().msgWalletBalanceNotUpdatedYet,
+        };
       }
 
       if (expectedAmount != null &&

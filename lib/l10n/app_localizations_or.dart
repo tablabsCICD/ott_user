@@ -2669,6 +2669,15 @@ class AppLocalizationsOr extends AppLocalizations {
       'ପେମେଣ୍ଟ ଯାଞ୍ଚ ବିଫଳ ହେଲା। ଯଦି ଟଙ୍କା କଟିଯାଇଛି, ଦୟାକରି ସହାୟତା ଦଳ ସହ ଯୋଗାଯୋଗ କରନ୍ତୁ।';
 
   @override
+  String get walletPaymentVerificationPending =>
+      'Payment received. We are still confirming it and your wallet will be updated automatically. Please do not pay again for this recharge.';
+
+  @override
+  String walletPaymentNeedsSupport(String reference) {
+    return 'We could not confirm this payment automatically. If money was deducted, please contact support with reference $reference. Please do not pay again for this recharge.';
+  }
+
+  @override
   String get sysPaymentVerificationInvalidResponse =>
       'ପେମେଣ୍ଟ ଯାଞ୍ଚରୁ ଅବୈଧ ପ୍ରତିକ୍ରିୟା ଆସିଲା। ଯଦି ଟଙ୍କା କଟିଯାଇଛି, ଦୟାକରି ସହାୟତା ଦଳ ସହ ଯୋଗାଯୋଗ କରନ୍ତୁ।';
 

@@ -13,6 +13,7 @@ class PaymentResult {
     this.gateway,
     this.sessionId,
     this.cancelled = false,
+    this.pendingVerification = false,
   });
 
   /// Message used for a cancelled payment when the gateway gives no reason.
@@ -32,6 +33,11 @@ class PaymentResult {
   /// successful payment). A cancelled result is never verified.
   final bool cancelled;
 
+  /// True when Razorpay reported the payment but the backend has not yet
+  /// confirmed it (Android recoverable flow). Not a failure: the payment is
+  /// kept and verified again automatically.
+  final bool pendingVerification;
+
   Map<String, Object?> toMap() {
     return {
       'success': success,
@@ -43,6 +49,7 @@ class PaymentResult {
       if (gateway != null) 'gateway': gateway!.name,
       if (sessionId != null) 'sessionId': sessionId,
       'cancelled': cancelled,
+      if (pendingVerification) 'pendingVerification': true,
     };
   }
 

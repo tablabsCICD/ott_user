@@ -8,6 +8,7 @@ import 'package:ott/app/core/payment/models/payment_gateway_type.dart';
 import 'package:ott/app/core/payment/models/payment_order.dart';
 import 'package:ott/app/core/payment/models/payment_result.dart';
 import 'package:ott/app/core/payment/razorpay/razorpay_config.dart';
+import 'package:ott/app/core/payment/razorpay/razorpay_wallet_verification.dart';
 import 'package:ott/app/core/services/razorpay_web_checkout.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/data/models/user.dart';
@@ -18,12 +19,18 @@ class RazorpayPaymentService {
   RazorpayPaymentService({
     ApiHelper? apiHelper,
     LocalSharePreferences? preferences,
+    RazorpayWalletVerificationService? walletVerification,
   })  : _apiHelper = apiHelper ?? ApiHelper(),
         _preferences =
-            preferences ?? LocalSharePreferences.localSharePreferences;
+            preferences ?? LocalSharePreferences.localSharePreferences,
+        _walletVerification =
+            walletVerification ?? RazorpayWalletVerificationService.instance;
 
   final ApiHelper _apiHelper;
   final LocalSharePreferences _preferences;
+
+  /// Android only: persisted, retried and recoverable verification.
+  final RazorpayWalletVerificationService _walletVerification;
   Razorpay? _razorpay;
 
   static bool get isSupportedPlatform =>
@@ -35,6 +42,11 @@ class RazorpayPaymentService {
   PaymentOrder? _activeOrder;
   double? _activeAmount;
   int _activePlan = 0;
+
+  /// Amount of the active Razorpay order in integer paise. Taken from the
+  /// order returned by the backend (the amount actually charged), falling
+  /// back to the requested amount only when the order carries none.
+  int _activeAmountPaise = 0;
 
   Future<User?> _getUser() => _preferences.getUser();
 
@@ -301,6 +313,31 @@ class RazorpayPaymentService {
     }
 
     init();
+    if (RazorpayWalletVerificationService.isSupportedPlatform) {
+      final requestedPaise = (amount * 100).round();
+      _activeAmountPaise = order.amount > 0 ? order.amount : requestedPaise;
+      if (order.amount > 0 && order.amount != requestedPaise) {
+        if (kDebugMode) {
+          debugPrint(
+            '[WALLET_RECHARGE] ORDER_AMOUNT_MISMATCH order=${maskRazorpayId(order.orderId)} '
+            'orderPaise=${order.amount} requestedPaise=$requestedPaise; '
+            'the order amount (charged) is used for verification',
+          );
+        }
+      }
+      try {
+        await _walletVerification.recordCheckoutOpened(
+          orderId: order.orderId,
+          amountPaise: _activeAmountPaise,
+          userId: user!.id!,
+          plan: plan,
+        );
+      } catch (error) {
+        if (kDebugMode) {
+          debugPrint('[WALLET_RECHARGE] CHECKOUT_RECORD_FAILED ${error.runtimeType}');
+        }
+      }
+    }
     try {
       _razorpay!.open(options);
     } catch (error) {
@@ -389,12 +426,17 @@ class RazorpayPaymentService {
       return;
     }
 
-    if (order == null ||
-        amount == null ||
-        user?.id == null ||
-        response.orderId == null ||
-        response.paymentId == null ||
-        response.signature == null) {
+    final androidRecoverable =
+        RazorpayWalletVerificationService.isSupportedPlatform &&
+            order != null &&
+            user?.id != null;
+    if (!androidRecoverable &&
+        (order == null ||
+            amount == null ||
+            user?.id == null ||
+            response.orderId == null ||
+            response.paymentId == null ||
+            response.signature == null)) {
       completer.complete(
         PaymentResult(
           success: false,
@@ -405,12 +447,44 @@ class RazorpayPaymentService {
       return;
     }
 
+    if (RazorpayWalletVerificationService.isSupportedPlatform) {
+      // Persist first, then verify with timeout and bounded retries. An
+      // unresolved payment stays pending and is recovered later; it is
+      // never reported as success without backend confirmation.
+      try {
+        completer.complete(await _walletVerification.verifyCheckoutSuccess(
+          callbackOrderId: response.orderId,
+          paymentId: response.paymentId,
+          signature: response.signature,
+          expectedOrderId: order.orderId,
+          amountPaise: _activeAmountPaise,
+          userId: user!.id!,
+          plan: _activePlan,
+        ));
+      } catch (error) {
+        if (kDebugMode) {
+          debugPrint('[WALLET_RECHARGE] VERIFY_FLOW_ERROR ${error.runtimeType}');
+        }
+        if (!completer.isCompleted) {
+          completer.complete(PaymentResult(
+            success: false,
+            pendingVerification: true,
+            message: appL10n().walletPaymentVerificationPending,
+            orderId: response.orderId,
+            paymentId: response.paymentId,
+            gateway: PaymentGatewayType.razorpay,
+          ));
+        }
+      }
+      return;
+    }
+
     try {
       final result = await verifyPayment(
         razorPayOrderId: response.orderId!,
         transactionId: response.paymentId!,
         signature: response.signature!,
-        amount: amount,
+        amount: amount!,
         userId: user!.id!,
         plan: _activePlan,
       );
@@ -438,6 +512,10 @@ class RazorpayPaymentService {
 
     final cancelled = response.code == Razorpay.PAYMENT_CANCELLED ||
         PaymentResult.looksCancelled(response.message);
+    unawaited(_walletVerification.recordCheckoutClosed(
+      _activeOrder?.orderId,
+      reason: cancelled ? 'cancelled' : 'failed',
+    ));
     completer.complete(
       PaymentResult(
         success: false,
@@ -484,5 +562,6 @@ class RazorpayPaymentService {
     _activeOrder = null;
     _activeAmount = null;
     _activePlan = 0;
+    _activeAmountPaise = 0;
   }
 }

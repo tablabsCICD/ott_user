@@ -1268,6 +1268,19 @@
   "sysPaymentStripeCheckoutError": "Stripe checkout error.",
   "sysPaymentVerifiedSuccessfully": "Payment verified successfully.",
   "sysPaymentVerificationFailedContactSupport": "Payment verification failed. Please contact support if money was deducted.",
+  "walletPaymentVerificationPending": "Payment received. We are still confirming it and your wallet will be updated automatically. Please do not pay again for this recharge.",
+  "@walletPaymentVerificationPending": {
+    "description": "Shown when Razorpay reported a wallet recharge payment but backend verification is not yet confirmed; it is retried automatically."
+  },
+  "walletPaymentNeedsSupport": "We could not confirm this payment automatically. If money was deducted, please contact support with reference {reference}. Please do not pay again for this recharge.",
+  "@walletPaymentNeedsSupport": {
+    "description": "Shown when a wallet recharge payment could not be verified and needs support review.",
+    "placeholders": {
+      "reference": {
+        "type": "String"
+      }
+    }
+  },
   "sysPaymentVerificationInvalidResponse": "Payment verification returned an invalid response. Please contact support if money was deducted.",
   "sysPaymentConfigureRazorpayKey": "Configure your Razorpay key before using checkout.",
   "sysPaymentVerificationDataIncomplete": "Payment completed, but verification data is incomplete.",

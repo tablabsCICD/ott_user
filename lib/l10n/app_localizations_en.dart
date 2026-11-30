@@ -2642,6 +2642,15 @@ class AppLocalizationsEn extends AppLocalizations {
       'Payment verification failed. Please contact support if money was deducted.';
 
   @override
+  String get walletPaymentVerificationPending =>
+      'Payment received. We are still confirming it and your wallet will be updated automatically. Please do not pay again for this recharge.';
+
+  @override
+  String walletPaymentNeedsSupport(String reference) {
+    return 'We could not confirm this payment automatically. If money was deducted, please contact support with reference $reference. Please do not pay again for this recharge.';
+  }
+
+  @override
   String get sysPaymentVerificationInvalidResponse =>
       'Payment verification returned an invalid response. Please contact support if money was deducted.';
 

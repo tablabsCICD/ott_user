@@ -2686,6 +2686,15 @@ class AppLocalizationsTe extends AppLocalizations {
       'చెల్లింపు నిర్ధారణ విఫలమైంది. డబ్బు కట్ అయితే దయచేసి సపోర్ట్‌ను సంప్రదించండి.';
 
   @override
+  String get walletPaymentVerificationPending =>
+      'Payment received. We are still confirming it and your wallet will be updated automatically. Please do not pay again for this recharge.';
+
+  @override
+  String walletPaymentNeedsSupport(String reference) {
+    return 'We could not confirm this payment automatically. If money was deducted, please contact support with reference $reference. Please do not pay again for this recharge.';
+  }
+
+  @override
   String get sysPaymentVerificationInvalidResponse =>
       'చెల్లింపు నిర్ధారణ చెల్లని ప్రతిస్పందనను ఇచ్చింది. డబ్బు కట్ అయితే దయచేసి సపోర్ట్‌ను సంప్రదించండి.';
 

@@ -4821,6 +4821,18 @@ abstract class AppLocalizations {
   /// **'Payment verification failed. Please contact support if money was deducted.'**
   String get sysPaymentVerificationFailedContactSupport;
 
+  /// Shown when Razorpay reported a wallet recharge payment but backend verification is not yet confirmed; it is retried automatically.
+  ///
+  /// In en, this message translates to:
+  /// **'Payment received. We are still confirming it and your wallet will be updated automatically. Please do not pay again for this recharge.'**
+  String get walletPaymentVerificationPending;
+
+  /// Shown when a wallet recharge payment could not be verified and needs support review.
+  ///
+  /// In en, this message translates to:
+  /// **'We could not confirm this payment automatically. If money was deducted, please contact support with reference {reference}. Please do not pay again for this recharge.'**
+  String walletPaymentNeedsSupport(String reference);
+
   /// No description provided for @sysPaymentVerificationInvalidResponse.
   ///
   /// In en, this message translates to:

@@ -2656,6 +2656,15 @@ class AppLocalizationsBn extends AppLocalizations {
       'পেমেন্ট যাচাই ব্যর্থ হয়েছে। টাকা কেটে নেওয়া হলে অনুগ্রহ করে সহায়তা টিমের সাথে যোগাযোগ করুন।';
 
   @override
+  String get walletPaymentVerificationPending =>
+      'Payment received. We are still confirming it and your wallet will be updated automatically. Please do not pay again for this recharge.';
+
+  @override
+  String walletPaymentNeedsSupport(String reference) {
+    return 'We could not confirm this payment automatically. If money was deducted, please contact support with reference $reference. Please do not pay again for this recharge.';
+  }
+
+  @override
   String get sysPaymentVerificationInvalidResponse =>
       'পেমেন্ট যাচাই থেকে অবৈধ প্রতিক্রিয়া এসেছে। টাকা কেটে নেওয়া হলে অনুগ্রহ করে সহায়তা টিমের সাথে যোগাযোগ করুন।';
 

@@ -2664,6 +2664,15 @@ class AppLocalizationsAs extends AppLocalizations {
       'পেমেণ্ট যাচাই বিফল হ\'ল। ধন কটা হৈছে যদি অনুগ্ৰহ কৰি সহায়তা দলৰ সৈতে যোগাযোগ কৰক।';
 
   @override
+  String get walletPaymentVerificationPending =>
+      'Payment received. We are still confirming it and your wallet will be updated automatically. Please do not pay again for this recharge.';
+
+  @override
+  String walletPaymentNeedsSupport(String reference) {
+    return 'We could not confirm this payment automatically. If money was deducted, please contact support with reference $reference. Please do not pay again for this recharge.';
+  }
+
+  @override
   String get sysPaymentVerificationInvalidResponse =>
       'পেমেণ্ট যাচাইৰ পৰা অবৈধ সঁহাৰি আহিল। ধন কটা হৈছে যদি অনুগ্ৰহ কৰি সহায়তা দলৰ সৈতে যোগাযোগ কৰক।';
 

@@ -2655,6 +2655,15 @@ class AppLocalizationsNe extends AppLocalizations {
       'भुक्तानी प्रमाणीकरण असफल भयो। रकम कटौती भएको भए कृपया सहायता टोलीलाई सम्पर्क गर्नुहोस्।';
 
   @override
+  String get walletPaymentVerificationPending =>
+      'Payment received. We are still confirming it and your wallet will be updated automatically. Please do not pay again for this recharge.';
+
+  @override
+  String walletPaymentNeedsSupport(String reference) {
+    return 'We could not confirm this payment automatically. If money was deducted, please contact support with reference $reference. Please do not pay again for this recharge.';
+  }
+
+  @override
   String get sysPaymentVerificationInvalidResponse =>
       'भुक्तानी प्रमाणीकरणबाट अमान्य प्रतिक्रिया प्राप्त भयो। रकम कटौती भएको भए कृपया सहायता टोलीलाई सम्पर्क गर्नुहोस्।';
 

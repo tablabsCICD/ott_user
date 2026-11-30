@@ -2656,6 +2656,15 @@ class AppLocalizationsUr extends AppLocalizations {
       'ادائیگی کی تصدیق ناکام ہو گئی۔ اگر رقم کٹ گئی ہو تو براہ کرم سپورٹ سے رابطہ کریں۔';
 
   @override
+  String get walletPaymentVerificationPending =>
+      'Payment received. We are still confirming it and your wallet will be updated automatically. Please do not pay again for this recharge.';
+
+  @override
+  String walletPaymentNeedsSupport(String reference) {
+    return 'We could not confirm this payment automatically. If money was deducted, please contact support with reference $reference. Please do not pay again for this recharge.';
+  }
+
+  @override
   String get sysPaymentVerificationInvalidResponse =>
       'ادائیگی کی تصدیق سے غلط جواب موصول ہوا۔ اگر رقم کٹ گئی ہو تو براہ کرم سپورٹ سے رابطہ کریں۔';
 

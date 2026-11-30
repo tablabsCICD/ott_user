@@ -2648,6 +2648,15 @@ class AppLocalizationsGu extends AppLocalizations {
       'ચુકવણીની ચકાસણી નિષ્ફળ ગઈ. જો પૈસા કપાયા હોય તો કૃપા કરીને સપોર્ટનો સંપર્ક કરો.';
 
   @override
+  String get walletPaymentVerificationPending =>
+      'Payment received. We are still confirming it and your wallet will be updated automatically. Please do not pay again for this recharge.';
+
+  @override
+  String walletPaymentNeedsSupport(String reference) {
+    return 'We could not confirm this payment automatically. If money was deducted, please contact support with reference $reference. Please do not pay again for this recharge.';
+  }
+
+  @override
   String get sysPaymentVerificationInvalidResponse =>
       'ચુકવણીની ચકાસણીમાંથી અમાન્ય પ્રતિસાદ મળ્યો. જો પૈસા કપાયા હોય તો કૃપા કરીને સપોર્ટનો સંપર્ક કરો.';
 

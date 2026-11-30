@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:ott/app/core/constant/image_constant.dart';
+import 'package:ott/app/core/payment/razorpay/razorpay_wallet_verification.dart';
 import 'package:ott/app/core/services/DeepLinkService.dart';
 import 'package:ott/app/core/services/gift_deep_link_service.dart';
 import 'package:ott/app/core/services/session_manager.dart';
@@ -26,6 +27,7 @@ import 'package:ott/app/provider/bookmarkProvider.dart';
 import 'package:ott/app/provider/dashboardProvider.dart';
 import 'package:ott/app/provider/onboarding_tour_provider.dart';
 import 'package:ott/app/provider/themeProvider.dart';
+import 'package:ott/app/provider/wallet_provider.dart';
 import 'package:ott/app/widgets/feature_tour.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
 import 'package:ott/app/route/routes/web_navigation_routes.dart';
@@ -119,6 +121,12 @@ class _NavigationPageState extends State<NavigationPage> {
       if (!mounted) return;
       DeepLinkService.instance.consumePendingNavigation();
       GiftDeepLinkService.instance.checkAndProcessPendingGift(context);
+      // Android: retry wallet recharges whose Razorpay payment succeeded but
+      // backend verification was interrupted (also runs on app resume).
+      final walletProvider = context.read<WalletProvider>();
+      RazorpayWalletVerificationService.instance.startRecovery(
+        onRecovered: () => unawaited(walletProvider.refreshWalletData()),
+      );
       final tourProvider = context.read<OnboardingTourProvider>();
       if (widget.startAppTourOnHome) {
         tourProvider.replayTour(context: context);

@@ -2653,6 +2653,15 @@ class AppLocalizationsMr extends AppLocalizations {
       'पेमेंट पडताळणी अयशस्वी झाली. पैसे वजा झाले असल्यास कृपया सपोर्टशी संपर्क साधा.';
 
   @override
+  String get walletPaymentVerificationPending =>
+      'Payment received. We are still confirming it and your wallet will be updated automatically. Please do not pay again for this recharge.';
+
+  @override
+  String walletPaymentNeedsSupport(String reference) {
+    return 'We could not confirm this payment automatically. If money was deducted, please contact support with reference $reference. Please do not pay again for this recharge.';
+  }
+
+  @override
   String get sysPaymentVerificationInvalidResponse =>
       'पेमेंट पडताळणीकडून अवैध प्रतिसाद मिळाला. पैसे वजा झाले असल्यास कृपया सपोर्टशी संपर्क साधा.';
 

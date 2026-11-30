@@ -2659,6 +2659,15 @@ class AppLocalizationsPa extends AppLocalizations {
       'ਭੁਗਤਾਨ ਦੀ ਪੁਸ਼ਟੀ ਅਸਫਲ ਰਹੀ। ਜੇ ਪੈਸੇ ਕੱਟੇ ਗਏ ਹਨ ਤਾਂ ਕਿਰਪਾ ਕਰਕੇ ਸਹਾਇਤਾ ਨਾਲ ਸੰਪਰਕ ਕਰੋ।';
 
   @override
+  String get walletPaymentVerificationPending =>
+      'Payment received. We are still confirming it and your wallet will be updated automatically. Please do not pay again for this recharge.';
+
+  @override
+  String walletPaymentNeedsSupport(String reference) {
+    return 'We could not confirm this payment automatically. If money was deducted, please contact support with reference $reference. Please do not pay again for this recharge.';
+  }
+
+  @override
   String get sysPaymentVerificationInvalidResponse =>
       'ਭੁਗਤਾਨ ਪੁਸ਼ਟੀ ਤੋਂ ਅਵੈਧ ਜਵਾਬ ਮਿਲਿਆ। ਜੇ ਪੈਸੇ ਕੱਟੇ ਗਏ ਹਨ ਤਾਂ ਕਿਰਪਾ ਕਰਕੇ ਸਹਾਇਤਾ ਨਾਲ ਸੰਪਰਕ ਕਰੋ।';
 
