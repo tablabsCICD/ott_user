@@ -11,6 +11,7 @@ import 'package:http/http.dart' as http;
 import 'package:ott/app/core/utils/app_orientation.dart';
 import 'package:ott/app/core/network/anti_piracy_api_client.dart';
 import 'package:ott/app/core/services/anti_piracy_service.dart';
+import 'package:ott/app/core/utils/playback_watch_tracker.dart';
 import 'package:ott/app/core/utils/security_debug_log.dart';
 import 'package:ott/app/core/services/session_manager.dart';
 import 'package:ott/app/provider/secure_playback_controller.dart';
@@ -193,6 +194,19 @@ class _PlayMediaPageState extends State<PlayMediaPage>
   bool _loading = true;
   bool _hasPlaybackError = false;
   bool _handlingEnd = false;
+
+  /// Movie id, or the episode id for series; follows Play Next.
+  int? _viewMediaId;
+
+  /// View API at 75% actually watched; 100% completion detection. Each fires
+  /// once per playback session (see PlaybackWatchTracker).
+  late final PlaybackWatchTracker _watchTracker = PlaybackWatchTracker(
+    onViewThreshold: _recordView,
+    onFullyWatched: _onFullyWatched,
+    log: (tag, message) {
+      if (kDebugMode) debugPrint('[$tag] mediaId=$_viewMediaId $message');
+    },
+  );
   Duration _lastSavedPosition = Duration.zero;
   bool _wakelockEnabled = false;
   bool _isDisposed = false;
@@ -294,6 +308,7 @@ class _PlayMediaPageState extends State<PlayMediaPage>
     super.initState();
     _currentSeasonId = widget.seasonIndex;
     _currentEpisodeId = widget.episodeIndex;
+    _viewMediaId = _isSeries ? widget.episodeIndex : widget.content?.id;
     SecurityDebugLog.event(
       'ROUTE',
       'PlayMediaPage.initState reached from the Watch Movie route.',
@@ -354,22 +369,49 @@ class _PlayMediaPageState extends State<PlayMediaPage>
       'Calling secure playback preparation.',
     );
     await _preparePlayback();
-    if (!mounted || _isDisposed) return;
-
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && !_isDisposed) {
-        _addView();
-      }
-    });
+    // The View API is no longer sent on open: it is sent once 75% of the
+    // content has actually been watched (see _watchTracker).
   }
 
-  void _addView() {
-    if (widget.content?.id == null) return;
+  String get _watchSessionKey =>
+      '${_isSeries ? 'episode' : 'movie'}_${_viewMediaId ?? 'unknown'}';
 
-    context.read<PlayMediaProvider>().addView(
-          mediaId: _isSeries ? widget.episodeIndex! : widget.content!.id!,
-          isSeries: _isSeries,
-        );
+  /// View API: called once per session by _watchTracker at 75% watched.
+  void _recordView(PlaybackWatchSnapshot snapshot) {
+    final mediaId = _viewMediaId;
+    if (mediaId == null || !mounted || _isDisposed) return;
+    final provider = context.read<PlayMediaProvider>();
+    unawaited(provider.addView(mediaId: mediaId, isSeries: _isSeries).then(
+      (ok) {
+        if (kDebugMode) {
+          debugPrint('[VIEW_API] mediaId=$mediaId response success=$ok');
+        }
+      },
+    ));
+  }
+
+  /// 100% watched (end reached after watching the content). The backend has
+  /// no separate "number of attempts" endpoint: attempts are tracked in the
+  /// signed playback URL response (attemptsUsed / attemptsRemaining), so this
+  /// only logs until such an endpoint exists.
+  void _onFullyWatched(PlaybackWatchSnapshot snapshot) {
+    if (kDebugMode) {
+      debugPrint('[NUMBER_OF_ATTEMPTS] mediaId=$_viewMediaId 100% watched; '
+          'no client endpoint to call. $snapshot');
+    }
+  }
+
+  void _feedWatchTracker({
+    required Duration position,
+    required Duration duration,
+    required bool isPlaying,
+  }) {
+    _watchTracker.onProgress(
+      sessionKey: _watchSessionKey,
+      position: position,
+      duration: duration,
+      isPlaying: isPlaying,
+    );
   }
 
   Future<void> _preparePlayback() async {
@@ -656,6 +698,7 @@ class _PlayMediaPageState extends State<PlayMediaPage>
 
     _progressTimer?.cancel();
     await _disposePlayer(saveProgress: false);
+    _watchTracker.resetAnchor();
     if (_isDisposed || !mounted || token != _setupToken) return;
 
     final provider = context.read<PlayMediaProvider>();
@@ -745,6 +788,7 @@ class _PlayMediaPageState extends State<PlayMediaPage>
 
     _progressTimer?.cancel();
     await _disposePlayer(saveProgress: false);
+    _watchTracker.resetAnchor();
     if (_isDisposed || !mounted || token != _setupToken) return;
 
     await Future.delayed(const Duration(milliseconds: 250));
@@ -1271,6 +1315,11 @@ class _PlayMediaPageState extends State<PlayMediaPage>
 
     final nativeValue = _nativeNetworkPlayer?.value;
     if (nativeValue != null && nativeValue.isInitialized) {
+      _feedWatchTracker(
+        position: nativeValue.position,
+        duration: nativeValue.duration,
+        isPlaying: nativeValue.isPlaying && !nativeValue.isBuffering,
+      );
       if (nativeValue.isPlaying &&
           (nativeValue.position - _lastSavedPosition).inSeconds >= 15) {
         _saveProgress();
@@ -1289,6 +1338,11 @@ class _PlayMediaPageState extends State<PlayMediaPage>
     if (_player == null) return;
 
     final state = _player!.state;
+    _feedWatchTracker(
+      position: state.position,
+      duration: state.duration,
+      isPlaying: state.playing && !state.buffering,
+    );
 
     if (state.playing &&
         (state.position - _lastSavedPosition).inSeconds >= 15) {
@@ -1305,6 +1359,17 @@ class _PlayMediaPageState extends State<PlayMediaPage>
   }
 
   void _handlePlaybackCompleted() {
+    final nativeValue = _nativeNetworkPlayer?.value;
+    final duration = nativeValue?.isInitialized == true
+        ? nativeValue!.duration
+        : _player?.state.duration;
+    if (duration != null && duration > Duration.zero) {
+      _watchTracker.onCompleted(
+        sessionKey: _watchSessionKey,
+        position: duration,
+        duration: duration,
+      );
+    }
     unawaited(_securePlaybackController?.stop());
     if (_handlingEnd || !_isSeries) return;
     _handlingEnd = true;
@@ -1420,6 +1485,8 @@ class _PlayMediaPageState extends State<PlayMediaPage>
     }
 
     _handlingEnd = false;
+    // New episode = new view session.
+    _viewMediaId = next.episodeId;
     final nextUrl = next.videoUrl?.trim() ?? "";
     if (nextUrl.isEmpty) {
       _showPlaybackError();

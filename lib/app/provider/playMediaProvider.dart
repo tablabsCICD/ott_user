@@ -30,14 +30,15 @@ class PlayMediaProvider extends BaseProvider {
 
   // ================= ADD VIEW =================
 
-  Future<void> addView({
+  /// Records one view. Returns true when the backend accepted it (2xx).
+  Future<bool> addView({
     required int mediaId,
     required bool isSeries,
   }) async {
     try {
       final prefs = LocalSharePreferences();
       final user = await prefs.getUser();
-      if (user?.id == null) return;
+      if (user?.id == null) return false;
 
       final url = isSeries
           ? ApiConstant.addViewForEpisode(mediaId, user!.id!)
@@ -47,11 +48,13 @@ class PlayMediaProvider extends BaseProvider {
       // request consistent with the rest of the authenticated API calls by
       // attaching the stored bearer token and handling an expired session.
       final response = await ApiHelper().postApi(url);
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-
-      }
+      final ok = response.statusCode >= 200 && response.statusCode < 300;
+      log("[VIEW_API] ${isSeries ? 'episode' : 'movie'}=$mediaId "
+          "status=${response.statusCode} success=$ok");
+      return ok;
     } catch (e) {
       log("Add view error: $e");
+      return false;
     }
   }
 
