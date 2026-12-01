@@ -28,15 +28,23 @@ class AppleWalletRechargeScreen extends StatefulWidget {
 class _AppleWalletRechargeScreenState extends State<AppleWalletRechargeScreen> {
   bool _initialized = false;
   bool _isRefreshingWallet = false;
+  AppleIapService? _iapService;
 
   @override
   void initState() {
     super.initState();
+    _iapService = context.read<AppleIapService>()..attachScreen();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _initialized) return;
       _initialized = true;
       context.read<AppleIapService>().initialize();
     });
+  }
+
+  @override
+  void dispose() {
+    _iapService?.detachScreen();
+    super.dispose();
   }
 
   @override
@@ -72,6 +80,10 @@ class _AppleWalletRechargeScreenState extends State<AppleWalletRechargeScreen> {
                 const SizedBox(height: 12),
               ],
               _buildHeader(context, theme),
+              if (iapService.pendingTransactions.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                _buildPendingBanner(context, theme, iapService),
+              ],
               const SizedBox(height: 18),
               if (iapService.isLoadingProducts)
                 const Padding(
@@ -181,6 +193,85 @@ class _AppleWalletRechargeScreenState extends State<AppleWalletRechargeScreen> {
                       ),
                 ),
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Paid Apple transactions whose wallet credit is not yet confirmed.
+  Widget _buildPendingBanner(
+    BuildContext context,
+    ThemeData theme,
+    AppleIapService iapService,
+  ) {
+    final pending = iapService.pendingTransactions;
+    final needsSupport = pending.where((r) => r.requiresSupport).toList();
+    final color =
+        needsSupport.isNotEmpty ? theme.colorScheme.error : Colors.orange;
+    final amounts = {
+      for (final package in AppleIapService.packages)
+        package.productId: package.walletAmount,
+    };
+    final description = needsSupport.isNotEmpty
+        ? 'We could not confirm ${needsSupport.length == 1 ? 'a payment' : '${needsSupport.length} payments'} '
+            'automatically. Please contact Filmytell support with reference '
+            '${needsSupport.map((r) => r.transactionId).join(', ')}. '
+            'Do not pay again for the same pack.'
+        : 'Apple has received your payment of '
+            '${pending.map((r) => '\u20B9${amounts[r.productId] ?? ''}').join(', ')}. '
+            'We are confirming it with Filmytell and will add the credit '
+            'automatically. Please do not pay again.';
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                needsSupport.isNotEmpty
+                    ? Icons.support_agent
+                    : Icons.hourglass_top,
+                color: color,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  needsSupport.isNotEmpty
+                      ? 'Payment needs support'
+                      : 'Payment being confirmed',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (iapService.isRecovering)
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(description, style: theme.textTheme.bodySmall),
+          const SizedBox(height: 8),
+          Align(
+            alignment: AlignmentDirectional.centerEnd,
+            child: TextButton.icon(
+              onPressed: iapService.isBusy || iapService.isRecovering
+                  ? null
+                  : iapService.restorePurchases,
+              icon: const Icon(Icons.refresh, size: 18),
+              label: const Text('Check again'),
             ),
           ),
         ],

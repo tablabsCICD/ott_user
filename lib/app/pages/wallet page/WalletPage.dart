@@ -323,13 +323,6 @@ class _WalletPageState extends State<WalletPage> {
                                             : 'Credited',
                                         value: _formatMoney(creditedAmount),
                                       ),
-                                    if ((tx.settlementType ?? '')
-                                        .trim()
-                                        .isNotEmpty)
-                                      _HistoryMetric(
-                                        label: 'Settlement',
-                                        value: _formatLabel(tx.settlementType!),
-                                      ),
                                     if ((tx.paymentGateway ?? '')
                                         .trim()
                                         .isNotEmpty)

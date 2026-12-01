@@ -164,7 +164,34 @@ class _MyAppState extends State<MyApp> {
       if (!mounted) return;
       NotificationService.instance.consumePendingNavigation();
       DeepLinkService.instance.consumePendingNavigation();
+      _startAppleIapMonitoring();
     });
+  }
+
+  /// iOS only: listen for Apple wallet transactions app-wide so payments that
+  /// were not confirmed earlier (app closed, crash, offline) are recovered.
+  void _startAppleIapMonitoring() {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
+    final iapService = context.read<AppleIapService>();
+    final walletProvider = context.read<WalletProvider>();
+    iapService
+      ..onWalletCredited = () {
+        unawaited(walletProvider.refreshWalletData().then(
+              (_) {},
+              onError: (Object _) {},
+            ));
+      }
+      ..onBackgroundMessage = (message) {
+        final navigatorContext = navigatorKey.currentContext;
+        if (navigatorContext == null) return;
+        ScaffoldMessenger.maybeOf(navigatorContext)?.showSnackBar(
+          SnackBar(
+            content: Text('${message.title}: ${message.message}'),
+            duration: const Duration(seconds: 5),
+          ),
+        );
+      };
+    unawaited(iapService.startMonitoring());
   }
 
   @override

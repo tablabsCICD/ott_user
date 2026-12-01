@@ -42,6 +42,25 @@ class AppleIapWalletVerificationResult {
   final String? transactionId;
 }
 
+/// A failed Apple IAP verification call, classified for retry decisions.
+/// [message] may contain backend text and is for logs, not for users.
+class AppleIapVerificationException implements Exception {
+  const AppleIapVerificationException(
+    this.message, {
+    required this.reason,
+    required this.isTransient,
+    this.statusCode,
+  });
+
+  final String message;
+  final String reason;
+  final bool isTransient;
+  final int? statusCode;
+
+  @override
+  String toString() => message;
+}
+
 class WalletService {
   WalletService({
     ApiHelper? apiHelper,
@@ -188,9 +207,15 @@ class WalletService {
   }) async {
     final user = await _getUser();
     if (user?.id == null) {
-      throw Exception('User not found');
+      throw const AppleIapVerificationException(
+        'User not found',
+        reason: 'no_user',
+        isTransient: true,
+      );
     }
 
+    // Request contract unchanged. Network errors (SocketException,
+    // ClientException, TimeoutException) propagate and are retried.
     final response = await _apiHelper.postApiWithBody(
       ApiConstant.verifyAppleIapPurchase,
       {
@@ -202,14 +227,31 @@ class WalletService {
       },
     ).timeout(const Duration(seconds: 30));
 
-    final responseBody = jsonDecode(response.body);
+    Object? responseBody;
+    try {
+      responseBody = jsonDecode(response.body);
+    } on FormatException {
+      responseBody = null; // e.g. an HTML error page from a proxy
+    }
     final body = responseBody is Map<String, dynamic>
         ? responseBody
         : <String, dynamic>{};
 
-    if (response.statusCode != 200) {
-      throw Exception(
+    final statusCode = response.statusCode as int;
+    if (statusCode != 200) {
+      // Server errors, throttling and an expired session are temporary: the
+      // transaction stays unfinished and is retried. Other 4xx responses are
+      // treated as a rejection.
+      final transient = statusCode >= 500 ||
+          statusCode == 401 ||
+          statusCode == 403 ||
+          statusCode == 408 ||
+          statusCode == 429;
+      throw AppleIapVerificationException(
         body['message']?.toString() ?? 'Apple purchase verification failed',
+        statusCode: statusCode,
+        reason: 'http_$statusCode',
+        isTransient: transient,
       );
     }
 
@@ -270,10 +312,20 @@ class WalletService {
     );
 
     if (!result.success) {
-      throw Exception(result.message);
+      throw AppleIapVerificationException(
+        result.message,
+        statusCode: statusCode,
+        reason: 'not_verified',
+        isTransient: false,
+      );
     }
     if (result.transactionId != transactionId) {
-      throw Exception('Apple verification returned a different transaction');
+      throw AppleIapVerificationException(
+        'Apple verification returned a different transaction',
+        statusCode: statusCode,
+        reason: 'transaction_mismatch',
+        isTransient: false,
+      );
     }
 
     return result;
