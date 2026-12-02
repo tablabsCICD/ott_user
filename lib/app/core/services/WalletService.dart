@@ -1,7 +1,10 @@
+import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'dart:convert';
 
 import 'package:ott/app/core/constant/api_constant.dart';
 import 'package:ott/app/core/network/api_helper.dart';
+import 'package:ott/app/core/payment/razorpay/wallet_api_debug_log.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/data/models/response/getWalletAmount.dart';
 import 'package:ott/data/models/response/walletHistory.dart';
@@ -23,14 +26,52 @@ class WalletService {
 
   Future<User?> _getUser() => _preferences.getUser();
 
+  /// [ApiHelper.getApi] with a debug-console log of the exchange (debug
+  /// builds only; the token is masked). Behaviour is unchanged.
+  Future<dynamic> _loggedGet(String apiName, String url) async {
+    if (!kDebugMode) return _apiHelper.getApi(url);
+    final requestedAt = DateTime.now();
+    Map<String, String> headers = const {};
+    try {
+      headers = await _apiHelper.headersForDiagnostics();
+    } catch (_) {}
+    final stopwatch = Stopwatch()..start();
+    try {
+      final response = await _apiHelper.getApi(url);
+      WalletApiDebugLog.exchange(
+        apiName: apiName,
+        method: 'GET',
+        url: url,
+        requestedAt: requestedAt,
+        requestHeaders: headers,
+        response: response is http.Response ? response : null,
+        elapsed: stopwatch.elapsed,
+      );
+      return response;
+    } catch (error) {
+      WalletApiDebugLog.exchange(
+        apiName: apiName,
+        method: 'GET',
+        url: url,
+        requestedAt: requestedAt,
+        requestHeaders: headers,
+        elapsed: stopwatch.elapsed,
+        exception: error,
+      );
+      rethrow;
+    }
+  }
+
   Future<GetWalletAmountResponse> getBalance() async {
     final user = await _getUser();
     if (user?.id == null) {
       throw Exception('User not found');
     }
 
-    final response = await _apiHelper
-        .getApi(ApiConstant.getWalletBalanceByUserId(user!.id!));
+    final response = await _loggedGet(
+      'Wallet balance',
+      ApiConstant.getWalletBalanceByUserId(user!.id!),
+    );
     if (response.statusCode != 200) {
       throw Exception('Failed to fetch wallet balance');
     }
@@ -46,8 +87,10 @@ class WalletService {
       throw Exception('User not found');
     }
 
-    final response =
-        await _apiHelper.getApi(ApiConstant.walletHistory(user!.id!));
+    final response = await _loggedGet(
+      'Transaction history',
+      ApiConstant.walletHistory(user!.id!),
+    );
     if (response.statusCode != 200) {
       throw Exception('Failed to fetch wallet history');
     }

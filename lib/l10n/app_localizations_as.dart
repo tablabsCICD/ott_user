@@ -2673,6 +2673,27 @@ class AppLocalizationsAs extends AppLocalizations {
   }
 
   @override
+  String walletOrderFailedHttp(String status) {
+    return 'Wallet recharge could not start: the server returned error $status while creating the payment order. No money was deducted. Please try again later.';
+  }
+
+  @override
+  String get walletOrderFailedNetwork =>
+      'Wallet recharge could not start because the server could not be reached. Check your internet connection and try again. No money was deducted.';
+
+  @override
+  String get walletOrderFailedInvalid =>
+      'Wallet recharge could not start because the server returned an invalid payment order. No money was deducted.';
+
+  @override
+  String get walletOrderFailedSignIn =>
+      'Wallet recharge could not start because your session has expired. Please sign in again. No money was deducted.';
+
+  @override
+  String get walletPreviousPaymentPending =>
+      'Your previous wallet payment is still being confirmed. Your wallet will be updated automatically, so you do not need to pay again. Please try a new recharge after it completes.';
+
+  @override
   String get sysPaymentVerificationInvalidResponse =>
       'পেমেণ্ট যাচাইৰ পৰা অবৈধ সঁহাৰি আহিল। ধন কটা হৈছে যদি অনুগ্ৰহ কৰি সহায়তা দলৰ সৈতে যোগাযোগ কৰক।';
 

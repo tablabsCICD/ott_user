@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:ott/app/core/payment/payment_result_message.dart';
 import 'package:ott/l10n/app_localizations.dart';
@@ -492,6 +494,20 @@ class _WalletPageState extends State<WalletPage> {
         pageContext,
         result['message']?.toString() ?? lang.walletRechargedSuccessfully,
         isSuccess: result['success'] == true,
+      );
+    } else if (paymentResult is Map &&
+        paymentResult['pendingVerification'] == true) {
+      // Paid but not confirmed yet: it is verified again automatically.
+      // Refresh now in case the backend has already credited it.
+      unawaited(provider.refreshWalletData());
+      CustomToast.show(
+        pageContext,
+        paymentFailureMessage(
+          pageContext,
+          paymentResult,
+          fallback: lang.rechargeFailedTryAgain,
+        ),
+        isSuccess: false,
       );
     } else {
       CustomToast.show(

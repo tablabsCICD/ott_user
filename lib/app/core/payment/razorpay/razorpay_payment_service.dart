@@ -9,9 +9,12 @@ import 'package:ott/app/core/payment/models/payment_order.dart';
 import 'package:ott/app/core/payment/models/payment_result.dart';
 import 'package:ott/app/core/payment/razorpay/razorpay_config.dart';
 import 'package:ott/app/core/payment/razorpay/razorpay_wallet_verification.dart';
+import 'package:ott/app/core/payment/razorpay/wallet_api_debug_log.dart';
+import 'package:ott/app/core/payment/razorpay/wallet_order_diagnostics.dart';
 import 'package:ott/app/core/services/razorpay_web_checkout.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/data/models/user.dart';
+import 'package:http/http.dart' as http;
 import 'package:razorpay_flutter/razorpay_flutter.dart';
 import 'package:ott/app/core/utils/app_l10n.dart';
 
@@ -20,6 +23,7 @@ class RazorpayPaymentService {
     ApiHelper? apiHelper,
     LocalSharePreferences? preferences,
     RazorpayWalletVerificationService? walletVerification,
+    this.orderRequestTimeout = const Duration(seconds: 15),
   })  : _apiHelper = apiHelper ?? ApiHelper(),
         _preferences =
             preferences ?? LocalSharePreferences.localSharePreferences,
@@ -28,6 +32,9 @@ class RazorpayPaymentService {
 
   final ApiHelper _apiHelper;
   final LocalSharePreferences _preferences;
+
+  /// Timeout for each wallet order-creation request.
+  final Duration orderRequestTimeout;
 
   /// Android only: persisted, retried and recoverable verification.
   final RazorpayWalletVerificationService _walletVerification;
@@ -64,50 +71,143 @@ class RazorpayPaymentService {
     required double amount,
     required int userId,
   }) async {
-    final normalizedAmount =
-        amount == amount.truncateToDouble() ? amount.toInt() : amount;
-    final paiseAmount = (amount * 100).round();
-
-    final urls = <String>[
-      ApiConstant.createWalletOrder(amount, userId),
-      '${ApiConstant.baseUrl}api/razorpay/create-order?amount=$normalizedAmount&userId=$userId',
-      '${ApiConstant.baseUrl}api/razorpay/create-order?amount=$paiseAmount&customerId=$userId',
-      '${ApiConstant.baseUrl}api/razorpay/create-order?amount=$paiseAmount&userId=$userId',
-    ];
-
-    Object? lastError;
-    int? lastStatusCode;
-
-    for (final url in urls) {
-      try {
-        debugPrint('Attempting to create Razorpay order via: $url');
-        final postResponse = await _apiHelper.postApiWithoutAuthToken(url);
-        lastStatusCode = postResponse.statusCode;
-        debugPrint(
-          'POST response status: ${postResponse.statusCode}, body: ${postResponse.body}',
-        );
-        if (postResponse.statusCode == 200) {
-          final order = _tryParseOrder(postResponse.body);
-          if (order != null) return order;
-        }
-
-        final getResponse = await _apiHelper.getApi(url);
-        lastStatusCode = getResponse.statusCode;
-        if (getResponse.statusCode == 200) {
-          final order = _tryParseOrder(getResponse.body);
-          if (order != null) return order;
-        }
-      } catch (error) {
-        lastError = error;
-      }
-    }
-
-    if (lastError != null) {
-      throw Exception('Unable to create Razorpay order: $lastError');
-    }
-    throw Exception(
-      'Unable to create Razorpay order (status: ${lastStatusCode ?? 500}).',
+    // One authenticated request, amount always in rupees. The backend owns
+    // the order by the bearer token and returns the amount in paise. Never
+    // retry with a paise amount: the backend would read it as rupees.
+    final operatingSystem = kIsWeb
+        ? 'WEB'
+        : defaultTargetPlatform == TargetPlatform.android
+            ? 'Android'
+            : null;
+    final url = ApiConstant.createWalletOrder(
+      amount,
+      userId,
+      operatingSystem: operatingSystem,
     );
+    final expectedPaise = (amount * 100).round();
+    final attempts = <WalletOrderAttempt>[];
+
+    WalletOrderException failure(WalletOrderFailureKind kind,
+            {String? detail}) =>
+        WalletOrderException(
+          kind: kind,
+          attempts: attempts,
+          amountRupees:
+              amount == amount.truncateToDouble() ? amount.toInt() : amount,
+          currency: RazorpayConfig.defaultCurrency,
+          purpose: 'WALLET_RECHARGE',
+          operatingSystem: operatingSystem,
+          detail: detail,
+        );
+
+    // Creating an order is not idempotent, so a request the server may have
+    // processed (5xx, timeout) is never repeated automatically. GET is tried
+    // only when the server refused POST itself (404/405) and so created
+    // nothing.
+    final methods = <String>['POST', 'GET'];
+    for (var i = 0; i < methods.length; i++) {
+      final method = methods[i];
+      final attempt = WalletOrderAttempt(
+        attempt: i + 1,
+        method: method,
+        url: url,
+        requestedAt: DateTime.now(),
+        requestHeaders: sanitizeHeaders(await _safeHeaders()),
+      );
+      attempts.add(attempt);
+      _logOrder('ORDER_REQUEST attempt=${attempt.attempt} method=$method '
+          'url=$url amount=$amount currency=${RazorpayConfig.defaultCurrency} '
+          'purpose=WALLET_RECHARGE os=${operatingSystem ?? '-'} '
+          'token=${(attempt.requestHeaders['Authorization'] ?? '').isNotEmpty ? 'present' : 'missing'}');
+
+      final stopwatch = Stopwatch()..start();
+      final http.Response response;
+      try {
+        final sent =
+            method == 'POST' ? _apiHelper.postApi(url) : _apiHelper.getApi(url);
+        response = await sent.timeout(orderRequestTimeout) as http.Response;
+      } catch (error) {
+        attempt
+          ..respondedAt = DateTime.now()
+          ..duration = stopwatch.elapsed
+          ..exceptionType = error.runtimeType.toString()
+          ..exceptionMessage = error.toString();
+        _logOrder('ORDER_NO_RESPONSE attempt=${attempt.attempt} '
+            '${attempt.exceptionType}: ${attempt.exceptionMessage} '
+            'elapsedMs=${attempt.duration!.inMilliseconds}');
+        WalletApiDebugLog.exchange(
+          apiName: 'Create Razorpay order (attempt ${attempt.attempt})',
+          method: method,
+          url: url,
+          requestedAt: attempt.requestedAt,
+          requestHeaders: attempt.requestHeaders,
+          elapsed: attempt.duration,
+          exception: error,
+        );
+        throw failure(WalletOrderFailureKind.network);
+      }
+      attempt
+        ..respondedAt = DateTime.now()
+        ..duration = stopwatch.elapsed
+        ..statusCode = response.statusCode
+        ..responseHeaders = sanitizeHeaders(response.headers)
+        ..responseBody = truncateBody(response.body);
+      _logOrder('ORDER_RESPONSE attempt=${attempt.attempt} '
+          'http=${response.statusCode} '
+          'elapsedMs=${attempt.duration!.inMilliseconds} '
+          'headers=${attempt.responseHeaders} body=${attempt.responseBody}');
+      WalletApiDebugLog.exchange(
+        apiName: 'Create Razorpay order (attempt ${attempt.attempt})',
+        method: method,
+        url: url,
+        requestedAt: attempt.requestedAt,
+        requestHeaders: attempt.requestHeaders,
+        response: response,
+        elapsed: attempt.duration,
+        orderId: _tryParseOrder(response.body)?.orderId,
+      );
+
+      final status = response.statusCode;
+      if (status < 200 || status >= 300) {
+        final serverRefusedMethod = status == 404 || status == 405;
+        if (serverRefusedMethod && i < methods.length - 1) continue;
+        throw failure(WalletOrderException.kindForStatus(status));
+      }
+
+      final order = _tryParseOrder(response.body);
+      if (order == null) {
+        throw failure(WalletOrderFailureKind.invalidOrder,
+            detail: 'malformed or unsuccessful order response');
+      }
+      if (order.orderId.trim().isEmpty) {
+        throw failure(WalletOrderFailureKind.invalidOrder,
+            detail: 'no Razorpay order ID in the response');
+      }
+      if (order.amount > 0 && order.amount != expectedPaise) {
+        // Do not open Checkout for an amount the user did not choose.
+        throw failure(WalletOrderFailureKind.invalidOrder,
+            detail: 'order amount ${order.amount} paise does not match the '
+                'requested $expectedPaise paise');
+      }
+      _logOrder('ORDER_CREATED order=${maskRazorpayId(order.orderId)} '
+          'amountPaise=${order.amount}');
+      return order;
+    }
+    // Only reached when every method was refused with 404/405.
+    throw failure(WalletOrderFailureKind.requestRejected);
+  }
+
+  Future<Map<String, String>> _safeHeaders() async {
+    try {
+      return await _apiHelper.headersForDiagnostics();
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// Debug builds only; the token is never included (headers are sanitized).
+  static void _logOrder(String message) {
+    if (kDebugMode) debugPrint('[WALLET_RECHARGE] $message');
   }
 
   /// Creates a Razorpay order specifically for content/movie purchase with optional coupon and idempotency key.
@@ -360,29 +460,32 @@ class RazorpayPaymentService {
     required int userId,
     int plan = 0,
   }) async {
-    debugPrint(
-      'Payment verification request : ${ApiConstant.verifyWalletPayment}, body: ${{
-        'amount': amount,
-        'plan': plan,
-        'razorPayOrderId': razorPayOrderId,
-        'signature': signature,
-        'transactionId': transactionId,
-        'userId': userId,
-      }}',
-    );
+    final requestedAt = DateTime.now();
+    final stopwatch = Stopwatch()..start();
+    final requestBody = <String, dynamic>{
+      'amount': amount,
+      'plan': plan,
+      'razorPayOrderId': razorPayOrderId,
+      'signature': signature,
+      'transactionId': transactionId,
+      'userId': userId,
+    };
     final response = await _apiHelper.postApiWithBody(
       ApiConstant.verifyWalletPayment,
-      {
-        'amount': amount,
-        'plan': plan,
-        'razorPayOrderId': razorPayOrderId,
-        'signature': signature,
-        'transactionId': transactionId,
-        'userId': userId,
-      },
+      requestBody,
     );
-    debugPrint(
-      'Payment verification response status: ${response.statusCode}, body: ${response.body}',
+    // Debug builds only; the signature and token are masked.
+    WalletApiDebugLog.exchange(
+      apiName: 'Verify payment (wallet credit)',
+      method: 'POST',
+      url: ApiConstant.verifyWalletPayment,
+      requestedAt: requestedAt,
+      requestHeaders: await _safeHeaders(),
+      requestBody: requestBody,
+      response: response as http.Response,
+      elapsed: stopwatch.elapsed,
+      orderId: razorPayOrderId,
+      paymentId: transactionId,
     );
 
     final body = _decodeResponseBody(response.body);

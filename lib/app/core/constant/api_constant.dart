@@ -1,8 +1,8 @@
 class ApiConstant {
-  //static const String baseUrl = "https://filmytell.com/ott/";
+  static const String baseUrl = "https://filmytell.com/ott/";
 
-  static const String baseUrl =
-      "http://ec2-13-201-27-141.ap-south-1.compute.amazonaws.com:8080/ott/";
+  //static const String baseUrl =
+  //  "http://ec2-13-201-27-141.ap-south-1.compute.amazonaws.com:8080/ott/";
 
   static String legacyLogin = "${baseUrl}user/email/login2";
   static String sessionLogout = "${baseUrl}auth/session/logout";
@@ -123,13 +123,31 @@ class ApiConstant {
   static String legalDocumentUrls = "${baseUrl}api/legal/document-urls";
 
   static String addMoneyToWallet = "${baseUrl}add-amount";
-  static String createWalletOrder(double amount, int userId) {
+
+  /// Wallet recharge order. [amount] is in rupees; the backend returns the
+  /// order amount in paise. [operatingSystem] is `Android` or `WEB`.
+  static String createWalletOrder(
+    double amount,
+    int userId, {
+    String? operatingSystem,
+  }) {
     final normalizedAmount =
         amount == amount.truncateToDouble() ? amount.toInt() : amount;
-    return "${baseUrl}api/razorpay/create-order?amount=$normalizedAmount&customerId=$userId";
+    final query = <String, String>{
+      'amount': normalizedAmount.toString(),
+      'purpose': 'WALLET_RECHARGE',
+      'customerId': userId.toString(),
+      if (operatingSystem != null) 'operatingSystem': operatingSystem,
+    };
+    return "${baseUrl}api/razorpay/create-order?${Uri(queryParameters: query).query}";
   }
 
   static String verifyWalletPayment = "${baseUrl}api/razorpay/verify-payment";
+
+  static String walletRechargeStatus(String orderId) =>
+      "${baseUrl}api/razorpay/recharge-status?${Uri(queryParameters: {
+            'orderId': orderId
+          }).query}";
 
   static String createStripeCheckoutSession(double amount, int userId,
       {String currency = 'USD'}) {

@@ -4833,6 +4833,36 @@ abstract class AppLocalizations {
   /// **'We could not confirm this payment automatically. If money was deducted, please contact support with reference {reference}. Please do not pay again for this recharge.'**
   String walletPaymentNeedsSupport(String reference);
 
+  /// Wallet recharge order creation failed with an HTTP error status.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallet recharge could not start: the server returned error {status} while creating the payment order. No money was deducted. Please try again later.'**
+  String walletOrderFailedHttp(String status);
+
+  /// No description provided for @walletOrderFailedNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallet recharge could not start because the server could not be reached. Check your internet connection and try again. No money was deducted.'**
+  String get walletOrderFailedNetwork;
+
+  /// No description provided for @walletOrderFailedInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallet recharge could not start because the server returned an invalid payment order. No money was deducted.'**
+  String get walletOrderFailedInvalid;
+
+  /// No description provided for @walletOrderFailedSignIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallet recharge could not start because your session has expired. Please sign in again. No money was deducted.'**
+  String get walletOrderFailedSignIn;
+
+  /// No description provided for @walletPreviousPaymentPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Your previous wallet payment is still being confirmed. Your wallet will be updated automatically, so you do not need to pay again. Please try a new recharge after it completes.'**
+  String get walletPreviousPaymentPending;
+
   /// No description provided for @sysPaymentVerificationInvalidResponse.
   ///
   /// In en, this message translates to:

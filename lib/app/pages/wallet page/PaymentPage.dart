@@ -1,4 +1,11 @@
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:ott/app/core/payment/razorpay/razorpay_wallet_verification.dart';
+import 'package:ott/app/core/payment/razorpay/wallet_api_debug_log.dart';
+import 'package:ott/app/core/payment/razorpay/wallet_order_diagnostics.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:ott/app/core/services/PaymentService.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
@@ -85,6 +92,26 @@ class _PaymentPageState extends State<PaymentPage> {
 
       final isRazorpay = PaymentGatewaySelector.isIndia(country);
 
+      if (isRazorpay && RazorpayWalletVerificationService.isSupportedPlatform) {
+        // Android: never ask for a second payment while an earlier one
+        // that Razorpay already took is still being credited.
+        final unresolved = await RazorpayWalletVerificationService.instance
+            .unresolvedPaymentFor(user!.id!);
+        if (!mounted) return;
+        if (unresolved != null) {
+          _finish(
+            PaymentResult(
+              success: false,
+              pendingVerification: true,
+              message: lang.walletPreviousPaymentPending,
+              orderId: unresolved.orderId,
+              paymentId: unresolved.paymentId,
+            ),
+          );
+          return;
+        }
+      }
+
       setState(() {
         _status = isRazorpay
             ? lang.payCreatingRazorpayOrder
@@ -116,6 +143,20 @@ class _PaymentPageState extends State<PaymentPage> {
       );
 
       _finish(result);
+    } on WalletOrderException catch (error) {
+      // Order creation failed: checkout was never opened. Keep the HTTP
+      // status; the full report goes to the debug console only.
+      if (kDebugMode) {
+        final report = await _buildDebugReport(error);
+        if (report != null) WalletApiDebugLog.block(report);
+      }
+      _finish(
+        PaymentResult(
+          success: false,
+          message: _orderFailureMessage(lang, error),
+          errorCode: error.httpStatus,
+        ),
+      );
     } catch (error) {
       _finish(
         PaymentResult(
@@ -125,6 +166,45 @@ class _PaymentPageState extends State<PaymentPage> {
       );
     } finally {
       _checkoutStarted = false;
+    }
+  }
+
+  String _orderFailureMessage(
+    AppLocalizations lang,
+    WalletOrderException error,
+  ) {
+    switch (error.kind) {
+      case WalletOrderFailureKind.network:
+        return lang.walletOrderFailedNetwork;
+      case WalletOrderFailureKind.invalidOrder:
+        return lang.walletOrderFailedInvalid;
+      case WalletOrderFailureKind.authentication:
+        return lang.walletOrderFailedSignIn;
+      case WalletOrderFailureKind.requestRejected:
+      case WalletOrderFailureKind.backendError:
+      case WalletOrderFailureKind.upstreamOrGateway:
+        return lang.walletOrderFailedHttp('${error.httpStatus ?? '-'}');
+    }
+  }
+
+  Future<String?> _buildDebugReport(WalletOrderException error) async {
+    try {
+      var appVersion = 'unknown';
+      try {
+        final info = await PackageInfo.fromPlatform();
+        appVersion = '${info.version} (build ${info.buildNumber})';
+      } catch (_) {}
+      final platform = kIsWeb ? 'Web' : Platform.operatingSystem;
+      final device = kIsWeb
+          ? 'Browser'
+          : '${Platform.operatingSystem} ${Platform.operatingSystemVersion}';
+      return error.buildReport(
+        appVersion: appVersion,
+        platform: platform,
+        device: device,
+      );
+    } catch (_) {
+      return null;
     }
   }
 
