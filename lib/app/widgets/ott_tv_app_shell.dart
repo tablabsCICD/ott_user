@@ -122,13 +122,13 @@ class _OttTvAppShellState extends State<OttTvAppShell> {
       shortcuts: tvMode
           ? const <ShortcutActivator, Intent>{
               SingleActivator(LogicalKeyboardKey.arrowUp):
-                  DirectionalFocusIntent(TraversalDirection.up),
+                  TvMoveFocusIntent(TraversalDirection.up),
               SingleActivator(LogicalKeyboardKey.arrowDown):
-                  DirectionalFocusIntent(TraversalDirection.down),
+                  TvMoveFocusIntent(TraversalDirection.down),
               SingleActivator(LogicalKeyboardKey.arrowLeft):
-                  DirectionalFocusIntent(TraversalDirection.left),
+                  TvMoveFocusIntent(TraversalDirection.left),
               SingleActivator(LogicalKeyboardKey.arrowRight):
-                  DirectionalFocusIntent(TraversalDirection.right),
+                  TvMoveFocusIntent(TraversalDirection.right),
               SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
               SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
               SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
@@ -141,6 +141,7 @@ class _OttTvAppShellState extends State<OttTvAppShell> {
           : const <ShortcutActivator, Intent>{},
       child: Actions(
         actions: <Type, Action<Intent>>{
+          TvMoveFocusIntent: TvMoveFocusAction(),
           DismissIntent: CallbackAction<DismissIntent>(
             onInvoke: (_) {
               _dismissKeyboardOrRoute();
@@ -264,4 +265,59 @@ ThemeData tvFocusTheme(ThemeData theme) {
       style: withRing(theme.iconButtonTheme.style),
     ),
   );
+}
+
+/// D-pad / arrow key focus movement for TV.
+///
+/// Flutter's [DirectionalFocusIntent] is resolved by a text field's own
+/// action (which does nothing), so a remote could never leave a plain
+/// TextField with the arrows. This intent is only handled here:
+/// - Up / Down always move focus (also out of text fields).
+/// - Left / Right move focus, except inside a text field where the caret is
+///   not yet at the start / end: then the key is left to text editing.
+class TvMoveFocusIntent extends Intent {
+  const TvMoveFocusIntent(this.direction);
+
+  final TraversalDirection direction;
+}
+
+class TvMoveFocusAction extends ContextAction<TvMoveFocusIntent> {
+  static EditableTextState? _editingText() {
+    final focusContext = FocusManager.instance.primaryFocus?.context;
+    if (focusContext == null) return null;
+    if (focusContext is StatefulElement &&
+        focusContext.state is EditableTextState) {
+      return focusContext.state as EditableTextState;
+    }
+    return focusContext.findAncestorStateOfType<EditableTextState>();
+  }
+
+  @override
+  bool isEnabled(TvMoveFocusIntent intent, [BuildContext? context]) {
+    final editing = _editingText();
+    if (editing == null) return true;
+    final value = editing.textEditingValue;
+    final selection = value.selection;
+    if (!selection.isValid || !selection.isCollapsed) return true;
+    switch (intent.direction) {
+      case TraversalDirection.left:
+        return selection.baseOffset <= 0;
+      case TraversalDirection.right:
+        return selection.baseOffset >= value.text.length;
+      case TraversalDirection.up:
+      case TraversalDirection.down:
+        return true;
+    }
+  }
+
+  // When disabled, the key falls through to text editing (caret movement).
+  @override
+  bool consumesKey(TvMoveFocusIntent intent) => true;
+
+  @override
+  void invoke(TvMoveFocusIntent intent, [BuildContext? context]) {
+    final node = FocusManager.instance.primaryFocus;
+    if (node == null) return;
+    node.focusInDirection(intent.direction);
+  }
 }

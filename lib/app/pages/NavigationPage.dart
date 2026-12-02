@@ -56,6 +56,9 @@ class _NavigationPageState extends State<NavigationPage> {
   bool _isExitDialogOpen = false;
   bool _isSidebarExpanded = false;
   Widget? _profileDetail;
+  // Nested navigator of the open profile detail (Back pops inside it first).
+  final GlobalKey<NavigatorState> _profileDetailNavigatorKey =
+      GlobalKey<NavigatorState>();
   String? _profileDetailTitle;
   late String _homeContentType;
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
@@ -81,6 +84,7 @@ class _NavigationPageState extends State<NavigationPage> {
         final detail = _profileDetail;
         if (detail != null) {
           return ProfileDetailShell(
+            navigatorKey: _profileDetailNavigatorKey,
             title: _profileDetailTitle ?? AppLocalizations.of(context)!.profile,
             onBack: _closeProfileDetail,
             child: detail,
@@ -310,6 +314,10 @@ class _NavigationPageState extends State<NavigationPage> {
     }
 
     if (_currentIndex == 5 && _profileDetail != null) {
+      // One page back inside the section (e.g. notification detail ->
+      // notification list); the section's root entry closes it.
+      final nested = _profileDetailNavigatorKey.currentState;
+      if (nested != null && await nested.maybePop()) return;
       _closeProfileDetail();
       return;
     }

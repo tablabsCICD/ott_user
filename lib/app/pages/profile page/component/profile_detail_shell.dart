@@ -9,32 +9,51 @@ class ProfileDetailShell extends StatefulWidget {
     required this.title,
     required this.onBack,
     required this.child,
+    this.navigatorKey,
   });
 
   final String title;
   final VoidCallback onBack;
   final Widget child;
 
+  /// Key of the section's nested navigator, so the app-level Back handler
+  /// can go back one page inside the section before closing it.
+  final GlobalKey<NavigatorState>? navigatorKey;
+
   @override
   State<ProfileDetailShell> createState() => _ProfileDetailShellState();
 }
 
 class _ProfileDetailShellState extends State<ProfileDetailShell> {
+  late final GlobalKey<NavigatorState> _nestedNavigatorKey =
+      widget.navigatorKey ?? GlobalKey<NavigatorState>();
+
+  /// Back goes one page back inside this section (e.g. Gifted Movies ->
+  /// Gift Details) before closing the section itself. The nested root
+  /// route's local history entry calls [ProfileDetailShell.onBack] once
+  /// there is nothing left to pop.
+  Future<void> _handleBack() async {
+    final nested = _nestedNavigatorKey.currentState;
+    if (nested != null && await nested.maybePop()) return;
+    widget.onBack();
+  }
+
   @override
   Widget build(BuildContext context) {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, result) {
-        if (!didPop) widget.onBack();
+        if (!didPop) _handleBack();
       },
       child: CallbackShortcuts(
         bindings: {
-          const SingleActivator(LogicalKeyboardKey.escape): widget.onBack,
-          const SingleActivator(LogicalKeyboardKey.goBack): widget.onBack,
-          const SingleActivator(LogicalKeyboardKey.browserBack): widget.onBack,
+          const SingleActivator(LogicalKeyboardKey.escape): _handleBack,
+          const SingleActivator(LogicalKeyboardKey.goBack): _handleBack,
+          const SingleActivator(LogicalKeyboardKey.browserBack): _handleBack,
         },
         child: FocusTraversalGroup(
           child: Navigator(
+            key: _nestedNavigatorKey,
             onGenerateRoute: (_) => MaterialPageRoute<void>(
               builder: (_) => _ProfileDetailRouteBody(
                 onBack: widget.onBack,
