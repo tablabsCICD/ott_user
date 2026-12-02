@@ -11,6 +11,7 @@ import 'package:ott/device/utils/ResponsiveWidget.dart';
 import 'package:ott/l10n/app_localizations.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
+import 'package:ott/app/widgets/filmytell_app_bar.dart';
 
 class HelpSupportPage extends StatefulWidget {
   const HelpSupportPage({super.key});
@@ -54,13 +55,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
-      appBar: AppBar(
-        centerTitle: true,
-        backgroundColor: theme.primaryColor,
-        foregroundColor: Colors.white,
-        title: Text(lang.helpAndSupport,
-            style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
-      ),
+      appBar: FilmytellAppBar.main(title: lang.helpAndSupport),
       body: Consumer<TicketProvider>(
         builder: (context, provider, child) {
           final maxWidth = ResponsiveWidget.isMobile(context) ? 620.0 : 760.0;
@@ -101,7 +96,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
                         final query = provider.ticketList[index];
                         final ticketDate = provider.ticketList[index].date;
                         final formattedDate = ticketDate == null
-                            ? 'Date unavailable'
+                            ? AppLocalizations.of(context)!.helpDateUnavailable
                             : DateFormat('dd MMM yyyy, hh:mm a').format(
                                 DateTime.fromMillisecondsSinceEpoch(ticketDate),
                               );
@@ -171,7 +166,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
 
     CustomToast.show(
       context,
-      result['message']?.toString() ?? 'Something went wrong',
+      result['message']?.toString() ?? AppLocalizations.of(context)!.authSomethingWentWrong,
       isSuccess: result['success'] == true,
     );
 
@@ -186,14 +181,14 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
     int ticketId,
   ) async {
     final shouldDelete = await _showDeleteTicketDialog(theme);
-    if (shouldDelete != true || !context.mounted) return;
+    if (shouldDelete != true || !mounted) return;
 
     final result = await provider.deleteTicket(ticketId);
-    if (!context.mounted) return;
+    if (!mounted) return;
 
     CustomToast.show(
       context,
-      result['message']?.toString() ?? 'Something went wrong',
+      result['message']?.toString() ?? AppLocalizations.of(context)!.authSomethingWentWrong,
       isSuccess: result['success'] == true,
     );
   }
@@ -205,7 +200,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
       child: OttTvFocus(
         borderRadius: 16,
         scale: 1.02,
-        semanticLabel: "App Tour",
+        semanticLabel: AppLocalizations.of(context)!.profileAppTour,
         onTap: _replayAppTour,
         child: ListTile(
           contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -214,14 +209,14 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
             child: Icon(Icons.tour_rounded, color: theme.primaryColor),
           ),
           title: Text(
-            'App Tour',
+            AppLocalizations.of(context)!.profileAppTour,
             style: TextStyle(
               color: theme.canvasColor,
               fontWeight: FontWeight.w800,
             ),
           ),
           subtitle: Text(
-            'Replay the quick guide to important app features.',
+            AppLocalizations.of(context)!.helpAppTourSubtitle,
             style: TextStyle(color: theme.canvasColor.withOpacity(0.68)),
           ),
           trailing: Icon(Icons.arrow_forward_ios_rounded,
@@ -245,7 +240,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                "Raise a Ticket",
+                AppLocalizations.of(context)!.helpRaiseTicket,
                 style: TextStyle(
                   color: theme.canvasColor,
                   fontSize: 16,
@@ -264,10 +259,10 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
                 validator: (value) {
                   final query = value?.trim() ?? '';
                   if (query.isEmpty) {
-                    return 'Please enter your query';
+                    return AppLocalizations.of(context)!.helpPleaseEnterQuery;
                   }
                   if (query.length < 10) {
-                    return 'Please enter at least 10 characters';
+                    return AppLocalizations.of(context)!.helpQueryMinLength;
                   }
                   return null;
                 },
@@ -294,7 +289,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                "Attachment added",
+                                AppLocalizations.of(context)!.helpAttachmentAdded,
                                 style: TextStyle(
                                   color: theme.canvasColor,
                                   fontWeight: FontWeight.w600,
@@ -309,7 +304,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
                                   icon: Icon(Icons.delete,
                                       color: theme.primaryColor),
                                   label: Text(
-                                    'Remove',
+                                    AppLocalizations.of(context)!.helpRemove,
                                     style: TextStyle(color: theme.primaryColor),
                                   ),
                                 ),
@@ -351,7 +346,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
                             : const Icon(Icons.attach_file),
                         label: Text(
                           provider.isUploading
-                              ? 'Uploading...'
+                              ? AppLocalizations.of(context)!.helpUploading
                               : lang.attachImage,
                         ),
                       ),
@@ -411,14 +406,14 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
             borderRadius: BorderRadius.circular(14),
           ),
           title: Text(
-            'Submit support request?',
+            AppLocalizations.of(context)!.helpSubmitRequestTitle,
             style: TextStyle(
               color: theme.canvasColor,
               fontWeight: FontWeight.bold,
             ),
           ),
           content: Text(
-            'Please confirm you want to send this help support request.',
+            AppLocalizations.of(context)!.helpSubmitRequestConfirm,
             style: TextStyle(color: theme.canvasColor.withOpacity(0.75)),
           ),
           actions: [
@@ -428,7 +423,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
               child: TextButton(
                 onPressed: () => Navigator.of(dialogContext).pop(false),
                 child: Text(
-                  'Cancel',
+                  AppLocalizations.of(context)!.cancel,
                   style: TextStyle(color: theme.canvasColor),
                 ),
               ),
@@ -446,7 +441,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
                   ),
                 ),
                 onPressed: () => Navigator.of(dialogContext).pop(true),
-                child: const Text('Submit'),
+                child: Text(AppLocalizations.of(context)!.submit),
               ),
             ),
           ],
@@ -460,7 +455,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         Text(
-          "Your Requests",
+          AppLocalizations.of(context)!.helpYourRequests,
           style: TextStyle(
             color: theme.canvasColor,
             fontSize: 16,
@@ -512,7 +507,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
           ),
           const SizedBox(height: 10),
           Text(
-            'No sent tickets yet',
+            AppLocalizations.of(context)!.helpNoSentTickets,
             style: TextStyle(
               color: theme.canvasColor,
               fontSize: 15,
@@ -521,7 +516,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
           ),
           const SizedBox(height: 6),
           Text(
-            'Your submitted support requests will appear here.',
+            AppLocalizations.of(context)!.helpNoSentTicketsHint,
             textAlign: TextAlign.center,
             style: TextStyle(
               color: theme.canvasColor.withOpacity(0.65),
@@ -655,14 +650,14 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
             borderRadius: BorderRadius.circular(14),
           ),
           title: Text(
-            'Delete ticket?',
+            AppLocalizations.of(context)!.helpDeleteTicketTitle,
             style: TextStyle(
               color: theme.canvasColor,
               fontWeight: FontWeight.bold,
             ),
           ),
           content: Text(
-            'This support ticket will be removed from your sent requests.',
+            AppLocalizations.of(context)!.helpDeleteTicketConfirm,
             style: TextStyle(
               color: theme.canvasColor.withOpacity(0.75),
             ),
@@ -673,7 +668,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
               autofocus: ResponsiveWidget.isAndroidTv(dialogContext),
               onPressed: () => Navigator.pop(dialogContext, false),
               child: Text(
-                'Cancel',
+                AppLocalizations.of(context)!.cancel,
                 style: TextStyle(color: theme.canvasColor),
               ),
             ),
@@ -683,7 +678,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
                 foregroundColor: Colors.white,
               ),
               onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('Delete'),
+              child: Text(AppLocalizations.of(context)!.profileDelete),
             ),
           ],
         );
@@ -744,7 +739,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
       onTap: _replayAppTour,
       borderRadius: TvDesign.panelRadius,
       scale: 1.02,
-      semanticLabel: "App Tour",
+      semanticLabel: AppLocalizations.of(context)!.profileAppTour,
       child: TvPanel(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         child: Row(
@@ -768,7 +763,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'App Tour',
+                    AppLocalizations.of(context)!.profileAppTour,
                     style: TextStyle(
                       color: theme.canvasColor,
                       fontSize: 13,
@@ -777,7 +772,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    'Replay the quick guide to important app features.',
+                    AppLocalizations.of(context)!.helpAppTourSubtitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TvDesign.caption(theme),
@@ -809,7 +804,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text("Raise a Ticket", style: TvDesign.sectionTitle(theme)),
+            Text(AppLocalizations.of(context)!.helpRaiseTicket, style: TvDesign.sectionTitle(theme)),
             CustomTextField(
               controller: provider.topicController,
               focusNode: _queryFocusNode,
@@ -821,10 +816,10 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
               validator: (value) {
                 final query = value?.trim() ?? '';
                 if (query.isEmpty) {
-                  return 'Please enter your query';
+                  return AppLocalizations.of(context)!.helpPleaseEnterQuery;
                 }
                 if (query.length < 10) {
-                  return 'Please enter at least 10 characters';
+                  return AppLocalizations.of(context)!.helpQueryMinLength;
                 }
                 return null;
               },
@@ -855,7 +850,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      "Attachment added",
+                      AppLocalizations.of(context)!.helpAttachmentAdded,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -866,7 +861,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
                     ),
                   ),
                   TvCompactButton(
-                    label: 'Remove',
+                    label: AppLocalizations.of(context)!.helpRemove,
                     icon: Icons.delete,
                     primary: false,
                     onPressed: () => provider.clearAttachment(),
@@ -879,7 +874,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
                 child: TvCompactButton(
                   focusNode: _attachFocusNode,
                   label: provider.isUploading
-                      ? 'Uploading...'
+                      ? AppLocalizations.of(context)!.helpUploading
                       : lang.attachImage,
                   icon: Icons.attach_file,
                   primary: false,
@@ -909,7 +904,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
     TicketProvider provider,
   ) {
     final header = TvSectionHeader(
-      "Your Requests",
+      AppLocalizations.of(context)!.helpYourRequests,
       padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
@@ -959,7 +954,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
             ),
             const SizedBox(height: 8),
             Text(
-              'No sent tickets yet',
+              AppLocalizations.of(context)!.helpNoSentTickets,
               style: TextStyle(
                 color: theme.canvasColor,
                 fontSize: 13,
@@ -968,7 +963,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
             ),
             const SizedBox(height: 4),
             Text(
-              'Your submitted support requests will appear here.',
+              AppLocalizations.of(context)!.helpNoSentTicketsHint,
               textAlign: TextAlign.center,
               style: TvDesign.caption(theme),
             ),
@@ -989,7 +984,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
                 query.topic ?? '',
                 query.feedback ?? '',
                 query.date == null
-                    ? 'Date unavailable'
+                    ? AppLocalizations.of(context)!.helpDateUnavailable
                     : DateFormat('dd MMM yyyy, hh:mm a').format(
                         DateTime.fromMillisecondsSinceEpoch(query.date!),
                       ),

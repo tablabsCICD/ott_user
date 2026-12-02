@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_speed_dial/flutter_speed_dial.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:ott/app/core/services/DeepLinkService.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/app/pages/shorts%20page/component/ShortsPlayerPage.dart';
@@ -13,6 +14,7 @@ import 'package:ott/app/widgets/show_toast.dart';
 import 'package:ott/app/widgets/tv/tv_design.dart';
 import 'package:ott/data/models/shorts.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
+import 'package:ott/l10n/app_localizations.dart';
 import 'package:provider/provider.dart';
 
 class ShortsLibraryPage extends StatefulWidget {
@@ -28,11 +30,24 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
   @override
   void initState() {
     super.initState();
-    _loadShortRows();
+    // Start loading after the first frame: getUserBookmarkShort() notifies
+    // BookmarkProvider listeners synchronously, which is not allowed while
+    // the parent Consumer<DashboardProvider> is still building.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _loadShortRows();
+    });
   }
 
   Future<void> _loadShortRows() async {
-    await context.read<BookmarkProvider>().getUserBookmarkShort();
+    // Bookmarks are secondary: a failure here must not stop the mini series
+    // rows from loading.
+    try {
+      await context.read<BookmarkProvider>().getUserBookmarkShort();
+    } catch (error, stackTrace) {
+      debugPrint('[MINI_SERIES_LIBRARY] Bookmark load failed: $error');
+      debugPrintStack(stackTrace: stackTrace, maxFrames: 5);
+    }
+    if (!mounted) return;
 
     // The persisted user is updated immediately after the language API succeeds.
     // Prefer it over a potentially stale in-memory UserProvider after navigation.
@@ -59,6 +74,7 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
 
     return Consumer<ShortProvider>(
       builder: (context, provider, _) {
@@ -82,7 +98,7 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
                   height: ResponsiveWidget.isAndroidTv(context) ? 80 : 300,
                 ),
                 Text(
-                  provider.errorMessage ?? "No Mini Series available",
+                  provider.errorMessage ?? lang.shortsNoMiniSeriesAvailable,
                   style: TextStyle(
                     color: theme.canvasColor.withOpacity(0.6),
                   ),
@@ -90,7 +106,7 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
                 if (provider.errorMessage != null)
                   TextButton(
                     onPressed: _loadShortRows,
-                    child: const Text('Retry'),
+                    child: Text(lang.retry),
                   ),
               ],
             ),
@@ -109,7 +125,7 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
                   height: ResponsiveWidget.isAndroidTv(context) ? 80 : 300,
                 ),
                 Text(
-                  "No Mini Series available",
+                  lang.shortsNoMiniSeriesAvailable,
                   style: TextStyle(
                     color: theme.canvasColor.withOpacity(0.6),
                   ),
@@ -183,110 +199,147 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
     );
   }
 
+  /// Mini Series card in the shared Filmytell card style (see MovieCard):
+  /// bordered card, poster on top, details below, red price pill. Mini Series
+  /// posters are portrait, so the poster keeps a portrait crop.
   Widget _shortCard(BuildContext context, ShortModel short) {
     final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
+    final price = short.coinsPerPart == short.coinsPerPart.roundToDouble()
+        ? short.coinsPerPart.toStringAsFixed(0)
+        : short.coinsPerPart.toStringAsFixed(2);
+    final languages = short.languageList.map((e) => e.language).join(', ');
+    final meta = [
+      if (short.creatorName.isNotEmpty) '@${short.creatorName}',
+      if (short.category.isNotEmpty) short.category,
+    ].join(' · ');
 
     return OttTvFocus(
-      borderRadius: 12,
-      semanticLabel: 'Open ${short.title}',
+      borderRadius: 16,
+      semanticLabel: short.title,
       onTap: () => _openShort(context, short),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(12),
-        child: Stack(
-          fit: StackFit.expand,
+      child: Container(
+        decoration: BoxDecoration(
+          color: theme.cardColor,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: theme.brightness == Brightness.dark
+                ? const Color(0xFF26262C)
+                : Colors.grey.shade300,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Image.network(
-              short.posterUrl,
-              fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => const Center(
-                child: Icon(Icons.broken_image, color: Colors.grey),
-              ),
-            ),
-            Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    Colors.black.withOpacity(0.55),
-                    Colors.transparent,
-                  ],
-                  begin: Alignment.bottomCenter,
-                  end: Alignment.center,
-                ),
-              ),
-            ),
-            if (short.isTrending)
-              Positioned(
-                top: 4,
-                left: 4,
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: theme.primaryColor,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: const Text(
-                    "TRENDING",
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
+            Expanded(
+              child: ClipRRect(
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(15)),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Container(
+                      color: Colors.black,
+                      child: Image.network(
+                        short.posterUrl,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => const Center(
+                          child: Icon(Icons.broken_image, color: Colors.grey),
+                        ),
+                      ),
                     ),
-                  ),
+                    if (short.isTrending)
+                      Positioned(
+                        top: 6,
+                        left: 6,
+                        child: _posterBadge(
+                          text: lang.shortsTrending,
+                          color: const Color(0xFFE50914),
+                        ),
+                      ),
+                    Positioned(
+                      left: 6,
+                      bottom: 6,
+                      child: _posterBadge(
+                        icon: Icons.play_arrow_rounded,
+                        text: lang.shortsPartsCount(short.totalParts),
+                      ),
+                    ),
+                    Positioned(
+                      right: 6,
+                      bottom: 6,
+                      child: _posterBadge(
+                        icon: Icons.remove_red_eye,
+                        text: '${short.viewCount}',
+                      ),
+                    ),
+                    // Existing bookmark/share options menu (unchanged).
+                    _optionButton(context, short),
+                  ],
                 ),
               ),
-            Positioned(
-              left: 8,
-              right: 8,
-              bottom: 14,
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
                     short.title,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
+                    style: GoogleFonts.inter(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.bold,
+                      color: theme.canvasColor,
+                      height: 1.15,
                     ),
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    "@${short.creatorName} · ${short.category}",
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: Colors.white.withOpacity(0.7),
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
+                  if (meta.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      meta,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.inter(
+                        color: theme.canvasColor.withValues(alpha: 0.7),
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
-                  ),
-                  Text(
-                    "₹ ${short.coinsPerPart} /part | ${(short.languageList.map((e) => e.language)).join(', ')}",
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Colors.white70,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
+                  ],
+                  const SizedBox(height: 6),
                   Row(
                     children: [
-                      const Icon(
-                        Icons.play_arrow_outlined,
-                        color: Colors.white70,
-                        size: 14,
+                      Expanded(
+                        child: Text(
+                          languages,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: GoogleFonts.inter(
+                            color: theme.canvasColor.withValues(alpha: 0.7),
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
                       ),
-                      const SizedBox(width: 2),
-                      Text(
-                        "${short.totalParts} Parts",
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w500,
+                      const SizedBox(width: 6),
+                      // Same red price pill as MovieCard.
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            vertical: 4, horizontal: 8),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(6),
+                          color: const Color(0xFFE50914),
+                        ),
+                        child: Text(
+                          lang.miniSeriesPricePerPart(price),
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
                         ),
                       ),
                     ],
@@ -294,41 +347,43 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
                 ],
               ),
             ),
-            Positioned(
-              right: 8,
-              bottom: 5,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  Icon(
-                    Icons.remove_red_eye,
-                    color: Colors.white70,
-                    size: 13,
-                  ),
-                  SizedBox(
-                    width: 4,
-                  ),
-                  Text(
-                    "${short.viewCount}",
-                    style: TextStyle(
-                      color: Colors.white70,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  )
-                ],
-              ),
-            ),
-            _optionButton(context, short),
           ],
         ),
       ),
     );
   }
 
+  Widget _posterBadge({required String text, IconData? icon, Color? color}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2.5),
+      decoration: BoxDecoration(
+        color: color ?? Colors.black.withValues(alpha: 0.6),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 12, color: Colors.white),
+            const SizedBox(width: 3),
+          ],
+          Text(
+            text,
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 9.5,
+              fontWeight: FontWeight.bold,
+              letterSpacing: 0.3,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _optionButton(BuildContext context, ShortModel short) {
     final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
 
     final bookmarkProvider = context.watch<BookmarkProvider>();
     final bool isBookmarked =
@@ -355,7 +410,8 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
         spacing: 2,
         children: [
           SpeedDialChild(
-            label: isBookmarked ? "Remove Bookmark" : "Bookmark",
+            label:
+                isBookmarked ? lang.cardRemoveBookmark : lang.cardBookmark,
             labelBackgroundColor: theme.cardColor,
             labelStyle: TextStyle(
               color: theme.canvasColor,
@@ -376,7 +432,7 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
 
           /// 🔗 Share
           SpeedDialChild(
-            label: "Share",
+            label: lang.cardShare,
             labelBackgroundColor: theme.cardColor,
             labelStyle: TextStyle(
               color: theme.canvasColor,
@@ -396,16 +452,14 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
 
   Future<void> _openShort(BuildContext context, ShortModel short) async {
     final user = await LocalSharePreferences.localSharePreferences.getUser();
+    if (!context.mounted) return;
     await context.read<ShortProvider>().fetchShortDetail(short.id, user?.id ?? 1);
-
-    if (mounted && context.read<ShortProvider>().shortDetail != null) {
+    if (!context.mounted) return;
+    final detail = context.read<ShortProvider>().shortDetail;
+    if (detail != null) {
       Navigator.push(
         context,
-        MaterialPageRoute(
-          builder: (_) => ShortsPlayerPage(
-            short: context.read<ShortProvider>().shortDetail!,
-          ),
-        ),
+        MaterialPageRoute(builder: (_) => ShortsPlayerPage(short: detail)),
       );
     }
   }
@@ -419,12 +473,14 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
         bookmarkProvider.isShortBookmarkedLocally(short.id ?? 0);
 
     await bookmarkProvider.toggleBookmarkShort(short);
+    if (!context.mounted) return;
+    final lang = AppLocalizations.of(context)!;
 
     CustomToast.show(
       context,
       wasBookmarked
-          ? "${short.title} removed from bookmarks"
-          : "${short.title} added to bookmarks",
+          ? lang.cardRemovedFromBookmarks(short.title)
+          : lang.cardAddedToBookmarks(short.title),
       isSuccess: true,
     );
   }
@@ -490,12 +546,16 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
   /// same Bookmark / Share actions as the mobile speed dial.
   Widget _tvShortCard(BuildContext context, ShortModel short) {
     final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
+    final price = short.coinsPerPart == short.coinsPerPart.roundToDouble()
+        ? short.coinsPerPart.toStringAsFixed(0)
+        : short.coinsPerPart.toStringAsFixed(2);
     final languages = short.languageList.map((e) => e.language).join(', ');
 
     return OttTvActionCard(
       borderRadius: TvDesign.cardRadius,
       scale: TvDesign.cardFocusScale,
-      semanticLabel: 'Open ${short.title}',
+      semanticLabel: short.title,
       actionDirection: TraversalDirection.up,
       onTap: () => _openShort(context, short),
       onAction: () => _showTvShortOptions(context, short),
@@ -527,9 +587,9 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
                             color: theme.primaryColor,
                             borderRadius: BorderRadius.circular(4),
                           ),
-                          child: const Text(
-                            "TRENDING",
-                            style: TextStyle(
+                          child: Text(
+                            lang.shortsTrending,
+                            style: const TextStyle(
                               color: Colors.white,
                               fontSize: 9,
                               fontWeight: FontWeight.bold,
@@ -614,7 +674,7 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
                     ),
                     const SizedBox(height: 1),
                     Text(
-                      "₹ ${short.coinsPerPart} /part | $languages · ${short.totalParts} Parts",
+                      "${lang.miniSeriesPricePerPart(price)} | $languages · ${lang.shortsPartsCount(short.totalParts)}",
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -637,6 +697,7 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
   /// the same Bookmark and Share actions as remote-friendly buttons.
   Future<void> _showTvShortOptions(BuildContext context, ShortModel short) {
     final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
     final isBookmarked =
         context.read<BookmarkProvider>().isShortBookmarkedLocally(short.id);
 
@@ -681,7 +742,9 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
                     isBookmarked ? Icons.bookmark : Icons.bookmark_border,
                     size: 18,
                   ),
-                  label: Text(isBookmarked ? "Remove Bookmark" : "Bookmark"),
+                  label: Text(
+                    isBookmarked ? lang.cardRemoveBookmark : lang.cardBookmark,
+                  ),
                 ),
                 const SizedBox(height: 10),
                 ElevatedButton.icon(
@@ -695,7 +758,7 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
                     _shareShortContent(context, short);
                   },
                   icon: const Icon(Icons.share, size: 18),
-                  label: const Text("Share"),
+                  label: Text(lang.cardShare),
                 ),
               ],
             ),
@@ -710,7 +773,8 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
       context,
       short.toShareContent(),
       contentType: DeepLinkContentType.short,
-      unavailableMessage: "Mini series details are not available yet",
+      unavailableMessage:
+          AppLocalizations.of(context)!.shortsMiniSeriesDetailsUnavailable,
     );
   }
 }

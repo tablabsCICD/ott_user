@@ -14,6 +14,7 @@ import 'package:ott/data/models/content.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
 import 'package:ott/l10n/app_localizations.dart';
 import 'package:provider/provider.dart';
+import 'package:ott/app/widgets/filmytell_app_bar.dart';
 
 class UpcomingPage extends StatefulWidget {
   const UpcomingPage({super.key});
@@ -48,18 +49,7 @@ class _UpcomingPageState extends State<UpcomingPage> {
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
-      appBar: AppBar(
-        centerTitle: true,
-        backgroundColor: theme.primaryColor,
-        foregroundColor: Colors.white,
-        elevation: 0,
-        title: Text(
-          lang.upcoming,
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-      ),
+      appBar: FilmytellAppBar.main(title: lang.upcoming),
       body: isLoading
           ? ComingSoonShimmer()
           : Consumer<VideoProvider>(
@@ -191,7 +181,7 @@ class _UpcomingPageState extends State<UpcomingPage> {
     void notifyMe() {
       CustomToast.show(
         context,
-        "You’ll be notified on release day",
+        AppLocalizations.of(context)!.upcomingNotifiedOnRelease,
         isSuccess: true,
       );
     }
@@ -335,7 +325,7 @@ class _UpcomingPageState extends State<UpcomingPage> {
               color: theme.canvasColor.withOpacity(0.6)),
           const SizedBox(height: 12),
           Text(
-            "No upcoming content",
+            AppLocalizations.of(context)!.upcomingNoContent,
             style: TextStyle(
               color: theme.canvasColor,
               fontSize: ResponsiveWidget.isAndroidTv(context) ? 13 : 16,

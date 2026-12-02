@@ -14,9 +14,12 @@ void main() {
     expect(bypass, greaterThanOrEqualTo(0));
     expect(securePlayback, greaterThan(bypass));
     expect(source, contains('preferAndroidNativeDirect: true'));
+    // The TV direct path is played by the native (ExoPlayer) engine.
+    final nativeGate = source.indexOf('preferAndroidNativeDirect)) {');
+    expect(nativeGate, greaterThanOrEqualTo(0));
     expect(
-      source,
-      contains('(diagnoseSignedHls || preferAndroidNativeDirect)'),
+      source.indexOf('await _setupNativeVideoPlayer(', nativeGate),
+      greaterThan(nativeGate),
     );
   });
 }

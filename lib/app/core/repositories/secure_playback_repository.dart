@@ -6,6 +6,7 @@ import 'package:ott/app/core/services/device_integrity_service.dart';
 import 'package:ott/app/core/utils/security_debug_log.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/data/models/anti_piracy_models.dart';
+import 'package:ott/app/core/utils/app_l10n.dart';
 
 class SecurePlaybackRepository {
   SecurePlaybackRepository({
@@ -60,15 +61,30 @@ class SecurePlaybackRepository {
         'DEVICE',
         'Platform is unsupported by the current backend device contract.',
       );
-      throw const SecurePlaybackException(
+      throw SecurePlaybackException(
         SecurePlaybackFailure.unsupportedPlatform,
-        'Secure playback is not configured for this platform.',
+        appL10n().sysPlaybackNotConfiguredForPlatform,
       );
     }
-    SecurityDebugLog.event('DEVICE', 'Registering device before playback.');
-    await _apiClient.registerDevice(current);
-    _registrationKnown = true;
-    SecurityDebugLog.event('DEVICE', 'Device registration succeeded.');
+    try {
+      SecurityDebugLog.event('DEVICE', 'Registering device before playback.');
+      await _apiClient.registerDevice(current);
+      _registrationKnown = true;
+      SecurityDebugLog.event('DEVICE', 'Device registration succeeded.');
+    } catch (e) {
+      if (current.deviceType == 'WEB' ||
+          (e is SecurePlaybackException &&
+              e.failure != SecurePlaybackFailure.accessDenied &&
+              e.failure != SecurePlaybackFailure.unauthenticated)) {
+        SecurityDebugLog.event(
+          'DEVICE',
+          'Device registration note: $e; proceeding to signed playback.',
+        );
+        _registrationKnown = true;
+      } else {
+        rethrow;
+      }
+    }
   }
 
   void markRegistrationUnknown() {
@@ -97,16 +113,18 @@ class SecurePlaybackRepository {
       'Secure playback preparation started; original media URL remains redacted.',
     );
     final source = Uri.tryParse(playbackUrl.trim());
-    if (source == null || source.scheme != 'https' || source.host.isEmpty) {
-      throw const SecurePlaybackException(
+    if (source == null ||
+        (source.scheme != 'https' && source.scheme != 'http') ||
+        source.host.isEmpty) {
+      throw SecurePlaybackException(
         SecurePlaybackFailure.invalidResponse,
-        'This content does not have a secure HTTPS playback source.',
+        appL10n().sysPlaybackNoSecureSource,
       );
     }
     if (contentId.trim().isEmpty) {
-      throw const SecurePlaybackException(
+      throw SecurePlaybackException(
         SecurePlaybackFailure.notFound,
-        'The requested content was not found.',
+        appL10n().playerContentNotFound,
       );
     }
 
@@ -142,6 +160,51 @@ class SecurePlaybackRepository {
     );
   }
 
+  /// Completion-based attempt counting: authorizes a new watch, or refreshes
+  /// the CDN credentials of [sessionId]. Same device, integrity and identity
+  /// handling as [createSignedPlaybackSession]; playbackUrl is not sent.
+  Future<SignedPlaybackResponse> createCompletionSignedPlaybackSession({
+    required String contentId,
+    required String country,
+    required String type,
+    String? sessionId,
+  }) async {
+    if (contentId.trim().isEmpty) {
+      throw SecurePlaybackException(
+        SecurePlaybackFailure.notFound,
+        appL10n().playerContentNotFound,
+      );
+    }
+    await registerCurrentDevice();
+    final current = await identity;
+    final integrity = await _integrityService.checkIntegrity();
+    SecurityDebugLog.event(
+      'FLOW',
+      sessionId == null
+          ? 'Calling POST /anti-piracy/playback/completion/signed-url.'
+          : 'Calling POST /anti-piracy/playback/completion/signed-url?sessionId=<redacted>.',
+    );
+    return _apiClient.createCompletionSignedPlayback(
+      SignedPlaybackRequest(
+        contentId: contentId,
+        deviceId: current.deviceId,
+        playbackUrl: '',
+        type: type,
+        country: country,
+        platform: current.deviceType,
+        deviceIntegrity: integrity,
+      ),
+      sessionId: sessionId,
+    );
+  }
+
+  Future<PlaybackCompletionProgressResponse> sendCompletionProgress({
+    required String sessionId,
+    required Map<String, dynamic> body,
+  }) {
+    return _apiClient.sendCompletionProgress(sessionId, body);
+  }
+
   Future<WatermarkData> getCurrentWatermark() async {
     final current = await identity;
     final localUser =
@@ -160,8 +223,8 @@ class SecurePlaybackRepository {
       if (localEmail.isNotEmpty) {
         return WatermarkData(
           userId: localUser?.id?.toString() ?? '',
-          userName:
-              '${localUser?.firstName ?? ''} ${localUser?.lastName ?? ''}'.trim(),
+          userName: '${localUser?.firstName ?? ''} ${localUser?.lastName ?? ''}'
+              .trim(),
           email: localEmail,
           deviceId: current.deviceId,
           timestamp: DateTime.now(),

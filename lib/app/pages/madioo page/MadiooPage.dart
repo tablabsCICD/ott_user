@@ -106,6 +106,7 @@ class _MadiooPageState extends State<MadiooPage>
             style: GoogleFonts.poppins(
               fontSize: tv ? 20 : 22,
               fontWeight: FontWeight.w600,
+              color: theme.canvasColor,
             ),
           ),
 
@@ -117,7 +118,7 @@ class _MadiooPageState extends State<MadiooPage>
             textAlign: TextAlign.center,
             style: GoogleFonts.poppins(
               fontSize: tv ? 13 : 14,
-              color: theme.textTheme.bodyMedium?.color?.withOpacity(0.6),
+              color: theme.canvasColor.withOpacity(0.6),
             ),
           ),
           SizedBox(height: tv ? 36 : 60),

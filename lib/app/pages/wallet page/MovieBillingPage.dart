@@ -1,8 +1,11 @@
 // ignore: file_names
+import 'package:ott/app/core/payment/payment_result_message.dart';
+import 'package:ott/l10n/app_localizations.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
-import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:ott/app/core/services/PaymentService.dart';
+import 'package:ott/app/core/services/coupon_service.dart';
 import 'package:ott/app/core/services/invoice_service.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/app/pages/gifted%20movies%20page/GiftedMoviesPage.dart';
@@ -10,17 +13,23 @@ import 'package:ott/app/pages/wallet%20page/PaymentPage.dart';
 import 'package:ott/app/provider/giftProvider.dart';
 import 'package:ott/app/provider/purchaseContentProvider.dart';
 import 'package:ott/app/provider/wallet_provider.dart';
+import 'package:ott/app/widgets/coupon_section_widget.dart';
 import 'package:ott/app/widgets/customtextfield.dart';
 import 'package:ott/app/widgets/filmytell_poster_image.dart';
+import 'package:ott/app/widgets/gift_claim_dialog.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
+import 'package:ott/app/widgets/purchase_confirmation_dialog.dart';
 import 'package:ott/app/widgets/tv/tv_design.dart';
 import 'package:ott/data/models/content.dart';
+import 'package:ott/data/models/coupon/coupon_models.dart';
 import 'package:ott/data/models/response/walletHistory.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
 import 'package:provider/provider.dart';
 import '../../provider/themeProvider.dart';
 import '../../provider/dashboardProvider.dart';
 import '../../widgets/show_toast.dart';
+import 'package:ott/app/widgets/filmytell_app_bar.dart';
+import 'package:ott/app/core/utils/movie_wallet_purchase_log.dart';
 
 class MovieBillingPage extends StatefulWidget {
   final Content movie;
@@ -40,6 +49,11 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
   double moviePrice = 0.0;
   bool _purchaseLoaderVisible = false;
 
+  CouponValidationData? _appliedCoupon;
+  String? _idempotencyKey;
+  final PaymentService _paymentService = PaymentService();
+  bool _isProcessingRazorpay = false;
+
   static const double _minimumRechargeAmount = 100;
   static const double _maximumRechargeAmount = 100000;
 
@@ -51,6 +65,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
   @override
   void initState() {
     super.initState();
+    _idempotencyKey = CouponService.generateIdempotencyKey();
     Future.microtask(() async {
       final walletProvider =
           Provider.of<WalletProvider>(context, listen: false);
@@ -60,8 +75,15 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
   }
 
   @override
+  void dispose() {
+    _paymentService.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final theme = Provider.of<ThemeProvider>(context).getTheme;
+    final lang = AppLocalizations.of(context)!;
     final horizontal = ResponsiveWidget.isDesktop(context)
         ? 200.0
         : ResponsiveWidget.isTablet(context)
@@ -69,8 +91,17 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
             : 16.0;
 
     moviePrice = double.tryParse(widget.movie.price.toString()) ?? 0.0;
+    // Coupons apply only to individual purchases (giftCount == 0); gifts are
+    // charged at full price per gift.
+    final effectivePrice = _appliedCoupon != null && widget.giftCount == 0
+        ? _appliedCoupon!.finalPayableAmount
+        : moviePrice;
     final totalCoins =
-        moviePrice * (widget.giftCount == 0 ? 1 : widget.giftCount);
+        effectivePrice * (widget.giftCount == 0 ? 1 : widget.giftCount);
+    // Split the localized sentence around the title so it can be highlighted.
+    const titleMarker = '\u0001';
+    final giftCardPromptParts =
+        lang.billingHaveTitleGiftCard(titleMarker).split(titleMarker);
 
     if (ResponsiveWidget.isAndroidTv(context)) {
       return _buildTv(context, totalCoins);
@@ -82,6 +113,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
         slivers: [
           /// -------- Extended Curved Header --------
           SliverAppBar(
+            toolbarHeight: FilmytellAppBarMetrics.compact,
             automaticallyImplyLeading:
                 !(kIsWeb || ResponsiveWidget.isTv(context)),
             pinned: true,
@@ -127,9 +159,9 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                               fontWeight: FontWeight.bold,
                             ),
                           ),
-                          const Text(
-                            "Available Balance",
-                            style: TextStyle(color: Colors.white70),
+                          Text(
+                            lang.availableBalance,
+                            style: const TextStyle(color: Colors.white70),
                           ),
                           const SizedBox(height: 10),
                         ],
@@ -162,17 +194,33 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                           const SizedBox(height: 12),
                           widget.giftCount == 0
                               ? Text(
-                                  "Price: ₹ ${moviePrice.toStringAsFixed(0)}",
+                                  lang.billingPriceAmount(
+                                      moviePrice.toStringAsFixed(0)),
                                   style: const TextStyle(fontSize: 16),
                                 )
                               : Text(
-                                  "₹ ${moviePrice.toStringAsFixed(0)} × ${widget.giftCount} Gifts",
+                                  lang.billingPriceTimesGifts(
+                                      moviePrice.toStringAsFixed(0),
+                                      widget.giftCount),
                                   style: const TextStyle(
                                       fontSize: 14, color: Colors.grey),
                                 ),
+                          if (_appliedCoupon != null &&
+                              widget.giftCount == 0) ...[
+                            const SizedBox(height: 4),
+                            Text(
+                              "Discount (${_appliedCoupon!.couponCode}): -₹ ${_appliedCoupon!.discountAmount.toStringAsFixed(2)}",
+                              style: TextStyle(
+                                fontSize: 14,
+                                color: Colors.green.shade700,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 6),
                           Text(
-                            "Total: ₹ ${totalCoins.toStringAsFixed(0)}",
+                            lang.billingTotalAmount(
+                                totalCoins.toStringAsFixed(2)),
                             style: TextStyle(
                               fontSize: 20,
                               fontWeight: FontWeight.bold,
@@ -180,6 +228,29 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                             ),
                           ),
                           const SizedBox(height: 16),
+
+                          /// Coupon Section (for individual movie / short film purchase)
+                          if (widget.giftCount == 0) ...[
+                            CouponSectionWidget(
+                              purchaseKind: 'CONTENT',
+                              targetId: widget.movie.id ?? 0,
+                              originalPrice: moviePrice,
+                              appliedCoupon: _appliedCoupon,
+                              onCouponApplied: (coupon) {
+                                setState(() {
+                                  _appliedCoupon = coupon;
+                                });
+                              },
+                              onCouponRemoved: () {
+                                setState(() {
+                                  _appliedCoupon = null;
+                                  _idempotencyKey =
+                                      CouponService.generateIdempotencyKey();
+                                });
+                              },
+                            ),
+                            const SizedBox(height: 16),
+                          ],
 
                           /// Wallet Status
                           Card(
@@ -196,7 +267,9 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                                   //const SizedBox(width: 10),
                                   Expanded(
                                     child: Text(
-                                      "Wallet: ₹ ${provider.walletBalance.toStringAsFixed(2)}",
+                                      lang.billingWalletAmount(provider
+                                          .walletBalance
+                                          .toStringAsFixed(2)),
                                       style: TextStyle(
                                         fontSize: 16,
                                         fontWeight: FontWeight.w600,
@@ -225,9 +298,9 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                                   ),
                                   icon: const Icon(Icons.check,
                                       color: Colors.white),
-                                  label: const Text(
-                                    "Proceed to Pay",
-                                    style: TextStyle(
+                                  label: Text(
+                                    lang.billingProceedToPay,
+                                    style: const TextStyle(
                                       color: Colors.white,
                                       fontWeight: FontWeight.bold,
                                     ),
@@ -252,9 +325,9 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                                   ),
                                   icon: const Icon(Icons.add_circle,
                                       color: Colors.white),
-                                  label: const Text(
-                                    "Recharge Wallet",
-                                    style: TextStyle(
+                                  label: Text(
+                                    lang.rechargeWallet,
+                                    style: const TextStyle(
                                       color: Colors.white,
                                       fontWeight: FontWeight.bold,
                                     ),
@@ -272,13 +345,16 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                                 TextSpan(
                                   style: TextStyle(color: theme.canvasColor),
                                   children: [
-                                    const TextSpan(text: 'Have a '),
+                                    TextSpan(text: giftCardPromptParts.first),
                                     TextSpan(
                                       text: widget.movie.title ?? "",
                                       style:
                                           TextStyle(color: theme.primaryColor),
                                     ),
-                                    const TextSpan(text: ' Gift Card?')
+                                    TextSpan(
+                                        text: giftCardPromptParts.length > 1
+                                            ? giftCardPromptParts.last
+                                            : '')
                                   ],
                                 ),
                               ),
@@ -309,6 +385,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
       builder: (context, walletProvider, themeProvider, _) {
         final transactions = walletProvider.filteredTransactionHistory;
         final theme = themeProvider.getTheme;
+        final lang = AppLocalizations.of(context)!;
 
         return Card(
           color: theme.cardColor,
@@ -322,17 +399,15 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text("Transaction History",
-                      style:
-                          TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                  Text(lang.transactionHistory,
+                      style: const TextStyle(
+                          fontSize: 20, fontWeight: FontWeight.bold)),
                   const Divider(),
                   Expanded(
                     child: transactions.isEmpty
-                        ? const Center(
-                            child: Text(
-                              "No transactions yet",
-                              style: TextStyle(color: Colors.grey),
-                            ),
+                        ? Center(
+                            child: Text(lang.walletNoTransactionsYet,
+                                style: const TextStyle(color: Colors.grey)),
                           )
                         : ListView.separated(
                             itemCount: transactions.length,
@@ -348,7 +423,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                               return ListTile(
                                 // leading:
                                 //     Image.asset(ImageConstant.coin, width: 22),
-                                title: Text(tx.status ?? "NA",
+                                title: Text(tx.status ?? lang.cardNotApplicable,
                                     style: const TextStyle(
                                         fontWeight: FontWeight.w600)),
                                 subtitle: Text(
@@ -376,150 +451,14 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
   }
 
   // ---------------- Gift Dialog ----------------
-  void _showGiftDialog() {
-    final theme = Theme.of(context);
-    final couponCodeController = TextEditingController();
-
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) {
-        return Dialog(
-          backgroundColor: theme.cardColor,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          insetPadding:
-              const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-          child: Padding(
-            padding: const EdgeInsets.all(20),
-            child: SizedBox(
-              width: ResponsiveWidget.isMobile(context) ? double.infinity : 400,
-              child: Stack(
-                children: [
-                  Positioned(
-                    top: 1,
-                    left: 1,
-                    right: 1,
-                    bottom: 1,
-                    child: Icon(
-                      LucideIcons.gift,
-                      size: 200,
-                      color: theme.canvasColor.withOpacity(0.1),
-                    ),
-                  ),
-                  Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text("Enter Gift Card Number"),
-                      const SizedBox(height: 6),
-                      CustomTextField(
-                        backgroundColor: theme.scaffoldBackgroundColor,
-                        isDigits: false,
-                        controller: couponCodeController,
-                        autofocus: ResponsiveWidget.isTabletOrTv(context),
-                        textInputAction: TextInputAction.done,
-                        hintText: "Enter 16 Digit Number",
-                        textInputType: TextInputType.text,
-                        capitalization: TextCapitalization.characters,
-                        readOnly: false,
-                      ),
-                      const SizedBox(height: 24),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          OttTvFocus(
-                            borderRadius: 8,
-                            onTap: () => Navigator.pop(context),
-                            child: TextButton(
-                              onPressed: () => Navigator.pop(context),
-                              child: const Text("Cancel"),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          OttTvFocus(
-                            borderRadius: 12,
-                            onTap: () async {
-                              final provider = Provider.of<GiftProvider>(
-                                  context,
-                                  listen: false);
-
-                              if (couponCodeController.text.trim().length !=
-                                  16) {
-                                CustomToast.show(
-                                  context,
-                                  "Coupon code is invalid",
-                                  isSuccess: false,
-                                );
-                                return;
-                              }
-
-                              final result = await provider.useGiftByCoupon(
-                                  couponCodeController.text.trim());
-
-                              if (result["success"] == true) {
-                                CustomToast.show(
-                                  context,
-                                  "Coupon applied successfully",
-                                  isSuccess: true,
-                                );
-                                Navigator.pop(context, true);
-                              } else {
-                                CustomToast.show(
-                                  context,
-                                  "Failed to apply coupon",
-                                  isSuccess: false,
-                                );
-                              }
-                            },
-                            child: ElevatedButton(
-                              onPressed: () async {
-                                final provider = Provider.of<GiftProvider>(
-                                    context,
-                                    listen: false);
-
-                                if (couponCodeController.text.trim().length !=
-                                    16) {
-                                  CustomToast.show(
-                                    context,
-                                    "Coupon code is invalid",
-                                    isSuccess: false,
-                                  );
-                                  return;
-                                }
-
-                                final result = await provider.useGiftByCoupon(
-                                    couponCodeController.text.trim());
-
-                                if (result["success"] == true) {
-                                  CustomToast.show(
-                                    context,
-                                    "Coupon applied successfully",
-                                    isSuccess: true,
-                                  );
-                                  Navigator.pop(context, true);
-                                } else {
-                                  CustomToast.show(
-                                    context,
-                                    "Failed to apply coupon",
-                                    isSuccess: false,
-                                  );
-                                }
-                              },
-                              child: const Text("Redeem"),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
+  Future<void> _showGiftDialog() async {
+    // Reuse the shared gift claim dialog: it disables the button and shows a
+    // loader while the request runs, sends only one request, shows the
+    // backend error, and closes only after a confirmed success.
+    final claimed = await showGiftClaimDialog(context);
+    if (claimed != true || !mounted) return;
+    await Provider.of<WalletProvider>(context, listen: false)
+        .refreshWalletData();
   }
 
   // ---------------- Confirmation ----------------
@@ -545,16 +484,17 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                     walletProvider.isDeductingBalance ||
                     giftProvider.isSavingGift ||
                     purchaseProvider.isSavingContent;
+                final lang = AppLocalizations.of(context)!;
                 return AlertDialog(
                   backgroundColor: theme.cardColor,
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16)),
-                  title: const Text("Confirm Purchase"),
+                  title: Text(lang.billingConfirmPurchase),
                   content: SizedBox(
                     width: ResponsiveWidget.isTabletOrTv(dialogContext)
                         ? 460
                         : null,
-                    child: const Text("Do you want to confirm the purchase?"),
+                    child: Text(lang.billingConfirmPurchaseQuestion),
                   ),
                   actions: [
                     TextButton(
@@ -563,7 +503,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                       autofocus: ResponsiveWidget.isAndroidTv(dialogContext),
                       onPressed:
                           isBusy ? null : () => Navigator.pop(dialogContext),
-                      child: const Text("Cancel"),
+                      child: Text(lang.cancel),
                     ),
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
@@ -577,9 +517,23 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
 
                               try {
                                 await provider.getBalance();
+                                MovieWalletPurchaseLog.context(
+                                  movieId: widget.movie.id,
+                                  originalAmount: moviePrice *
+                                      (giftCount == 0 ? 1 : giftCount),
+                                  couponCode: giftCount == 0
+                                      ? _appliedCoupon?.couponCode
+                                      : null,
+                                  discountAmount: giftCount == 0
+                                      ? _appliedCoupon?.discountAmount
+                                      : null,
+                                  finalAmount: coins,
+                                  walletBalance: provider.walletBalance,
+                                  giftCount: giftCount,
+                                );
                                 if (provider.walletBalance < coins) {
                                   throw Exception(
-                                    'Insufficient wallet balance. Please recharge your wallet.',
+                                    lang.walletInsufficientBalanceRecharge,
                                   );
                                 }
 
@@ -592,7 +546,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                                   if (giftResult['success'] != true) {
                                     throw Exception(
                                       giftResult['message']?.toString() ??
-                                          'Gift purchase failed.',
+                                          lang.giftPurchaseFailed,
                                     );
                                   }
                                 } else {
@@ -600,11 +554,15 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                                       PurchaseContentProvider>(
                                     pageContext,
                                     listen: false,
-                                  ).saveUserContent(widget.movie);
+                                  ).saveUserContent(
+                                    widget.movie,
+                                    couponCode: _appliedCoupon?.couponCode,
+                                  );
                                   if (purchaseResult['success'] != true) {
                                     throw Exception(
                                       purchaseResult['message']?.toString() ??
-                                          'Unable to grant $_contentLabel access.',
+                                          lang.billingUnableToGrantAccess(
+                                              _contentLabel),
                                     );
                                   }
                                 }
@@ -617,7 +575,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                                 if (walletResult['success'] != true) {
                                   throw Exception(
                                     walletResult['message']?.toString() ??
-                                        'Wallet deduction failed.',
+                                        lang.walletDeductionFailed,
                                   );
                                 }
 
@@ -632,7 +590,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                                 _hidePurchaseLoader(pageContext);
                                 CustomToast.show(
                                   pageContext,
-                                  "Payment successful! Enjoy your content 🎬",
+                                  lang.paySuccessfulEnjoyContent,
                                   isSuccess: true,
                                 );
 
@@ -644,20 +602,35 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                                             GiftedMoviesPage()),
                                   );
                                 } else {
-                                  Navigator.pop(pageContext, true);
+                                  await PurchaseConfirmationDialog.show(
+                                    pageContext,
+                                    contentTitle:
+                                        widget.movie.title ?? 'Movie Purchase',
+                                    originalPrice: moviePrice,
+                                    finalAmountPaid: coins,
+                                    discountAmount:
+                                        _appliedCoupon?.discountAmount,
+                                    couponCode: _appliedCoupon?.couponCode,
+                                    currency: _appliedCoupon?.currency ?? 'INR',
+                                    paymentMethod: 'Wallet',
+                                    orderReference: _idempotencyKey,
+                                    onDone: () {
+                                      Navigator.pop(pageContext, true);
+                                    },
+                                  );
                                 }
                               } catch (error) {
                                 if (!mounted) return;
                                 _hidePurchaseLoader(pageContext);
                                 CustomToast.show(
                                   pageContext,
-                                  _cleanPurchaseScreenError(error),
+                                  _cleanPurchaseScreenError(error, lang),
                                   isSuccess: false,
                                 );
                               }
                             },
                       child: Text(
-                        isBusy ? "Processing..." : "Confirm & Pay",
+                        isBusy ? lang.payProcessing : lang.billingConfirmAndPay,
                         style: const TextStyle(color: Colors.white),
                       ),
                     ),
@@ -702,10 +675,10 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                 children: [
                   CircularProgressIndicator(color: theme.primaryColor),
                   const SizedBox(height: 14),
-                  const Text(
-                    'Processing purchase...',
+                  Text(
+                    AppLocalizations.of(context)!.billingProcessingPurchase,
                     textAlign: TextAlign.center,
-                    style: TextStyle(
+                    style: const TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
                       decoration: TextDecoration.none,
@@ -726,16 +699,16 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
     _purchaseLoaderVisible = false;
   }
 
-  String _cleanPurchaseScreenError(Object error) {
+  String _cleanPurchaseScreenError(Object error, AppLocalizations lang) {
     final message = error.toString().replaceFirst('Exception: ', '').trim();
     final normalized = message.toLowerCase();
     if (normalized.contains('transactionrequiredexception') ||
         normalized.contains('no entitymanager with actual transaction') ||
         normalized.contains("cannot reliably process 'remove' call") ||
         normalized.contains('nested exception is javax.persistence')) {
-      return 'Purchase could not be completed. Please try again in a moment.';
+      return lang.billingPurchaseNotCompletedTryLater;
     }
-    return message.isEmpty ? 'Purchase failed. Please try again.' : message;
+    return message.isEmpty ? lang.billingPurchaseFailedTryAgain : message;
   }
 
   // ---------------- Recharge ----------------
@@ -752,12 +725,13 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
             return Consumer<WalletProvider>(
               builder: (_, provider, __) {
                 final isBusy = isProcessing || provider.isAddingBalance;
+                final lang = AppLocalizations.of(context)!;
 
                 return AlertDialog(
                   backgroundColor: theme.cardColor,
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16)),
-                  title: const Text("Recharge Wallet"),
+                  title: Text(lang.rechargeWallet),
                   content: SizedBox(
                     width: ResponsiveWidget.isTabletOrTv(dialogContext)
                         ? 460
@@ -769,9 +743,9 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                       textInputAction: TextInputAction.done,
                       onSubmitted: (_) =>
                           FocusScope.of(dialogContext).nextFocus(),
-                      decoration: const InputDecoration(
-                        labelText: "Enter amount",
-                        border: OutlineInputBorder(),
+                      decoration: InputDecoration(
+                        labelText: lang.walletEnterAmount,
+                        border: const OutlineInputBorder(),
                       ),
                     ),
                   ),
@@ -779,7 +753,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                     TextButton(
                       onPressed:
                           isBusy ? null : () => Navigator.pop(dialogContext),
-                      child: const Text("Cancel"),
+                      child: Text(lang.cancel),
                     ),
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
@@ -794,7 +768,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                               if (amount <= 0) {
                                 CustomToast.show(
                                   pageContext,
-                                  "Enter a valid amount",
+                                  lang.walletEnterValidAmount,
                                   isSuccess: false,
                                 );
                                 return;
@@ -802,7 +776,9 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                               if (amount < _minimumRechargeAmount) {
                                 CustomToast.show(
                                   pageContext,
-                                  "Minimum recharge amount is Rs ${_minimumRechargeAmount.toStringAsFixed(0)}",
+                                  lang.walletMinimumRechargeAmountRs(
+                                      _minimumRechargeAmount
+                                          .toStringAsFixed(0)),
                                   isSuccess: false,
                                 );
                                 return;
@@ -810,7 +786,9 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                               if (amount > _maximumRechargeAmount) {
                                 CustomToast.show(
                                   pageContext,
-                                  "Maximum recharge amount is Rs ${_maximumRechargeAmount.toStringAsFixed(0)}",
+                                  lang.walletMaximumRechargeAmountRs(
+                                      _maximumRechargeAmount
+                                          .toStringAsFixed(0)),
                                   isSuccess: false,
                                 );
                                 return;
@@ -843,7 +821,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
 
                                 if (!mounted) return;
                                 final msg = addResult['message']?.toString() ??
-                                    "Recharge failed. Please try again.";
+                                    lang.rechargeFailedTryAgain;
                                 CustomToast.show(
                                   pageContext,
                                   msg,
@@ -852,16 +830,17 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                               } else {
                                 CustomToast.show(
                                   pageContext,
-                                  result is Map
-                                      ? result['message']?.toString() ??
-                                          "Payment failed. Please try again."
-                                      : "Payment failed. Please try again.",
+                                  paymentFailureMessage(
+                                    pageContext,
+                                    result,
+                                    fallback: lang.paymentFailedTryAgain,
+                                  ),
                                   isSuccess: false,
                                 );
                               }
                             },
                       child: Text(
-                        isBusy ? "Processing..." : "Proceed to Pay",
+                        isBusy ? lang.payProcessing : lang.billingProceedToPay,
                         style: const TextStyle(color: Colors.white),
                       ),
                     ),
@@ -879,16 +858,18 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         content: Row(
           children: [
-            SizedBox(
+            const SizedBox(
               width: 24,
               height: 24,
               child: CircularProgressIndicator(strokeWidth: 2.5),
             ),
-            SizedBox(width: 16),
-            Expanded(child: Text("Updating wallet balance...")),
+            const SizedBox(width: 16),
+            Expanded(
+                child: Text(
+                    AppLocalizations.of(dialogContext)!.walletUpdatingBalance)),
           ],
         ),
       ),
@@ -925,7 +906,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
       if (!mounted) return;
       CustomToast.show(
         pageContext,
-        'Purchase completed, but invoice generation failed.',
+        AppLocalizations.of(pageContext)!.billingInvoiceGenerationFailed,
         isSuccess: false,
       );
     }
@@ -1026,7 +1007,9 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                                     ),
                                     const SizedBox(height: 10),
                                     Text(
-                                      "Price: ₹ ${moviePrice.toStringAsFixed(0)}",
+                                      AppLocalizations.of(context)!
+                                          .billingPriceAmount(
+                                              moviePrice.toStringAsFixed(0)),
                                       style: TextStyle(
                                         color: theme.canvasColor,
                                         fontSize: 13,
@@ -1079,8 +1062,14 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
     WalletProvider provider,
     double totalCoins,
   ) {
+    final lang = AppLocalizations.of(context)!;
     final hasBalance = provider.walletBalance >= totalCoins;
     final statusColor = hasBalance ? Colors.green : theme.primaryColor;
+    // Coupons apply only to individual purchases (as on mobile).
+    final coupon = widget.giftCount == 0 ? _appliedCoupon : null;
+    const titleMarker = '\u0001';
+    final giftCardPromptParts =
+        lang.billingHaveTitleGiftCard(titleMarker).split(titleMarker);
 
     return _tvPanel(
       theme,
@@ -1098,15 +1087,41 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
               : _tvSummaryRow(
                   theme,
                   'Gifts',
-                  "₹ ${moviePrice.toStringAsFixed(0)} × ${widget.giftCount} Gifts",
+                  lang.billingPriceTimesGifts(
+                      moviePrice.toStringAsFixed(0), widget.giftCount),
                 ),
+          if (coupon != null) ...[
+            const SizedBox(height: 8),
+            _tvSummaryRow(
+              theme,
+              "${lang.invoiceDiscountLabel} (${coupon.couponCode})",
+              "-₹ ${coupon.discountAmount.toStringAsFixed(2)}",
+            ),
+          ],
           const SizedBox(height: 8),
           _tvSummaryRow(
             theme,
             'Total',
-            "₹ ${totalCoins.toStringAsFixed(0)}",
+            "₹ ${coupon != null ? totalCoins.toStringAsFixed(2) : totalCoins.toStringAsFixed(0)}",
             emphasize: true,
           ),
+          if (widget.giftCount == 0) ...[
+            const SizedBox(height: 12),
+            TvCouponEntry(
+              purchaseKind: 'CONTENT',
+              targetId: widget.movie.id ?? 0,
+              appliedCoupon: _appliedCoupon,
+              onCouponApplied: (applied) {
+                setState(() => _appliedCoupon = applied);
+              },
+              onCouponRemoved: () {
+                setState(() {
+                  _appliedCoupon = null;
+                  _idempotencyKey = CouponService.generateIdempotencyKey();
+                });
+              },
+            ),
+          ],
           const SizedBox(height: 12),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
@@ -1125,7 +1140,8 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    "Wallet: ₹ ${provider.walletBalance.toStringAsFixed(0)}",
+                    lang.billingWalletAmount(
+                        provider.walletBalance.toStringAsFixed(0)),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1158,7 +1174,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                 color: Colors.white,
               ),
               label: Text(
-                hasBalance ? "Proceed to Pay" : "Recharge Wallet",
+                hasBalance ? lang.billingProceedToPay : lang.rechargeWallet,
                 style: const TextStyle(
                   color: Colors.white,
                   fontSize: 13,
@@ -1187,12 +1203,16 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                 TextSpan(
                   style: TextStyle(color: theme.canvasColor, fontSize: 12),
                   children: [
-                    const TextSpan(text: 'Have a '),
+                    TextSpan(text: giftCardPromptParts.first),
                     TextSpan(
                       text: widget.movie.title ?? "",
                       style: TextStyle(color: theme.primaryColor),
                     ),
-                    const TextSpan(text: ' Gift Card?'),
+                    TextSpan(
+                      text: giftCardPromptParts.length > 1
+                          ? giftCardPromptParts.last
+                          : '',
+                    ),
                   ],
                 ),
                 maxLines: 1,
@@ -1220,7 +1240,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
               Padding(
                 padding: const EdgeInsets.only(left: 4, bottom: 6),
                 child: Text(
-                  "Transaction History",
+                  AppLocalizations.of(context)!.transactionHistory,
                   style: TvDesign.sectionTitle(theme),
                 ),
               ),
@@ -1228,7 +1248,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 14),
                   child: Text(
-                    "No transactions yet",
+                    AppLocalizations.of(context)!.walletNoTransactionsYet,
                     textAlign: TextAlign.center,
                     style: TextStyle(color: muted, fontSize: 12),
                   ),
@@ -1273,7 +1293,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  tx.status ?? "NA",
+                  tx.status ?? AppLocalizations.of(context)!.cardNotApplicable,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
@@ -1387,6 +1407,302 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Android TV coupon entry used by the TV checkout panels (movie and series
+/// billing). Same backend validation as [CouponSectionWidget]
+/// ([CouponService.validateCoupon]) but laid out for the remote: the code
+/// field (jio [CustomTextField]: OK opens the keyboard, up/down leave the
+/// field) sits above the Apply button so D-pad down reaches it, and Apply /
+/// Remove are [OttTvFocus] controls with a visible focus ring.
+class TvCouponEntry extends StatefulWidget {
+  const TvCouponEntry({
+    super.key,
+    required this.purchaseKind,
+    required this.targetId,
+    required this.appliedCoupon,
+    required this.onCouponApplied,
+    required this.onCouponRemoved,
+    this.currencySymbol = '₹',
+  });
+
+  final String purchaseKind;
+  final int targetId;
+  final CouponValidationData? appliedCoupon;
+  final ValueChanged<CouponValidationData> onCouponApplied;
+  final VoidCallback onCouponRemoved;
+  final String currencySymbol;
+
+  @override
+  State<TvCouponEntry> createState() => _TvCouponEntryState();
+}
+
+class _TvCouponEntryState extends State<TvCouponEntry> {
+  final TextEditingController _controller = TextEditingController();
+  final CouponService _couponService = CouponService();
+  final FocusNode _fieldFocusNode = FocusNode(debugLabel: 'tv-coupon-field');
+  final FocusNode _applyFocusNode = FocusNode(debugLabel: 'tv-coupon-apply');
+  final FocusNode _removeFocusNode = FocusNode(debugLabel: 'tv-coupon-remove');
+
+  bool _isValidating = false;
+  String? _errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_clearErrorOnEdit);
+  }
+
+  void _clearErrorOnEdit() {
+    if (_errorMessage != null && mounted) {
+      setState(() => _errorMessage = null);
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_clearErrorOnEdit);
+    _controller.dispose();
+    _fieldFocusNode.dispose();
+    _applyFocusNode.dispose();
+    _removeFocusNode.dispose();
+    super.dispose();
+  }
+
+  Future<void> _applyCoupon() async {
+    final code = _controller.text.trim().toUpperCase();
+    if (_isValidating) return;
+    if (code.isEmpty) {
+      _fieldFocusNode.requestFocus();
+      return;
+    }
+
+    final user = await LocalSharePreferences.localSharePreferences.getUser();
+    if (!mounted) return;
+    if (user?.id == null) {
+      setState(() => _errorMessage = 'Please sign in to apply coupons.');
+      return;
+    }
+
+    setState(() {
+      _isValidating = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final response = await _couponService.validateCoupon(
+        couponCode: code,
+        userId: user!.id!,
+        purchaseKind: widget.purchaseKind,
+        targetId: widget.targetId,
+      );
+      if (!mounted) return;
+      if (response.success && response.data != null) {
+        setState(() => _isValidating = false);
+        widget.onCouponApplied(response.data!);
+        // The field is replaced by the applied-coupon row: keep the remote's
+        // focus on its Remove action instead of losing it.
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _removeFocusNode.canRequestFocus) {
+            _removeFocusNode.requestFocus();
+          }
+        });
+      } else {
+        setState(() {
+          _errorMessage = response.userFriendlyMessage;
+          _isValidating = false;
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _errorMessage =
+            resolveCouponErrorMessage(fallbackMessage: e.toString());
+        _isValidating = false;
+      });
+    }
+  }
+
+  void _removeCoupon() {
+    setState(() {
+      _errorMessage = null;
+      _controller.clear();
+    });
+    widget.onCouponRemoved();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _fieldFocusNode.canRequestFocus) {
+        _fieldFocusNode.requestFocus();
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final applied = widget.appliedCoupon;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: theme.scaffoldBackgroundColor.withValues(alpha: 0.6),
+        borderRadius: BorderRadius.circular(TvDesign.cardRadius),
+        border: Border.all(
+          color: applied != null
+              ? Colors.green.withValues(alpha: 0.5)
+              : theme.canvasColor.withValues(alpha: 0.08),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.local_offer_outlined,
+                size: 15,
+                color: theme.primaryColor,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                'Have a coupon code?',
+                style: TextStyle(
+                  color: theme.canvasColor,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+          if (applied == null) ...[
+            CustomTextField(
+              controller: _controller,
+              focusNode: _fieldFocusNode,
+              hintText: 'Enter coupon code',
+              textInputType: TextInputType.text,
+              capitalization: TextCapitalization.characters,
+              backgroundColor: theme.cardColor,
+              isValidator: false,
+              textInputAction: TextInputAction.done,
+              onFieldSubmitted: (_) {
+                // Keyboard "done": move to Apply so OK applies the code.
+                _applyFocusNode.requestFocus();
+              },
+            ),
+            if (_errorMessage != null) ...[
+              Text(
+                _errorMessage!,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.redAccent,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 6),
+            ],
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OttTvFocus(
+                focusNode: _applyFocusNode,
+                borderRadius: 8,
+                scale: 1.02,
+                enabled: !_isValidating,
+                onTap: _applyCoupon,
+                child: SizedBox(
+                  height: 32,
+                  child: ElevatedButton(
+                    onPressed: _isValidating ? null : _applyCoupon,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: theme.primaryColor,
+                      foregroundColor: Colors.white,
+                      disabledBackgroundColor:
+                          theme.primaryColor.withValues(alpha: 0.4),
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    child: _isValidating
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Text(
+                            'Apply',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                  ),
+                ),
+              ),
+            ),
+          ] else ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                const Icon(Icons.check_circle, size: 16, color: Colors.green),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${applied.couponCode} ✓ Applied',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.green,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      Text(
+                        'You save ${widget.currencySymbol}${applied.discountAmount.toStringAsFixed(2)}',
+                        style: TvDesign.caption(theme),
+                      ),
+                    ],
+                  ),
+                ),
+                OttTvFocus(
+                  focusNode: _removeFocusNode,
+                  borderRadius: 8,
+                  scale: 1.02,
+                  onTap: _removeCoupon,
+                  child: TextButton.icon(
+                    onPressed: _removeCoupon,
+                    style: TextButton.styleFrom(
+                      minimumSize: const Size(0, 30),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    icon: const Icon(
+                      Icons.close,
+                      size: 14,
+                      color: Colors.redAccent,
+                    ),
+                    label: const Text(
+                      'Remove',
+                      style: TextStyle(
+                        color: Colors.redAccent,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

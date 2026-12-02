@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:ott/app/core/payment/payment_result_message.dart';
+import 'package:ott/l10n/app_localizations.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:ott/app/pages/wallet page/PaymentPage.dart';
@@ -77,7 +79,8 @@ class _WalletPageState extends State<WalletPage> {
   Widget build(BuildContext context) {
     if (ResponsiveWidget.isAndroidTv(context)) return _buildTv(context);
 
-    final theme = Provider.of<ThemeProvider>(context, listen: false).getTheme;
+    final theme = Provider.of<ThemeProvider>(context).getTheme;
+    final lang = AppLocalizations.of(context)!;
     final horizontal = ResponsiveWidget.isDesktop(context)
         ? 200.0
         : ResponsiveWidget.isTablet(context)
@@ -163,9 +166,9 @@ class _WalletPageState extends State<WalletPage> {
 
                               const SizedBox(height: 2),
 
-                              const Text(
-                                "Available Balance",
-                                style: TextStyle(
+                              Text(
+                                lang.availableBalance,
+                                style: const TextStyle(
                                   color: Colors.white70,
                                   fontSize: 13,
                                 ),
@@ -189,10 +192,10 @@ class _WalletPageState extends State<WalletPage> {
                                   ),
                                   onPressed: _showBuyDialog,
                                   icon: const Icon(Icons.add, size: 20),
-                                  label: const Text(
-                                    "Recharge Wallet",
-                                    style:
-                                        TextStyle(fontWeight: FontWeight.bold),
+                                  label: Text(
+                                    lang.rechargeWallet,
+                                    style: const TextStyle(
+                                        fontWeight: FontWeight.bold),
                                   ),
                                 ),
                                 onTap: _showBuyDialog,
@@ -234,13 +237,17 @@ class _WalletPageState extends State<WalletPage> {
           /// -------- Header + Filter --------
           SliverPadding(
             padding: EdgeInsets.fromLTRB(horizontal, 16, horizontal, 8),
-            sliver: const SliverToBoxAdapter(
+            sliver: SliverToBoxAdapter(
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    "Transaction History",
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                    lang.transactionHistory,
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.bold,
+                      color: theme.canvasColor,
+                    ),
                   ),
                   //_buildFilterBar(context),
                 ],
@@ -254,9 +261,16 @@ class _WalletPageState extends State<WalletPage> {
               final list = p.filteredTransactionHistory;
 
               if (list.isEmpty) {
-                return const SliverFillRemaining(
+                return SliverFillRemaining(
                   hasScrollBody: false,
-                  child: Center(child: Text("No transactions")),
+                  child: Center(
+                    child: Text(
+                      lang.walletNoTransactions,
+                      style: TextStyle(
+                        color: theme.canvasColor.withValues(alpha: 0.7),
+                      ),
+                    ),
+                  ),
                 );
               }
 
@@ -343,6 +357,7 @@ class _WalletPageState extends State<WalletPage> {
             return Consumer<WalletProvider>(
               builder: (_, provider, __) {
                 final isBusy = isProcessing || provider.isAddingBalance;
+                final lang = AppLocalizations.of(context)!;
 
                 return Dialog(
                   backgroundColor: theme.cardColor,
@@ -367,7 +382,7 @@ class _WalletPageState extends State<WalletPage> {
                             ),
                             const SizedBox(width: 10),
                             Text(
-                              "Recharge Wallet",
+                              lang.rechargeWallet,
                               style: TextStyle(
                                 fontSize: 20,
                                 fontWeight: FontWeight.bold,
@@ -382,7 +397,7 @@ class _WalletPageState extends State<WalletPage> {
                           focusNode: amountFocusNode,
                           autofocus:
                               !ResponsiveWidget.isTv(dialogContext),
-                          hintText: "Enter amount",
+                          hintText: lang.walletEnterAmount,
                           textInputType: TextInputType.number,
                           isDigits: true,
                           textInputAction: TextInputAction.next,
@@ -460,7 +475,7 @@ class _WalletPageState extends State<WalletPage> {
                                 onPressed: isBusy
                                     ? null
                                     : () => Navigator.pop(dialogContext),
-                                child: const Text("Cancel"),
+                                child: Text(lang.cancel),
                               ),
                             ),
                             const SizedBox(width: 14),
@@ -507,8 +522,8 @@ class _WalletPageState extends State<WalletPage> {
                                         ),
                                 child: Text(
                                   isBusy
-                                      ? "Processing..."
-                                      : "Proceed to pay",
+                                      ? lang.payProcessing
+                                      : lang.payProceedToPay,
                                   style: const TextStyle(
                                     fontWeight: FontWeight.bold,
                                   ),
@@ -888,11 +903,12 @@ class _WalletPageState extends State<WalletPage> {
     required BuildContext pageContext,
     required ValueChanged<bool> setProcessing,
   }) async {
+    final lang = AppLocalizations.of(pageContext)!;
     final amt = double.tryParse(controller.text);
     if (amt == null) {
       CustomToast.show(
         pageContext,
-        "Enter a valid amount",
+        lang.walletEnterValidAmount,
         isSuccess: false,
       );
       return;
@@ -900,7 +916,8 @@ class _WalletPageState extends State<WalletPage> {
     if (amt < _minimumRechargeAmount) {
       CustomToast.show(
         pageContext,
-        "Minimum recharge amount is Rs ${_minimumRechargeAmount.toStringAsFixed(0)}",
+        lang.walletMinimumRechargeAmountRs(
+            _minimumRechargeAmount.toStringAsFixed(0)),
         isSuccess: false,
       );
       return;
@@ -908,7 +925,8 @@ class _WalletPageState extends State<WalletPage> {
     if (amt > _maximumRechargeAmount) {
       CustomToast.show(
         pageContext,
-        "Maximum recharge amount is Rs ${_maximumRechargeAmount.toStringAsFixed(0)}",
+        lang.walletMaximumRechargeAmountRs(
+            _maximumRechargeAmount.toStringAsFixed(0)),
         isSuccess: false,
       );
       return;
@@ -939,16 +957,17 @@ class _WalletPageState extends State<WalletPage> {
       if (!mounted) return;
       CustomToast.show(
         pageContext,
-        result['message']?.toString() ?? "Wallet recharged successfully.",
+        result['message']?.toString() ?? lang.walletRechargedSuccessfully,
         isSuccess: result['success'] == true,
       );
     } else {
       CustomToast.show(
         pageContext,
-        paymentResult is Map
-            ? paymentResult['message']?.toString() ??
-                "Recharge failed. Please try again."
-            : "Recharge failed. Please try again.",
+        paymentFailureMessage(
+          pageContext,
+          paymentResult,
+          fallback: lang.rechargeFailedTryAgain,
+        ),
         isSuccess: false,
       );
     }
@@ -958,16 +977,18 @@ class _WalletPageState extends State<WalletPage> {
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         content: Row(
           children: [
-            SizedBox(
+            const SizedBox(
               width: 24,
               height: 24,
               child: CircularProgressIndicator(strokeWidth: 2.5),
             ),
-            SizedBox(width: 16),
-            Expanded(child: Text("Updating wallet balance...")),
+            const SizedBox(width: 16),
+            Expanded(
+                child: Text(
+                    AppLocalizations.of(dialogContext)!.walletUpdatingBalance)),
           ],
         ),
       ),
@@ -1003,7 +1024,10 @@ class _WalletPageState extends State<WalletPage> {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text('Wallet', style: TvDesign.pageTitle(theme)),
+                  Text(
+                    AppLocalizations.of(context)!.wallet,
+                    style: TvDesign.pageTitle(theme),
+                  ),
                   const SizedBox(height: 14),
                   Expanded(
                     child: Row(
@@ -1068,9 +1092,9 @@ class _WalletPageState extends State<WalletPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        "Available Balance",
-                        style: TextStyle(
+                      Text(
+                        AppLocalizations.of(context)!.availableBalance,
+                        style: const TextStyle(
                           color: Colors.white70,
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
@@ -1111,9 +1135,10 @@ class _WalletPageState extends State<WalletPage> {
               ),
               onPressed: _showBuyDialog,
               icon: const Icon(Icons.add, size: 18),
-              label: const Text(
-                "Recharge Wallet",
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+              label: Text(
+                AppLocalizations.of(context)!.rechargeWallet,
+                style:
+                    const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
               ),
             ),
           ),
@@ -1178,11 +1203,12 @@ class _WalletPageState extends State<WalletPage> {
 
     // Flattened so the list stays lazy even for long histories.
     final rows = <Widget>[
-      const TvSectionHeader(
-        "Transaction History",
-        padding: EdgeInsets.fromLTRB(4, 0, 4, 8),
+      TvSectionHeader(
+        AppLocalizations.of(context)!.transactionHistory,
+        padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
       ),
-      if (transactions.isEmpty) emptyLine("No transactions"),
+      if (transactions.isEmpty)
+        emptyLine(AppLocalizations.of(context)!.walletNoTransactions),
       for (final tx in transactions) _tvTransactionItem(theme, tx),
       const TvSectionHeader(
         "Withdraw History",

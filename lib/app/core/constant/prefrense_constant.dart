@@ -7,5 +7,11 @@ class SharedPreferencesConstant {
   static const String referralCode = "pending_referral_code";
   static const String pendingReferralCode = "pendingReferralCode";
   static const String hasCheckedDeferredInstallReferrer = "hasCheckedDeferredInstallReferrer";
+  static const String pendingGiftCode = "pendingGiftCode";
+  static const String hasCheckedDeferredGiftInstall = "hasCheckedDeferredGiftInstall";
+  static const String pendingDeepLinkUri = "pendingDeepLinkUri";
+  static const String hasCheckedDeferredContentInstall = "hasCheckedDeferredContentInstall";
+  static const String claimedGiftCodes = "claimedGiftCodes";
+  static const String lastProcessedGiftUri = "lastProcessedGiftUri";
 }
 

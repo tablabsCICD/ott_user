@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:ott/app/flavor/app_flavor.dart';
@@ -98,35 +99,46 @@ class _OttTvAppShellState extends State<OttTvAppShell> {
 
   @override
   Widget build(BuildContext context) {
-    if (ResponsiveWidget.isMobile(context) && !FlavorConfig.current.isTv) {
+    if (kIsWeb) {
       return widget.child;
     }
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && FocusManager.instance.primaryFocus == null) {
-        _keyboardNode.requestFocus();
-      }
-    });
+    // Remote/keyboard handling is active on Android TV (always) and on
+    // tablet-sized screens. Phones keep the same widget tree (so routes and
+    // dialogs such as gift-claim are not rebuilt on resize) but get no
+    // D-pad shortcuts or forced autofocus.
+    final tvMode =
+        FlavorConfig.current.isTv || ResponsiveWidget.isTabletOrTv(context);
+
+    if (tvMode) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && FocusManager.instance.primaryFocus == null) {
+          _keyboardNode.requestFocus();
+        }
+      });
+    }
 
     final shortcuts = Shortcuts(
-      shortcuts: const <ShortcutActivator, Intent>{
-        SingleActivator(LogicalKeyboardKey.arrowUp):
-            DirectionalFocusIntent(TraversalDirection.up),
-        SingleActivator(LogicalKeyboardKey.arrowDown):
-            DirectionalFocusIntent(TraversalDirection.down),
-        SingleActivator(LogicalKeyboardKey.arrowLeft):
-            DirectionalFocusIntent(TraversalDirection.left),
-        SingleActivator(LogicalKeyboardKey.arrowRight):
-            DirectionalFocusIntent(TraversalDirection.right),
-        SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
-        SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
-        SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
-        SingleActivator(LogicalKeyboardKey.gameButtonA): ActivateIntent(),
-        SingleActivator(LogicalKeyboardKey.escape): DismissIntent(),
-        SingleActivator(LogicalKeyboardKey.goBack): DismissIntent(),
-        SingleActivator(LogicalKeyboardKey.browserBack): DismissIntent(),
-        SingleActivator(LogicalKeyboardKey.gameButtonB): DismissIntent(),
-      },
+      shortcuts: tvMode
+          ? const <ShortcutActivator, Intent>{
+              SingleActivator(LogicalKeyboardKey.arrowUp):
+                  DirectionalFocusIntent(TraversalDirection.up),
+              SingleActivator(LogicalKeyboardKey.arrowDown):
+                  DirectionalFocusIntent(TraversalDirection.down),
+              SingleActivator(LogicalKeyboardKey.arrowLeft):
+                  DirectionalFocusIntent(TraversalDirection.left),
+              SingleActivator(LogicalKeyboardKey.arrowRight):
+                  DirectionalFocusIntent(TraversalDirection.right),
+              SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
+              SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+              SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+              SingleActivator(LogicalKeyboardKey.gameButtonA): ActivateIntent(),
+              SingleActivator(LogicalKeyboardKey.escape): DismissIntent(),
+              SingleActivator(LogicalKeyboardKey.goBack): DismissIntent(),
+              SingleActivator(LogicalKeyboardKey.browserBack): DismissIntent(),
+              SingleActivator(LogicalKeyboardKey.gameButtonB): DismissIntent(),
+              }
+          : const <ShortcutActivator, Intent>{},
       child: Actions(
         actions: <Type, Action<Intent>>{
           DismissIntent: CallbackAction<DismissIntent>(
@@ -139,7 +151,7 @@ class _OttTvAppShellState extends State<OttTvAppShell> {
         child: FocusTraversalGroup(
           policy: ReadingOrderTraversalPolicy(),
           child: FocusScope(
-            autofocus: true,
+            autofocus: tvMode,
             child: widget.child,
           ),
         ),
@@ -150,7 +162,7 @@ class _OttTvAppShellState extends State<OttTvAppShell> {
     // listeners, which can turn a single D-pad press into two actions.
     return Focus(
       focusNode: _keyboardNode,
-      autofocus: true,
+      autofocus: tvMode,
       child: shortcuts,
     );
   }

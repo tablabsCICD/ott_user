@@ -21,11 +21,25 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ott/app/provider/language_provider.dart';
 import 'package:sms_autofill/sms_autofill.dart';
+import 'package:ott/app/core/constant/prefrense_constant.dart';
+import 'package:ott/app/core/services/DeepLinkService.dart';
 import 'package:ott/app/core/services/referral_service.dart';
+import 'package:ott/app/core/services/gift_deep_link_service.dart';
 import 'package:ott/app/flavor/app_flavor.dart';
 
 class LoginCard extends StatefulWidget {
-  const LoginCard({super.key});
+  final String? initialReferralCode;
+  final String? initialGiftCode;
+  final bool? isGiftFlow;
+  final bool? isReferralFlow;
+
+  const LoginCard({
+    super.key,
+    this.initialReferralCode,
+    this.initialGiftCode,
+    this.isGiftFlow,
+    this.isReferralFlow,
+  });
 
   @override
   State<LoginCard> createState() => _LoginCardState();
@@ -66,8 +80,11 @@ class _LoginCardState extends State<LoginCard>
   Timer? _otpAutoFillTimeoutTimer;
   final Stopwatch _screenLoadWatch = Stopwatch();
   String? _pendingReferralCode;
+  String? _pendingGiftCode;
 
   String selectedCode = '+91';
+
+  bool _hasInitializedCodes = false;
 
   late AnimationController _pulseController;
   late Animation<double> _pulseAnimation;
@@ -86,7 +103,6 @@ class _LoginCardState extends State<LoginCard>
     _pulseAnimation = Tween<double>(begin: 0.3, end: 1.0).animate(
       CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
     );
-    _checkPendingReferralCode();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       debugPrint('LOGIN_TRACE: LoginCard post frame callback executed');
       if (kDebugMode) {
@@ -109,6 +125,21 @@ class _LoginCardState extends State<LoginCard>
         }
       }
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_hasInitializedCodes) {
+      _hasInitializedCodes = true;
+      // Async and never awaited by the UI: resolving gift / referral codes
+      // can never block the (TV) login screen.
+      unawaited(
+        _initializePendingCodes().catchError((Object error) {
+          log('Resolving pending gift/referral code failed: $error');
+        }),
+      );
+    }
   }
 
   @override
@@ -139,14 +170,208 @@ class _LoginCardState extends State<LoginCard>
     SystemChannels.textInput.invokeMethod<void>('TextInput.show');
   }
 
-  Future<void> _checkPendingReferralCode() async {
-    final code = await ReferralService.instance.getPendingReferralCode();
-    if (mounted && code != _pendingReferralCode) {
+  Future<void> _initializePendingCodes() async {
+    // 1. Explicit widget parameters take highest precedence
+    if (widget.isGiftFlow == true ||
+        (widget.initialGiftCode != null &&
+            widget.initialGiftCode!.trim().isNotEmpty)) {
+      final code = widget.initialGiftCode?.trim() ??
+          await GiftDeepLinkService.instance.getPendingGiftCode();
+      if (mounted) {
+        setState(() {
+          _pendingGiftCode = code;
+          _pendingReferralCode = null;
+        });
+      }
+      await ReferralService.instance.clearReferralCode();
+      return;
+    }
+
+    if (widget.isReferralFlow == true ||
+        (widget.initialReferralCode != null &&
+            widget.initialReferralCode!.trim().isNotEmpty)) {
+      final code = widget.initialReferralCode?.trim() ??
+          await ReferralService.instance.getPendingReferralCode();
+      if (mounted) {
+        setState(() {
+          _pendingReferralCode = code;
+          _pendingGiftCode = null;
+        });
+      }
+      await GiftDeepLinkService.instance.clearPendingGiftCode();
+      return;
+    }
+
+    // 2. Check route arguments/settings if available
+    final routeSettings = ModalRoute.of(context)?.settings;
+    final routeArgs = routeSettings?.arguments;
+    if (routeArgs is Map) {
+      if (routeArgs['isGiftFlow'] == true ||
+          routeArgs['flow'] == 'gift' ||
+          routeArgs['giftCode'] != null) {
+        final code = routeArgs['giftCode']?.toString().trim() ??
+            await GiftDeepLinkService.instance.getPendingGiftCode();
+        if (mounted) {
+          setState(() {
+            _pendingGiftCode = code;
+            _pendingReferralCode = null;
+          });
+        }
+        await ReferralService.instance.clearReferralCode();
+        return;
+      }
+      if (routeArgs['isReferralFlow'] == true ||
+          routeArgs['flow'] == 'referral' ||
+          routeArgs['referralCode'] != null) {
+        final code = routeArgs['referralCode']?.toString().trim() ??
+            await ReferralService.instance.getPendingReferralCode();
+        if (mounted) {
+          setState(() {
+            _pendingReferralCode = code;
+            _pendingGiftCode = null;
+          });
+        }
+        await GiftDeepLinkService.instance.clearPendingGiftCode();
+        return;
+      }
+    }
+
+    // 3. Check DeepLinkService active target (deferred install or last runtime target)
+    final pendingTarget =
+        await DeepLinkService.instance.getPendingDeepLinkTarget();
+    final lastTarget = DeepLinkService.instance.lastProcessedTarget;
+    final activeTarget = pendingTarget ?? lastTarget;
+
+    if (activeTarget != null) {
+      if (activeTarget.type == DeepLinkContentType.gift) {
+        var gift = activeTarget.couponCode ??
+            await GiftDeepLinkService.instance.getPendingGiftCode();
+        if (gift != null &&
+            await GiftDeepLinkService.instance.isGiftCodeClaimed(gift)) {
+          await GiftDeepLinkService.instance.clearPendingGiftCode();
+          gift = null;
+        }
+        if (mounted) {
+          setState(() {
+            _pendingGiftCode = gift;
+            _pendingReferralCode = null;
+          });
+        }
+        await ReferralService.instance.clearReferralCode();
+        return;
+      } else if (activeTarget.type == DeepLinkContentType.register) {
+        final ref = activeTarget.referralCode ??
+            await ReferralService.instance.getPendingReferralCode();
+        if (mounted) {
+          setState(() {
+            _pendingReferralCode = ref;
+            _pendingGiftCode = null;
+          });
+        }
+        await GiftDeepLinkService.instance.clearPendingGiftCode();
+        return;
+      }
+    }
+
+    // 4. Retrieve stored codes from persistent storage
+    var storedRef = await ReferralService.instance.getPendingReferralCode();
+    var storedGift = await GiftDeepLinkService.instance.getPendingGiftCode();
+
+    if (storedGift != null &&
+        await GiftDeepLinkService.instance.isGiftCodeClaimed(storedGift)) {
+      await GiftDeepLinkService.instance.clearPendingGiftCode();
+      storedGift = null;
+    }
+
+    // Check if route name indicates registration
+    if (routeSettings?.name == '/register') {
+      if (mounted) {
+        setState(() {
+          _pendingReferralCode = storedRef;
+          _pendingGiftCode = null;
+        });
+      }
+      return;
+    }
+
+    // 5. Evaluate stored codes
+    if (storedRef != null && storedGift != null) {
+      // 5A. Identical code in both storage locations (due to install referrer capturing both)
+      if (storedRef.trim().toUpperCase() == storedGift.trim().toUpperCase()) {
+        final singleCode = storedGift.trim();
+        if (_isCanonicalGiftCode(singleCode)) {
+          // Canonical Gift code (starts with GF)
+          storedGift = singleCode;
+          storedRef = null;
+          await ReferralService.instance.clearReferralCode();
+        } else {
+          // Canonical Referral code
+          storedRef = singleCode;
+          storedGift = null;
+          await GiftDeepLinkService.instance.clearPendingGiftCode();
+        }
+      } else {
+        // 5B. Stored codes are different. Determine which one is the active link.
+        final prefs = await SharedPreferences.getInstance();
+        final lastGiftUri = prefs.getString(
+          SharedPreferencesConstant.lastProcessedGiftUri,
+        );
+        final giftMatchesUri = lastGiftUri != null &&
+            lastGiftUri.toUpperCase().contains(storedGift.toUpperCase());
+
+        if (giftMatchesUri) {
+          // Gift link was explicitly processed
+          storedRef = null;
+          await ReferralService.instance.clearReferralCode();
+        } else if (_isCanonicalReferralCode(storedRef) &&
+            !_isCanonicalGiftCode(storedRef)) {
+          // Referral link takes precedence
+          storedGift = null;
+          await GiftDeepLinkService.instance.clearPendingGiftCode();
+        } else {
+          storedRef = null;
+        }
+      }
+    } else if (storedRef != null && storedGift == null) {
+      // 6. Only storedRef exists. Check if it was actually a gift code mis-saved as referral code
+      if (_isCanonicalGiftCode(storedRef)) {
+        storedGift = storedRef;
+        storedRef = null;
+        await ReferralService.instance.clearReferralCode();
+        await GiftDeepLinkService.instance.savePendingGiftCode(storedGift);
+      }
+    } else if (storedGift != null && storedRef == null) {
+      // 7. Only storedGift exists. Check if it was actually a referral code mis-saved as gift code
+      if (_isCanonicalReferralCode(storedGift) &&
+          !_isCanonicalGiftCode(storedGift)) {
+        storedRef = storedGift;
+        storedGift = null;
+        await GiftDeepLinkService.instance.clearPendingGiftCode();
+        await ReferralService.instance.saveReferralCode(storedRef);
+      }
+    }
+
+    if (mounted) {
       setState(() {
-        _pendingReferralCode = code;
+        _pendingReferralCode = storedRef;
+        _pendingGiftCode = storedGift;
       });
     }
   }
+
+  static bool _isCanonicalGiftCode(String? code) {
+    if (code == null) return false;
+    final trimmed = code.trim().toUpperCase();
+    return RegExp(r'^GF[A-Z0-9]{8,24}$').hasMatch(trimmed);
+  }
+
+  static bool _isCanonicalReferralCode(String? code) {
+    if (code == null) return false;
+    final trimmed = code.trim().toUpperCase();
+    if (trimmed.startsWith('FILMY') || trimmed.contains('-')) return true;
+    return !_isCanonicalGiftCode(code);
+  }
+
 
   @override
   void codeUpdated() {
@@ -163,7 +388,7 @@ class _LoginCardState extends State<LoginCard>
     );
     setState(() {
       _otpAutoFilled = true;
-      _otpHelperText = 'OTP detected automatically.';
+      _otpHelperText = AppLocalizations.of(context)!.authOtpDetectedAutomatically;
     });
 
     Future<void>.delayed(const Duration(milliseconds: 250), () {
@@ -589,6 +814,15 @@ class _LoginCardState extends State<LoginCard>
                   ),
                 ],
               ),
+              // Gift / referral code picked up from a deep link (display
+              // only, not focusable, so the remote order is unchanged).
+              if (_pendingCodeLabel(lang) != null) ...[
+                const SizedBox(height: 6),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: _buildPendingCodeChip(theme, lang, compact: true),
+                ),
+              ],
               const SizedBox(height: 10),
 
               if (!otpSent) ...[
@@ -630,8 +864,10 @@ class _LoginCardState extends State<LoginCard>
                       focusNode: _resendFocusNode,
                       icon: Icons.refresh_rounded,
                       label: resendReady
-                          ? 'Resend OTP'
-                          : 'Resend in ${_formatResendTime(_resendSecondsRemaining)}',
+                          ? lang.authResendOtp
+                          : lang.authResendOtpIn(
+                              _formatResendTime(_resendSecondsRemaining),
+                            ),
                       enabledLook: resendReady,
                       onTap: () {
                         if (!resendReady || isLoading || _authRequestInFlight) {
@@ -1155,7 +1391,7 @@ class _LoginCardState extends State<LoginCard>
                     ),
                     const SizedBox(width: 8),
                     Text(
-                      "Verify OTP",
+                      lang.verifyOtp,
                       style: GoogleFonts.outfit(
                         fontSize: 20,
                         fontWeight: FontWeight.bold,
@@ -1238,8 +1474,10 @@ class _LoginCardState extends State<LoginCard>
                         : _resendOtp,
                     child: Text(
                       _resendSecondsRemaining > 0
-                          ? 'Resend OTP in ${_formatResendTime(_resendSecondsRemaining)}'
-                          : 'Resend OTP',
+                          ? lang.authResendOtpIn(
+                              _formatResendTime(_resendSecondsRemaining),
+                            )
+                          : lang.authResendOtp,
                       style: TextStyle(color: theme.primaryColor),
                     ),
                   ),
@@ -1253,6 +1491,10 @@ class _LoginCardState extends State<LoginCard>
                     fontWeight: FontWeight.bold,
                   ),
                 ),
+                if (_pendingCodeLabel(lang) != null) ...[
+                  const SizedBox(height: 8),
+                  _buildPendingCodeChip(theme, lang),
+                ],
                 const SizedBox(height: 6),
                 Text(
                   "Enter your phone number to receive a verification code",
@@ -1283,7 +1525,7 @@ class _LoginCardState extends State<LoginCard>
                       filled: true,
                       fillColor: theme.cardColor,
                       counterText: '',
-                      hintText: 'Search by country name and code ..',
+                      hintText: lang.authSearchCountryHint,
                       hintStyle: const TextStyle(fontSize: 14),
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(10),
@@ -1298,7 +1540,7 @@ class _LoginCardState extends State<LoginCard>
                   initialCountryCode: 'IN',
                   validator: (phone) {
                     if (phone == null || phone.number.isEmpty) {
-                      return 'Please enter a valid mobile number';
+                      return lang.authEnterValidMobileNumber;
                     }
                     return null;
                   },
@@ -1366,6 +1608,63 @@ class _LoginCardState extends State<LoginCard>
     );
   }
 
+  /// Label for the gift / referral code picked up from a deep link (gift
+  /// wins over referral, as in [_initializePendingCodes]); null when none.
+  String? _pendingCodeLabel(AppLocalizations lang) {
+    final gift = _pendingGiftCode?.trim();
+    if (gift != null && gift.isNotEmpty) return lang.authGiftCodeLabel(gift);
+    final referral = _pendingReferralCode?.trim();
+    if (referral != null && referral.isNotEmpty) {
+      return lang.authReferralCodeLabel(referral);
+    }
+    return null;
+  }
+
+  /// Display-only chip (shared by the phone/web card and the TV card).
+  Widget _buildPendingCodeChip(
+    ThemeData theme,
+    AppLocalizations lang, {
+    bool compact = false,
+  }) {
+    final label = _pendingCodeLabel(lang) ?? '';
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 10 : 12,
+        vertical: compact ? 4 : 6,
+      ),
+      decoration: BoxDecoration(
+        color: theme.primaryColor.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: theme.primaryColor.withValues(alpha: 0.3),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.card_giftcard,
+            size: compact ? 14 : 16,
+            color: theme.primaryColor,
+          ),
+          SizedBox(width: compact ? 5 : 6),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: compact ? 11 : 12,
+                fontWeight: FontWeight.bold,
+                color: theme.primaryColor,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   InputDecoration _loginInputDecoration(ThemeData theme, String hintText) {
     return InputDecoration(
       filled: true,
@@ -1400,7 +1699,7 @@ class _LoginCardState extends State<LoginCard>
     if (mobile.length < 10) {
       CustomToast.show(
         context,
-        'Please enter a valid 10-digit mobile number',
+        AppLocalizations.of(context)!.authEnterValidMobileNumber,
         isSuccess: false,
       );
       return;
@@ -1421,7 +1720,8 @@ class _LoginCardState extends State<LoginCard>
         if (!mounted) return;
 
         final bool success = result?['success'] == true;
-        final String message = result?['message'] ?? 'Something went wrong';
+        final String message =
+            result?['message'] ?? lang.authSomethingWentWrong;
 
         if (success) {
           CustomToast.show(
@@ -1445,7 +1745,7 @@ class _LoginCardState extends State<LoginCard>
         } else {
           CustomToast.show(
             context,
-            'Failure: $message',
+            message,
             isSuccess: false,
           );
         }
@@ -1453,8 +1753,7 @@ class _LoginCardState extends State<LoginCard>
         final otp = _digitsOnly(_otpController.text);
 
         if (otp.length != _otpLength) {
-          CustomToast.show(context, 'Please enter a 6-digit OTP',
-              isSuccess: false);
+          CustomToast.show(context, lang.authInvalidOtp, isSuccess: false);
           return;
         }
 
@@ -1470,7 +1769,8 @@ class _LoginCardState extends State<LoginCard>
         if (!mounted) return;
 
         final bool success = result['success'] == true;
-        final String message = result['message']?.toString() ?? 'Invalid OTP';
+        final String message =
+            result['message']?.toString() ?? lang.authInvalidOtp;
 
         if (success) {
           await _stopOtpAutoFillListener();
@@ -1500,16 +1800,17 @@ class _LoginCardState extends State<LoginCard>
         } else {
           CustomToast.show(
             context,
-            'Failure: $message',
+            message,
             isSuccess: false,
           );
         }
       }
     } catch (e) {
       if (!mounted) return;
+      log('Login request failed: $e');
       CustomToast.show(
         context,
-        'Something went wrong. Please try again.',
+        lang.authUnableToLogin,
         isSuccess: false,
       );
     } finally {
@@ -1524,7 +1825,7 @@ class _LoginCardState extends State<LoginCard>
     if (mobile.length < 10) {
       CustomToast.show(
         context,
-        'Please enter a valid mobile number',
+        AppLocalizations.of(context)!.authEnterValidMobileNumber,
         isSuccess: false,
       );
       return;
@@ -1535,7 +1836,7 @@ class _LoginCardState extends State<LoginCard>
     _authRequestInFlight = true;
     setState(() {
       isLoading = true;
-      _otpHelperText = 'Requesting a new OTP...';
+      _otpHelperText = lang.authRequestingNewOtp;
     });
 
     try {
@@ -1543,9 +1844,10 @@ class _LoginCardState extends State<LoginCard>
       if (!mounted) return;
 
       final success = result?['success'] == true;
-      final message = result?['message']?.toString() ?? 'Something went wrong';
+      final message =
+          result?['message']?.toString() ?? lang.authSomethingWentWrong;
       if (!success) {
-        CustomToast.show(context, 'Failure: $message', isSuccess: false);
+        CustomToast.show(context, message, isSuccess: false);
         setState(() => _otpHelperText = null);
         return;
       }
@@ -1561,13 +1863,13 @@ class _LoginCardState extends State<LoginCard>
         isSuccess: true,
       );
       if (mounted) {
-        setState(() => _otpHelperText = 'Waiting for OTP SMS...');
+        setState(() => _otpHelperText = lang.authWaitingForOtpSms);
       }
     } catch (_) {
       if (!mounted) return;
       CustomToast.show(
         context,
-        'Unable to resend OTP. Please try again.',
+        lang.authUnableToResendOtp,
         isSuccess: false,
       );
     } finally {
@@ -1593,15 +1895,14 @@ class _LoginCardState extends State<LoginCard>
         unawaited(_stopOtpAutoFillListener());
         if (mounted && otpSent && _otpController.text.length < _otpLength) {
           setState(() {
-            _otpHelperText =
-                'Auto-fill timed out. Please enter the OTP manually.';
+            _otpHelperText = AppLocalizations.of(context)!.authAutoFillTimedOut;
           });
         }
       });
       if (mounted) {
         setState(() {
           _isListeningForOtp = true;
-          _otpHelperText = 'Waiting for OTP SMS...';
+          _otpHelperText = AppLocalizations.of(context)!.authWaitingForOtpSms;
         });
       }
     } catch (error) {
@@ -1609,8 +1910,7 @@ class _LoginCardState extends State<LoginCard>
       if (mounted) {
         setState(() {
           _isListeningForOtp = false;
-          _otpHelperText =
-              'Auto-fill is unavailable. Please enter the OTP manually.';
+          _otpHelperText = AppLocalizations.of(context)!.authAutoFillUnavailable;
         });
       }
     }
@@ -1749,7 +2049,14 @@ class _LoginCardState extends State<LoginCard>
         event.logicalKey == LogicalKeyboardKey.space ||
         event.logicalKey == LogicalKeyboardKey.gameButtonA) {
       if (_mobileFocusNode.hasFocus || _otpFocusNode.hasFocus) {
-        _handleTvDone();
+        // OK on an incomplete number / OTP "opens" the on-screen keypad (the
+        // TV keyboard) instead of submitting; on a complete one it submits.
+        if (!_currentTvCredentialIsComplete &&
+            _keypadFocusNodes.first.context != null) {
+          _keypadFocusNodes.first.requestFocus();
+        } else {
+          _handleTvDone();
+        }
         return KeyEventResult.handled;
       }
     }

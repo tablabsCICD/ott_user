@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:ott/app/core/utils/app_l10n.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'baseProvider.dart';
@@ -28,58 +29,88 @@ class FeatureTourStep {
 }
 
 class OnboardingTourProvider extends BaseProvider {
+  /// Completion/skip of the automatic first-launch tour only. The manual
+  /// replay (Profile / Help -> App Tour) never writes these keys.
   static const String _completedKey = 'feature_tour_completed';
   static const String _skippedKey = 'feature_tour_skipped';
 
-  static const List<FeatureTourStep> defaultSteps = [
-    FeatureTourStep(
-      id: FeatureTourStepId.language,
-      title: 'Choose Your Language',
-      description: 'Select app content language according to your preference.',
-    ),
-    FeatureTourStep(
-      id: FeatureTourStepId.wallet,
-      title: 'Wallet',
-      description: 'Add/View your balance and view transactions.',
-    ),
-    /*   FeatureTourStep(
-      id: FeatureTourStepId.profile,
-      title: 'Your Profile',
-      description:
-          'Manage account settings, preferences, and personal information.',
-    ), */
-    FeatureTourStep(
-      id: FeatureTourStepId.search,
-      title: 'Find Content Faster',
-      description:
-          'Search by movies, series, genres, language and rating instantly.',
-    ),
-    FeatureTourStep(
-      id: FeatureTourStepId.notifications,
-      title: 'Stay Updated',
-      description:
-          'Receive updates about new releases, recommendations, rewards, and important announcements.',
-    ),
-    FeatureTourStep(
-      id: FeatureTourStepId.moreActions,
-      title: 'More Actions',
-      description: 'Access additional options like Bookmark, Share and Gift.',
-    ),
-    /*  FeatureTourStep(
-      id: FeatureTourStepId.watchlist,
-      title: 'Save for Later',
-      description: 'Add content to your watchlist and access it anytime.',
-    ),
-    FeatureTourStep(
-      id: FeatureTourStepId.download,
-      title: 'Watch Offline',
-      description:
-          'Download your favorite content and watch it later without an internet connection.',
-    ), */
+  /// Automatic first-launch tour: only the Select Language step.
+  static const List<FeatureTourStepId> firstLaunchStepIds = [
+    FeatureTourStepId.language,
   ];
 
+  /// Tour steps in display order. Built on every access so the text follows
+  /// the currently selected app language.
+  static List<FeatureTourStep> get defaultSteps =>
+      _defaultStepIds.map(_buildStep).toList(growable: false);
+
+  static const List<FeatureTourStepId> _defaultStepIds = [
+    FeatureTourStepId.language,
+    FeatureTourStepId.wallet,
+    // FeatureTourStepId.profile,
+    FeatureTourStepId.search,
+    FeatureTourStepId.notifications,
+    FeatureTourStepId.moreActions,
+    // FeatureTourStepId.watchlist,
+    // FeatureTourStepId.download,
+  ];
+
+  static FeatureTourStep _buildStep(FeatureTourStepId id) {
+    final l10n = appL10n();
+    switch (id) {
+      case FeatureTourStepId.language:
+        return FeatureTourStep(
+          id: id,
+          title: l10n.tourLanguageTitle,
+          description: l10n.tourLanguageDescription,
+        );
+      case FeatureTourStepId.wallet:
+        return FeatureTourStep(
+          id: id,
+          title: l10n.wallet,
+          description: l10n.tourWalletDescription,
+        );
+      case FeatureTourStepId.profile:
+        return FeatureTourStep(
+          id: id,
+          title: l10n.tourProfileTitle,
+          description: l10n.tourProfileDescription,
+        );
+      case FeatureTourStepId.search:
+        return FeatureTourStep(
+          id: id,
+          title: l10n.tourSearchTitle,
+          description: l10n.tourSearchDescription,
+        );
+      case FeatureTourStepId.notifications:
+        return FeatureTourStep(
+          id: id,
+          title: l10n.tourNotificationsTitle,
+          description: l10n.tourNotificationsDescription,
+        );
+      case FeatureTourStepId.moreActions:
+        return FeatureTourStep(
+          id: id,
+          title: l10n.tourMoreActionsTitle,
+          description: l10n.tourMoreActionsDescription,
+        );
+      case FeatureTourStepId.watchlist:
+        return FeatureTourStep(
+          id: id,
+          title: l10n.tourWatchlistTitle,
+          description: l10n.tourWatchlistDescription,
+        );
+      case FeatureTourStepId.download:
+        return FeatureTourStep(
+          id: id,
+          title: l10n.tourDownloadTitle,
+          description: l10n.tourDownloadDescription,
+        );
+    }
+  }
+
   final Map<FeatureTourStepId, Rect> _targetRects = {};
-  List<FeatureTourStep> _activeSteps = defaultSteps;
+  List<FeatureTourStepId> _activeStepIds = _defaultStepIds;
   bool _initialized = false;
   bool _isActive = false;
   bool _completed = false;
@@ -87,14 +118,19 @@ class OnboardingTourProvider extends BaseProvider {
   int _currentIndex = 0;
   int _targetRefreshRevision = 0;
 
+  /// True while the automatic first-launch tour runs: only then do
+  /// complete()/skip() persist. A manual replay stays independent.
+  bool _persistCompletion = false;
+
   bool get initialized => _initialized;
   bool get isActive => _isActive;
   bool get completed => _completed;
   bool get skipped => _skipped;
   int get currentIndex => _currentIndex;
   int get targetRefreshRevision => _targetRefreshRevision;
-  List<FeatureTourStep> get activeSteps => List.unmodifiable(_activeSteps);
-  FeatureTourStep get currentStep => _activeSteps[_currentIndex];
+  List<FeatureTourStep> get activeSteps =>
+      List.unmodifiable(_activeStepIds.map(_buildStep));
+  FeatureTourStep get currentStep => _buildStep(_activeStepIds[_currentIndex]);
   Rect? rectFor(FeatureTourStepId id) => _targetRects[id];
 
   Future<void> initialize() async {
@@ -119,7 +155,9 @@ class OnboardingTourProvider extends BaseProvider {
       return;
     }
     if (_completed || _skipped || _isActive) return;
-    _activeSteps = _stepsForContext(context);
+    // First launch: the Select Language step only.
+    _activeStepIds = firstLaunchStepIds;
+    _persistCompletion = true;
     _start();
   }
 
@@ -129,20 +167,22 @@ class OnboardingTourProvider extends BaseProvider {
       _track('Tour replay aborted: context unmounted');
       return;
     }
-    _activeSteps = _stepsForContext(context);
+    // Manual replay: every existing step, any number of times.
+    _activeStepIds = _stepsForContext(context);
+    _persistCompletion = false;
     _start();
   }
 
-  List<FeatureTourStep> _stepsForContext(BuildContext? context) {
+  List<FeatureTourStepId> _stepsForContext(BuildContext? context) {
     if (context != null && !context.mounted) {
-      return defaultSteps;
+      return _defaultStepIds;
     }
     final removeFifthStep =
         kIsWeb || (context != null && ResponsiveWidget.isTv(context));
-    if (!removeFifthStep) return defaultSteps;
+    if (!removeFifthStep) return _defaultStepIds;
 
-    return defaultSteps
-        .where((step) => step.id != FeatureTourStepId.moreActions)
+    return _defaultStepIds
+        .where((id) => id != FeatureTourStepId.moreActions)
         .toList();
   }
 
@@ -158,7 +198,7 @@ class OnboardingTourProvider extends BaseProvider {
 
   Future<void> next() async {
     if (!_isActive || isDisposed) return;
-    if (_currentIndex >= _activeSteps.length - 1) {
+    if (_currentIndex >= _activeStepIds.length - 1) {
       await complete();
       return;
     }
@@ -169,6 +209,13 @@ class OnboardingTourProvider extends BaseProvider {
 
   Future<void> complete() async {
     if (isDisposed) return;
+    if (!_persistCompletion) {
+      // Replay finished: close it without touching first-launch state.
+      _isActive = false;
+      _track('Tour Replay Completed');
+      notifyListeners();
+      return;
+    }
     final prefs = await SharedPreferences.getInstance();
     if (isDisposed) return;
     await prefs.setBool(_completedKey, true);
@@ -184,6 +231,12 @@ class OnboardingTourProvider extends BaseProvider {
 
   Future<void> skip() async {
     if (isDisposed) return;
+    if (!_persistCompletion) {
+      _isActive = false;
+      _track('Tour Replay Skipped');
+      notifyListeners();
+      return;
+    }
     final prefs = await SharedPreferences.getInstance();
     if (isDisposed) return;
     await prefs.setBool(_skippedKey, true);
@@ -199,14 +252,16 @@ class OnboardingTourProvider extends BaseProvider {
     final previous = _targetRects[id];
     if (previous == rect) return;
     _targetRects[id] = rect;
-    if (_isActive && currentStep.id == id) {
+    if (_isActive && _activeStepIds[_currentIndex] == id) {
       notifyListeners();
     }
   }
 
   void unregisterTarget(FeatureTourStepId id) {
     if (isDisposed) return;
-    if (_targetRects.remove(id) != null && _isActive && currentStep.id == id) {
+    if (_targetRects.remove(id) != null &&
+        _isActive &&
+        _activeStepIds[_currentIndex] == id) {
       notifyListeners();
     }
   }
@@ -222,8 +277,6 @@ class OnboardingTourProvider extends BaseProvider {
   }
 
   void _track(String event) {
-    if (kDebugMode) {
-
-    }
+    if (kDebugMode) {}
   }
 }

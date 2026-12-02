@@ -8,6 +8,7 @@ import 'package:ott/app/core/constant/image_constant.dart';
 import 'package:ott/app/core/constant/app_constant.dart';
 import 'package:ott/app/core/services/referral_service.dart';
 import 'package:ott/app/flavor/app_flavor.dart';
+import 'package:ott/app/core/services/gift_deep_link_service.dart';
 import 'package:ott/app/pages/NavigationPage.dart';
 import 'package:ott/app/pages/onboarding pages/selectLanguagePage.dart';
 import 'package:ott/app/pages/sign in page/LoginCard.dart';
@@ -57,9 +58,19 @@ class _SplashScreenState extends State<SplashScreen> {
     final flowVersion = ++_flowVersion;
     final requestedPath = widget.initialNavigationRoute?.path ?? '/';
 
+    // Started concurrently so it can never extend the splash on Jio STB;
+    // awaited (bounded) just before navigation below.
+    Future<void> deferredContentCheck = Future<void>.value();
     try {
-      // Recover any deferred install referral code on cold start / first launch
+      // Recover any deferred install referral code, gift code, or content link on cold start / first launch
       unawaited(ReferralService.instance.checkDeferredInstallReferrer());
+      unawaited(GiftDeepLinkService.instance
+          .checkDeferredGiftInstall()
+          .then<void>((_) {}, onError: (_) {}));
+      deferredContentCheck = DeepLinkService.instance
+          .checkDeferredContentInstall()
+          .timeout(const Duration(seconds: 2), onTimeout: () => null)
+          .then<void>((_) {}, onError: (_) {});
 
       final loggedIn = await _prefs
           .getBool(SharedPreferencesConstant.isUserLoggedIn)
@@ -86,6 +97,15 @@ class _SplashScreenState extends State<SplashScreen> {
         await Future.delayed(const Duration(seconds: 2));
         if (!_isActiveFlow(flowVersion)) return;
       }
+
+      // Let the deferred content-link lookup finish (already bounded to 2s
+      // from start, so normally complete by now) so consumePendingNavigation
+      // can pick it up. Short extra cap keeps startup non-blocking.
+      await deferredContentCheck.timeout(
+        const Duration(milliseconds: 500),
+        onTimeout: () {},
+      );
+      if (!_isActiveFlow(flowVersion)) return;
     } catch (e, stack) {
       if (kDebugMode) {
         developer.log('Splash flow exception: $e\n$stack', name: 'SplashScreen');
@@ -137,8 +157,8 @@ class _SplashScreenState extends State<SplashScreen> {
     );
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && isLoggedIn) {
-        DeepLinkService.instance.consumePendingNavigation();
+      if (mounted) {
+        unawaited(DeepLinkService.instance.consumePendingNavigation());
       }
     });
   }

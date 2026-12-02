@@ -9,6 +9,8 @@ import 'package:ott/app/widgets/ott_tv_focus.dart';
 import 'package:ott/app/widgets/show_toast.dart';
 import 'package:ott/app/widgets/tv/tv_design.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
+import 'package:ott/l10n/app_localizations.dart';
+import 'package:ott/app/widgets/filmytell_app_bar.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../provider/userProvider.dart';
@@ -91,7 +93,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  "Discard Changes?",
+                  AppLocalizations.of(dialogContext)!.profileDiscardChangesTitle,
                   style: TextStyle(
                     color: selectedThemeData.canvasColor,
                     fontSize: 18,
@@ -100,7 +102,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  "Are you sure you want to go back?",
+                  AppLocalizations.of(dialogContext)!.profileDiscardChangesBody,
                   style: TextStyle(
                     color: selectedThemeData.canvasColor.withValues(alpha: 0.8),
                     fontSize: 14,
@@ -116,7 +118,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
                       child: TextButton(
                         onPressed: () => Navigator.of(dialogContext).pop(false),
                         child: Text(
-                          "Cancel",
+                          AppLocalizations.of(dialogContext)!.cancel,
                           style:
                               TextStyle(color: selectedThemeData.canvasColor),
                         ),
@@ -152,9 +154,9 @@ class _EditProfilePageState extends State<EditProfilePage> {
                               '$first $last'.trim();
                           Navigator.of(dialogContext).pop(true);
                         },
-                        child: const Text(
-                          "Discard",
-                          style: TextStyle(color: Colors.white),
+                        child: Text(
+                          AppLocalizations.of(dialogContext)!.profileDiscard,
+                          style: const TextStyle(color: Colors.white),
                         ),
                       ),
                     ),
@@ -191,12 +193,8 @@ class _EditProfilePageState extends State<EditProfilePage> {
 
     return Scaffold(
       backgroundColor: selectedThemeData.scaffoldBackgroundColor,
-      appBar: AppBar(
-        backgroundColor: selectedThemeData.primaryColor,
-        title: const Text(
-          "Edit Profile",
-          style: TextStyle(color: Colors.white),
-        ),
+      appBar: FilmytellAppBar(
+        title: AppLocalizations.of(context)!.editProfile,
         leading: OttTvFocus(
           borderRadius: 20,
           onTap: () =>
@@ -295,10 +293,10 @@ class _EditProfilePageState extends State<EditProfilePage> {
                         onPressed: userProvider.isUploading
                             ? null
                             : () => _saveProfile(userProvider),
-                        child: const Center(
+                        child: Center(
                           child: Text(
-                            "Save",
-                            style: TextStyle(
+                            AppLocalizations.of(context)!.save,
+                            style: const TextStyle(
                                 fontSize: 16,
                                 fontWeight: FontWeight.bold,
                                 color: Colors.white),
@@ -319,17 +317,18 @@ class _EditProfilePageState extends State<EditProfilePage> {
 
   /// Name, email and birth-date fields (shared by phone/web and Android TV).
   List<Widget> _buildFields(UserProvider userProvider) {
+    final lang = AppLocalizations.of(context)!;
     return [
       CustomTextField(
         controller: userProvider.nameController,
         focusNode: _nameFocusNode,
         autofocus: ResponsiveWidget.isTabletOrTv(context),
-        label: 'Name',
+        label: lang.profileName,
         hintText: (() {
           final first = (userProvider.userObj.firstName ?? '').trim();
           final last = (userProvider.userObj.lastName ?? '').trim();
           final fullName = '$first $last'.trim();
-          return fullName.isNotEmpty ? fullName : 'Enter your name';
+          return fullName.isNotEmpty ? fullName : lang.homeEnterYourName;
         })(),
         isValidator: false,
         textInputType: TextInputType.name,
@@ -340,19 +339,20 @@ class _EditProfilePageState extends State<EditProfilePage> {
       CustomTextField(
         controller: userProvider.emailController,
         focusNode: _emailFocusNode,
-        label: 'Email (Optional)',
+        label: lang.homeEmailOptional,
         isEmail: false,
         isValidator: false,
         validator: (val) {
           if (val != null && val.trim().isNotEmpty) {
             final emailRegex = RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$');
             if (!emailRegex.hasMatch(val.trim())) {
-              return 'Enter valid email';
+              return lang.profileEnterValidEmail;
             }
           }
           return null;
         },
-        hintText: userProvider.userObj.emailId ?? 'Enter valid email',
+        hintText:
+            userProvider.userObj.emailId ?? lang.profileEnterValidEmail,
         textInputType: TextInputType.emailAddress,
         textInputAction: TextInputAction.next,
         onFieldSubmitted: (_) {
@@ -363,15 +363,15 @@ class _EditProfilePageState extends State<EditProfilePage> {
       CustomTextField(
         controller: userProvider.dobController,
         focusNode: _dobFocusNode,
-        label: 'Birth Date (Month & Year)',
+        label: lang.profileBirthDateMonthYear,
         isValidator: false,
         readOnly: true,
         suffixIcon: Icons.calendar_today_outlined,
         hintText: userProvider.userObj.dob != null
             ? userProvider.userObj.dob!.isNotEmpty
                 ? userProvider.userObj.dob!
-                : 'Select birth month and year'
-            : 'Select birth month and year',
+                : lang.profileSelectBirthMonthYear
+            : lang.profileSelectBirthMonthYear,
         textInputType: TextInputType.datetime,
         onTap: () => _selectDate(userProvider),
       ),
@@ -395,7 +395,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          TvDetailHeader(title: "Edit Profile", onBack: back),
+          TvDetailHeader(title: AppLocalizations.of(context)!.editProfile, onBack: back),
           Expanded(
             child: Align(
               alignment: Alignment.topLeft,
@@ -485,7 +485,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
                                     Align(
                                       alignment: Alignment.centerLeft,
                                       child: TvCompactButton(
-                                        label: "Save",
+                                        label: AppLocalizations.of(context)!.save,
                                         icon: Icons.check_rounded,
                                         loading: userProvider.isUploading,
                                         onPressed: () =>
@@ -545,14 +545,14 @@ class _EditProfilePageState extends State<EditProfilePage> {
 
       CustomToast.show(
         context,
-        "Profile updated successfully!",
+        AppLocalizations.of(context)!.profileUpdatedSuccessfully,
         isSuccess: true,
       );
       Navigator.of(context).pop();
     } else {
       CustomToast.show(
         context,
-        'Failure: ${result['message']}',
+        AppLocalizations.of(context)!.homeFailureMessage('${result['message']}'),
         isSuccess: false,
       );
     }

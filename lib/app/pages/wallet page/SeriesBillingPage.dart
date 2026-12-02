@@ -1,15 +1,24 @@
 import 'package:flutter/foundation.dart';
+import 'package:ott/app/core/payment/payment_result_message.dart';
+import 'package:ott/l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
+import 'package:ott/app/core/services/coupon_service.dart';
 import 'package:ott/app/pages/wallet%20page/PaymentPage.dart';
 import 'package:ott/app/provider/series_provider.dart';
 import 'package:ott/app/provider/wallet_provider.dart';
+import 'package:ott/app/pages/wallet%20page/MovieBillingPage.dart'
+    show TvCouponEntry;
+import 'package:ott/app/widgets/coupon_section_widget.dart';
+import 'package:ott/app/widgets/purchase_confirmation_dialog.dart';
 import 'package:ott/app/widgets/tv/tv_design.dart';
+import 'package:ott/data/models/coupon/coupon_models.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 import '../../provider/themeProvider.dart';
 import '../../widgets/show_toast.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:ott/app/widgets/filmytell_app_bar.dart';
 
 class SeriesBillingPage extends StatefulWidget {
   final int seriesId;
@@ -38,12 +47,16 @@ class SeriesBillingPage extends StatefulWidget {
 }
 
 class _SeriesBillingPageState extends State<SeriesBillingPage> {
+  CouponValidationData? _appliedCoupon;
+  String? _idempotencyKey;
+
   static const double _minimumRechargeAmount = 100;
   static const double _maximumRechargeAmount = 100000;
 
   @override
   void initState() {
     super.initState();
+    _idempotencyKey = CouponService.generateIdempotencyKey();
     Future.microtask(() async {
       final wallet = Provider.of<WalletProvider>(context, listen: false);
       await wallet.getBalance();
@@ -54,12 +67,17 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
   @override
   Widget build(BuildContext context) {
     final theme = Provider.of<ThemeProvider>(context).getTheme;
+    final lang = AppLocalizations.of(context)!;
     final horizontal = ResponsiveWidget.isDesktop(context)
         ? 200.0
         : ResponsiveWidget.isTablet(context)
             ? 80.0
             : 16.0;
-    final totalCoins = widget.amount;
+    final originalAmount = widget.amount;
+    final effectiveAmount = _appliedCoupon != null
+        ? _appliedCoupon!.finalPayableAmount
+        : originalAmount;
+    final totalCoins = effectiveAmount;
 
     if (ResponsiveWidget.isAndroidTv(context)) {
       return _buildTv(context, totalCoins);
@@ -71,6 +89,7 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
         slivers: [
           // -------- Wallet Header --------
           SliverAppBar(
+            toolbarHeight: FilmytellAppBarMetrics.compact,
             automaticallyImplyLeading:
                 !(kIsWeb || ResponsiveWidget.isTv(context)),
             pinned: true,
@@ -112,9 +131,9 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                               fontWeight: FontWeight.bold,
                             ),
                           ),
-                          const Text(
-                            "Available Balance",
-                            style: TextStyle(color: Colors.white70),
+                          Text(
+                            lang.availableBalance,
+                            style: const TextStyle(color: Colors.white70),
                           ),
                           const SizedBox(height: 10),
                         ],
@@ -145,19 +164,45 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                         children: [
                           Text(
                             widget.isSeason
-                                ? "Season Purchase"
-                                : "Episode Purchase",
+                                ? lang.billingSeasonPurchase
+                                : lang.billingEpisodePurchase,
                             style: const TextStyle(
                                 fontSize: 22, fontWeight: FontWeight.bold),
                           ),
                           const SizedBox(height: 12),
                           Text(
-                            "Amount: ₹ ${totalCoins.toStringAsFixed(0)}",
+                            lang.billingAmountRupees(
+                                totalCoins.toStringAsFixed(0)),
                             style: TextStyle(
                               fontSize: 20,
                               fontWeight: FontWeight.bold,
                               color: theme.primaryColor,
                             ),
+                          ),
+                          const SizedBox(height: 16),
+
+                          /// Coupon Section
+                          CouponSectionWidget(
+                            purchaseKind:
+                                widget.isSeason ? 'SEASON' : 'EPISODE',
+                            targetId: (widget.isSeason
+                                    ? widget.seasonId
+                                    : widget.episodeId) ??
+                                0,
+                            originalPrice: originalAmount,
+                            appliedCoupon: _appliedCoupon,
+                            onCouponApplied: (coupon) {
+                              setState(() {
+                                _appliedCoupon = coupon;
+                              });
+                            },
+                            onCouponRemoved: () {
+                              setState(() {
+                                _appliedCoupon = null;
+                                _idempotencyKey =
+                                    CouponService.generateIdempotencyKey();
+                              });
+                            },
                           ),
                           const SizedBox(height: 16),
 
@@ -174,7 +219,9 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                                 children: [
                                   Expanded(
                                     child: Text(
-                                      "Wallet: ₹ ${provider.walletBalance.toStringAsFixed(2)}",
+                                      lang.billingWalletAmount(provider
+                                          .walletBalance
+                                          .toStringAsFixed(2)),
                                       style: TextStyle(
                                         fontSize: 16,
                                         fontWeight: FontWeight.w600,
@@ -202,9 +249,9 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                                   ),
                                   icon: const Icon(Icons.check,
                                       color: Colors.white),
-                                  label: const Text(
-                                    "Proceed to Pay",
-                                    style: TextStyle(
+                                  label: Text(
+                                    lang.billingProceedToPay,
+                                    style: const TextStyle(
                                         color: Colors.white,
                                         fontWeight: FontWeight.bold),
                                   ),
@@ -225,9 +272,9 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                                   ),
                                   icon: const Icon(Icons.add_circle,
                                       color: Colors.white),
-                                  label: const Text(
-                                    "Recharge Wallet",
-                                    style: TextStyle(
+                                  label: Text(
+                                    lang.rechargeWallet,
+                                    style: const TextStyle(
                                         color: Colors.white,
                                         fontWeight: FontWeight.bold),
                                   ),
@@ -259,17 +306,18 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
             return Consumer<SeriesProvider>(
               builder: (_, provider, __) {
                 final isBusy = isProcessing || provider.isPurchasing;
+                final lang = AppLocalizations.of(context)!;
 
                 return AlertDialog(
                   backgroundColor: theme.cardColor,
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16)),
-                  title: const Text("Confirm Purchase"),
+                  title: Text(lang.billingConfirmPurchase),
                   content: SizedBox(
                     width: ResponsiveWidget.isTabletOrTv(dialogContext)
                         ? 460
                         : null,
-                    child: const Text("Do you want to confirm the purchase?"),
+                    child: Text(lang.billingConfirmPurchaseQuestion),
                   ),
                   actions: [
                     TextButton(
@@ -278,7 +326,7 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                       autofocus: ResponsiveWidget.isAndroidTv(dialogContext),
                       onPressed:
                           isBusy ? null : () => Navigator.pop(dialogContext),
-                      child: const Text("Cancel"),
+                      child: Text(lang.cancel),
                     ),
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
@@ -293,11 +341,15 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                                 result = await provider.purchaseSeason(
                                   widget.seasonId!,
                                   widget.seriesId,
+                                  couponCode: _appliedCoupon?.couponCode,
+                                  idempotencyKey: _idempotencyKey,
                                 );
                               } else {
                                 result = await provider.purchaseEpisode(
                                   widget.episodeId!,
                                   widget.seriesId,
+                                  couponCode: _appliedCoupon?.couponCode,
+                                  idempotencyKey: _idempotencyKey,
                                 );
                               }
 
@@ -305,23 +357,43 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                               Navigator.pop(dialogContext);
 
                               if (result.success) {
-                                /*  await _handlePostPurchaseInvoice(
+                                final finalPaid = result.coinsDeducted ??
+                                    (_appliedCoupon != null
+                                        ? _appliedCoupon!.finalPayableAmount
+                                        : widget.amount);
+                                final discount = result.discountAmount ??
+                                    _appliedCoupon?.discountAmount;
+                                final code = result.couponCode ??
+                                    _appliedCoupon?.couponCode;
+
+                                await PurchaseConfirmationDialog.show(
                                   pageContext,
-                                  result,
-                                ); */
-                                if (!mounted) return;
-                                Navigator.pop(pageContext, true);
+                                  contentTitle: widget.itemTitle ??
+                                      (widget.isSeason
+                                          ? "Season Purchase"
+                                          : "Episode Purchase"),
+                                  originalPrice: widget.amount,
+                                  finalAmountPaid: finalPaid,
+                                  discountAmount: discount,
+                                  couponCode: code,
+                                  paymentMethod: 'Wallet',
+                                  orderReference: _idempotencyKey,
+                                  invoiceUrl: result.invoiceUrl,
+                                  onDone: () {
+                                    Navigator.pop(pageContext, true);
+                                  },
+                                );
                               } else {
                                 final msg = result.message.isNotEmpty
                                     ? result.message
                                     : (provider.error ??
-                                        "Purchase failed. Please try again.");
+                                        lang.billingPurchaseFailedTryAgain);
                                 CustomToast.show(pageContext, msg,
                                     isSuccess: false);
                               }
                             },
                       child: Text(
-                        isBusy ? "Processing..." : "Confirm & Pay",
+                        isBusy ? lang.payProcessing : lang.billingConfirmAndPay,
                         style: const TextStyle(color: Colors.white),
                       ),
                     ),
@@ -348,12 +420,13 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
             return Consumer<WalletProvider>(
               builder: (_, walletProvider, __) {
                 final isBusy = isProcessing || walletProvider.isAddingBalance;
+                final lang = AppLocalizations.of(context)!;
 
                 return AlertDialog(
                   backgroundColor: theme.cardColor,
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(16)),
-                  title: const Text("Recharge Wallet"),
+                  title: Text(lang.rechargeWallet),
                   content: SizedBox(
                     width: ResponsiveWidget.isTabletOrTv(dialogContext)
                         ? 460
@@ -365,9 +438,9 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                       textInputAction: TextInputAction.done,
                       onSubmitted: (_) =>
                           FocusScope.of(dialogContext).nextFocus(),
-                      decoration: const InputDecoration(
-                        labelText: "Enter amount",
-                        border: OutlineInputBorder(),
+                      decoration: InputDecoration(
+                        labelText: lang.walletEnterAmount,
+                        border: const OutlineInputBorder(),
                       ),
                     ),
                   ),
@@ -375,7 +448,7 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                     TextButton(
                       onPressed:
                           isBusy ? null : () => Navigator.pop(dialogContext),
-                      child: const Text("Cancel"),
+                      child: Text(lang.cancel),
                     ),
                     ElevatedButton(
                       style: ElevatedButton.styleFrom(
@@ -390,7 +463,7 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                               if (amount <= 0) {
                                 CustomToast.show(
                                   pageContext,
-                                  "Enter a valid amount",
+                                  lang.walletEnterValidAmount,
                                   isSuccess: false,
                                 );
                                 return;
@@ -398,7 +471,9 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                               if (amount < _minimumRechargeAmount) {
                                 CustomToast.show(
                                   pageContext,
-                                  "Minimum recharge amount is Rs ${_minimumRechargeAmount.toStringAsFixed(0)}",
+                                  lang.walletMinimumRechargeAmountRs(
+                                      _minimumRechargeAmount
+                                          .toStringAsFixed(0)),
                                   isSuccess: false,
                                 );
                                 return;
@@ -406,7 +481,9 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                               if (amount > _maximumRechargeAmount) {
                                 CustomToast.show(
                                   pageContext,
-                                  "Maximum recharge amount is Rs ${_maximumRechargeAmount.toStringAsFixed(0)}",
+                                  lang.walletMaximumRechargeAmountRs(
+                                      _maximumRechargeAmount
+                                          .toStringAsFixed(0)),
                                   isSuccess: false,
                                 );
                                 return;
@@ -425,12 +502,11 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                               if (!mounted) return;
                               if (result is Map && result['success'] == true) {
                                 _showWalletReflectLoader(pageContext);
-                                final addResult =
-                                    await walletProvider
-                                        .onPaymentVerified(
-                                          expectedAmount: amount,
-                                        )
-                                        .whenComplete(() {
+                                final addResult = await walletProvider
+                                    .onPaymentVerified(
+                                  expectedAmount: amount,
+                                )
+                                    .whenComplete(() {
                                   if (mounted) {
                                     Navigator.of(pageContext,
                                             rootNavigator: true)
@@ -440,7 +516,7 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
 
                                 if (!mounted) return;
                                 final msg = addResult['message']?.toString() ??
-                                    "Recharge failed. Please try again.";
+                                    lang.rechargeFailedTryAgain;
                                 CustomToast.show(
                                   pageContext,
                                   msg,
@@ -449,16 +525,17 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                               } else {
                                 CustomToast.show(
                                   pageContext,
-                                  result is Map
-                                      ? result['message']?.toString() ??
-                                          "Payment failed. Please try again."
-                                      : "Payment failed. Please try again.",
+                                  paymentFailureMessage(
+                                    pageContext,
+                                    result,
+                                    fallback: lang.paymentFailedTryAgain,
+                                  ),
                                   isSuccess: false,
                                 );
                               }
                             },
                       child: Text(
-                        isBusy ? "Processing..." : "Proceed to Pay",
+                        isBusy ? lang.payProcessing : lang.billingProceedToPay,
                         style: const TextStyle(color: Colors.white),
                       ),
                     ),
@@ -476,16 +553,18 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const AlertDialog(
+      builder: (dialogContext) => AlertDialog(
         content: Row(
           children: [
-            SizedBox(
+            const SizedBox(
               width: 24,
               height: 24,
               child: CircularProgressIndicator(strokeWidth: 2.5),
             ),
-            SizedBox(width: 16),
-            Expanded(child: Text("Updating wallet balance...")),
+            const SizedBox(width: 16),
+            Expanded(
+                child: Text(
+                    AppLocalizations.of(dialogContext)!.walletUpdatingBalance)),
           ],
         ),
       ),
@@ -506,12 +585,13 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
       ),
       builder: (sheetContext) {
         final theme = Theme.of(sheetContext);
+        final lang = AppLocalizations.of(sheetContext)!;
         final invoiceUrl = result.invoiceUrl?.trim() ?? '';
         final hasInvoiceUrl = invoiceUrl.isNotEmpty;
         final purchasedItem = widget.itemTitle ??
             (widget.isSeason
-                    ? 'Season ${result.seasonId ?? ''}'
-                    : 'Episode ${result.episodeId ?? ''}')
+                    ? lang.billingSeasonNumber('${result.seasonId ?? ''}')
+                    : lang.billingEpisodeNumber('${result.episodeId ?? ''}'))
                 .trim();
 
         return SafeArea(
@@ -554,9 +634,9 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            const Text(
-                              'Purchase successful',
-                              style: TextStyle(
+                            Text(
+                              lang.billingPurchaseSuccessful,
+                              style: const TextStyle(
                                 fontSize: 20,
                                 fontWeight: FontWeight.bold,
                               ),
@@ -585,28 +665,30 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         _buildInvoiceRow(
-                          'Series',
-                          widget.seriesTitle ?? 'Series',
+                          lang.seriesLabel,
+                          widget.seriesTitle ?? lang.seriesLabel,
                         ),
                         _buildInvoiceRow(
-                          'Item',
+                          lang.billingItem,
                           purchasedItem.isEmpty
                               ? (widget.isSeason
-                                  ? 'Season Purchase'
-                                  : 'Episode Purchase')
+                                  ? lang.billingSeasonPurchase
+                                  : lang.billingEpisodePurchase)
                               : purchasedItem,
                         ),
                         _buildInvoiceRow(
-                          'Coins Deducted',
+                          lang.billingCoinsDeducted,
                           '${result.coinsDeducted ?? widget.amount.toInt()}',
                         ),
                         _buildInvoiceRow(
-                          'New Balance',
-                          '${result.newBalance ?? 'N/A'}',
+                          lang.billingNewBalance,
+                          '${result.newBalance ?? lang.searchNotAvailable}',
                         ),
                         _buildInvoiceRow(
-                          'Invoice',
-                          hasInvoiceUrl ? 'Available' : 'Not available',
+                          lang.billingInvoice,
+                          hasInvoiceUrl
+                              ? lang.billingAvailable
+                              : lang.billingNotAvailable,
                           isLast: !hasInvoiceUrl,
                         ),
                         if (hasInvoiceUrl)
@@ -620,7 +702,7 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                                       mode: LaunchMode.externalApplication);
                                 }
                               },
-                              child: Text("View Invoice"),
+                              child: Text(lang.viewInvoice),
                             ),
                           ),
                       ],
@@ -641,10 +723,10 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                         onPressed: () async {
                           await SharePlus.instance.share(
                             ShareParams(
-                              title: 'Purchase Invoice',
-                              subject: 'Purchase Invoice',
+                              title: lang.purchaseInvoice,
+                              subject: lang.purchaseInvoice,
                               text:
-                                  'Here is your invoice for ${widget.seriesTitle ?? 'Series'}.\n$invoiceUrl',
+                                  '${lang.invoiceShareText(widget.seriesTitle ?? lang.seriesLabel)}\n$invoiceUrl',
                             ),
                           );
                         },
@@ -652,9 +734,9 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                           Icons.share_outlined,
                           color: Colors.white,
                         ),
-                        label: const Text(
-                          'Share Invoice',
-                          style: TextStyle(
+                        label: Text(
+                          lang.shareInvoice,
+                          style: const TextStyle(
                             color: Colors.white,
                             fontWeight: FontWeight.bold,
                           ),
@@ -672,7 +754,7 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                         ),
                       ),
                       onPressed: () => Navigator.pop(sheetContext),
-                      child: const Text('Done'),
+                      child: Text(lang.done),
                     ),
                   ),
                 ],
@@ -725,8 +807,11 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
   /// ([_showConfirmationDialog], [_showRechargeDialog]).
   Widget _buildTv(BuildContext context, double totalCoins) {
     final theme = Theme.of(context);
-    final purchaseLabel =
-        widget.isSeason ? "Season Purchase" : "Episode Purchase";
+    final lang = AppLocalizations.of(context)!;
+    final purchaseLabel = widget.isSeason
+        ? lang.billingSeasonPurchase
+        : lang.billingEpisodePurchase;
+    final coupon = _appliedCoupon;
     final seriesTitle = (widget.seriesTitle ?? '').trim();
     final itemTitle = (widget.itemTitle ?? '').trim();
     final rentalDuration = (widget.rentalDuration ?? '').trim();
@@ -862,12 +947,46 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                                   ),
                                   const SizedBox(height: 10),
                                   _tvSummaryRow(theme, 'Item', purchaseLabel),
+                                  if (coupon != null) ...[
+                                    const SizedBox(height: 8),
+                                    _tvSummaryRow(
+                                      theme,
+                                      'Price',
+                                      "₹ ${widget.amount.toStringAsFixed(0)}",
+                                    ),
+                                    const SizedBox(height: 8),
+                                    _tvSummaryRow(
+                                      theme,
+                                      "${lang.invoiceDiscountLabel} (${coupon.couponCode})",
+                                      "-₹ ${coupon.discountAmount.toStringAsFixed(2)}",
+                                    ),
+                                  ],
                                   const SizedBox(height: 8),
                                   _tvSummaryRow(
                                     theme,
                                     'Amount',
-                                    "₹ ${totalCoins.toStringAsFixed(0)}",
+                                    "₹ ${coupon != null ? totalCoins.toStringAsFixed(2) : totalCoins.toStringAsFixed(0)}",
                                     emphasize: true,
+                                  ),
+                                  const SizedBox(height: 12),
+                                  TvCouponEntry(
+                                    purchaseKind:
+                                        widget.isSeason ? 'SEASON' : 'EPISODE',
+                                    targetId: (widget.isSeason
+                                            ? widget.seasonId
+                                            : widget.episodeId) ??
+                                        0,
+                                    appliedCoupon: _appliedCoupon,
+                                    onCouponApplied: (applied) {
+                                      setState(() => _appliedCoupon = applied);
+                                    },
+                                    onCouponRemoved: () {
+                                      setState(() {
+                                        _appliedCoupon = null;
+                                        _idempotencyKey = CouponService
+                                            .generateIdempotencyKey();
+                                      });
+                                    },
                                   ),
                                   const SizedBox(height: 12),
                                   Container(
@@ -896,7 +1015,9 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                                         const SizedBox(width: 8),
                                         Expanded(
                                           child: Text(
-                                            "Wallet: ₹ ${provider.walletBalance.toStringAsFixed(2)}",
+                                            lang.billingWalletAmount(provider
+                                                .walletBalance
+                                                .toStringAsFixed(2)),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
@@ -934,8 +1055,8 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                                       ),
                                       label: Text(
                                         hasBalance
-                                            ? "Proceed to Pay"
-                                            : "Recharge Wallet",
+                                            ? lang.billingProceedToPay
+                                            : lang.rechargeWallet,
                                         style: const TextStyle(
                                           color: Colors.white,
                                           fontSize: 13,

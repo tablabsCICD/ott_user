@@ -5,6 +5,8 @@ import 'package:ott/app/widgets/tv_card_scale.dart';
 import 'package:ott/app/route/route_observer.dart';
 import 'package:ott/data/models/content.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
+import 'package:ott/l10n/app_localizations.dart';
+import 'package:ott/app/widgets/filmytell_app_bar.dart';
 
 class CategoryContentPage extends StatefulWidget {
   final String categoryTitle;
@@ -124,7 +126,7 @@ class _CategoryContentPageState extends State<CategoryContentPage>
     int? index;
     double bestVisibility = 0;
     for (var candidate = first; candidate <= last; candidate++) {
-      if (!(_contents[candidate].trailerUrl?.trim().isNotEmpty ?? false)) {
+      if (!_contents[candidate].hasValidTrailer) {
         continue;
       }
       final candidateRow = (candidate / crossCount).floor();
@@ -175,20 +177,13 @@ class _CategoryContentPageState extends State<CategoryContentPage>
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
-      appBar: AppBar(
+      appBar: FilmytellAppBar(
         automaticallyImplyLeading: !(kIsWeb || ResponsiveWidget.isTv(context)),
-        backgroundColor: theme.primaryColor,
-        foregroundColor: Colors.white,
-        title: Text(
-          widget.categoryTitle,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontWeight: FontWeight.w700),
-        ),
+        title: widget.categoryTitle,
       ),
       body: _contents.isEmpty
-          ? const Center(
-              child: Text('No content available'),
+          ? Center(
+              child: Text(AppLocalizations.of(context)!.noContentAvailable),
             )
           : Padding(
               padding: const EdgeInsets.symmetric(vertical: 10.0),

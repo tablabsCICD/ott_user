@@ -7,6 +7,7 @@ import 'package:ott/app/core/constant/api_constant.dart';
 import 'package:ott/app/core/utils/security_debug_log.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/data/models/anti_piracy_models.dart';
+import 'package:ott/app/core/utils/app_l10n.dart';
 
 enum SecurePlaybackFailure {
   unauthenticated,
@@ -21,10 +22,22 @@ enum SecurePlaybackFailure {
 }
 
 class SecurePlaybackException implements Exception {
-  const SecurePlaybackException(this.failure, this.userMessage);
+  const SecurePlaybackException(
+    this.failure,
+    this.userMessage, {
+    this.statusCode,
+    this.code,
+  });
 
   final SecurePlaybackFailure failure;
   final String userMessage;
+
+  /// HTTP status of a rejected request (null for network/parse failures).
+  final int? statusCode;
+
+  /// Backend error code from the response body, upper-cased (for example
+  /// PLAYBACK_COMPLETION_LIMIT_REACHED). Null when the body carries none.
+  final String? code;
 
   bool get isTransient =>
       failure == SecurePlaybackFailure.network ||
@@ -36,6 +49,14 @@ class SecurePlaybackException implements Exception {
 }
 
 typedef AccessTokenProvider = Future<String?> Function();
+
+/// Backend error codes of the completion-based attempt-counting routes.
+const playbackCompletionDisabledCode = 'PLAYBACK_COMPLETION_DISABLED';
+const playbackCompletionSessionInactiveCode =
+    'PLAYBACK_COMPLETION_SESSION_INACTIVE';
+const playbackProgressTooEarlyCode = 'PLAYBACK_PROGRESS_TOO_EARLY';
+const playbackCompletionLimitReachedCode = 'PLAYBACK_COMPLETION_LIMIT_REACHED';
+const playbackDurationUnavailableCode = 'PLAYBACK_DURATION_UNAVAILABLE';
 
 class AntiPiracyApiClient {
   AntiPiracyApiClient({
@@ -71,9 +92,9 @@ class AntiPiracyApiClient {
       raw = data is Map ? data['devices'] : data ?? decoded['devices'];
     }
     if (raw is! List) {
-      throw const SecurePlaybackException(
+      throw SecurePlaybackException(
         SecurePlaybackFailure.invalidResponse,
-        'The registered device list could not be read.',
+        appL10n().sysPlaybackDeviceListUnreadable,
       );
     }
     return raw
@@ -111,17 +132,102 @@ class AntiPiracyApiClient {
     );
     final decoded = _unwrapMap(_decode(response.body));
     try {
-      return SignedPlaybackResponse.fromJson(
+      final parsed = SignedPlaybackResponse.fromJson(
         decoded,
         platform: request.platform,
       );
+      SecurityDebugLog.event(
+        'API',
+        'Signed playback response parsed successfully; playback access authorized.',
+      );
+      return parsed;
     } on FormatException {
-      throw const SecurePlaybackException(
+      SecurityDebugLog.event(
+        'API',
+        'Signed playback response parsing failed; invalid format.',
+      );
+      throw SecurePlaybackException(
         SecurePlaybackFailure.invalidResponse,
-        'Secure playback could not be prepared.',
+        appL10n().msgSecurePlaybackNotPrepared,
       );
     }
   }
+
+  /// POST /anti-piracy/playback/completion/signed-url. Starts a new
+  /// completion-counted watch, or (with [sessionId]) refreshes only the CDN
+  /// credentials of that existing session without spending an attempt.
+  Future<SignedPlaybackResponse> createCompletionSignedPlayback(
+    SignedPlaybackRequest request, {
+    String? sessionId,
+  }) async {
+    SecurityDebugLog.event(
+      'API',
+      sessionId == null
+          ? 'Requesting a completion-counted playback session.'
+          : 'Refreshing CDN credentials of the completion-counted session.',
+    );
+    final response = await _completionRequest(
+      Uri.parse(ApiConstant.completionSignedPlaybackUrl(sessionId: sessionId)),
+      request.toCompletionJson(),
+    );
+    final decoded = _unwrapMap(_decode(response.body));
+    final returnedSessionId = (decoded['sessionId'] ?? '').toString().trim();
+    if (returnedSessionId.isEmpty && sessionId == null) {
+      // A completion session must be a real backend session; never synthesize.
+      throw SecurePlaybackException(
+        SecurePlaybackFailure.invalidResponse,
+        appL10n().msgSecurePlaybackNotPrepared,
+      );
+    }
+    try {
+      return SignedPlaybackResponse.fromJson(
+        {
+          ...decoded,
+          if (returnedSessionId.isEmpty && sessionId != null)
+            'sessionId': sessionId,
+        },
+        platform: request.platform,
+      );
+    } on FormatException {
+      throw SecurePlaybackException(
+        SecurePlaybackFailure.invalidResponse,
+        appL10n().msgSecurePlaybackNotPrepared,
+      );
+    }
+  }
+
+  /// POST /anti-piracy/playback/completion/{sessionId}/progress. [body] is
+  /// sent unchanged so that retries are byte-for-byte identical.
+  Future<PlaybackCompletionProgressResponse> sendCompletionProgress(
+    String sessionId,
+    Map<String, dynamic> body,
+  ) async {
+    final response = await _completionRequest(
+      Uri.parse(ApiConstant.completionPlaybackProgress(sessionId)),
+      body,
+    );
+    final raw = response.body.trim();
+    if (raw.isEmpty) {
+      return PlaybackCompletionProgressResponse(
+        sessionId: sessionId,
+        durationMs: null,
+        watchedMs: null,
+        completed: body['completed'] == true,
+        attempts: null,
+      );
+    }
+    return PlaybackCompletionProgressResponse.fromJson(
+      _unwrapMap(_decode(raw)),
+    );
+  }
+
+  /// Completion requests reuse the shared transport, JWT, timeout and
+  /// redacted logging. Rejections carry statusCode and backend code.
+  Future<http.Response> _completionRequest(
+    Uri uri,
+    Map<String, dynamic> body,
+  ) =>
+      _request('POST', uri, body: body);
 
   Future<void> sendAnalytics(PlaybackAnalyticsRequest request) async {
     await _request(
@@ -149,9 +255,9 @@ class AntiPiracyApiClient {
     Duration timeout = const Duration(seconds: 10),
   }) async {
     if (uri.scheme != 'https' && uri.scheme != 'http') {
-      throw const SecurePlaybackException(
+      throw SecurePlaybackException(
         SecurePlaybackFailure.invalidResponse,
-        'A secure connection is required for playback.',
+        appL10n().sysPlaybackSecureConnectionRequired,
       );
     }
     final token = (await _tokenProvider())?.trim();
@@ -160,9 +266,9 @@ class AntiPiracyApiClient {
         'AUTH',
         'JWT is missing; secure API request was not sent.',
       );
-      throw const SecurePlaybackException(
+      throw SecurePlaybackException(
         SecurePlaybackFailure.unauthenticated,
-        'Your session has expired. Please sign in again.',
+        appL10n().playerSessionExpired,
       );
     }
 
@@ -175,6 +281,7 @@ class AntiPiracyApiClient {
         'API',
         '$method ${_safeEndpointName(uri)} started.',
       );
+      final stopwatch = Stopwatch()..start();
       late http.Response response;
       final headers = {
         'Authorization': 'Bearer $token',
@@ -193,44 +300,45 @@ class AntiPiracyApiClient {
       } else {
         throw UnsupportedError(method);
       }
+      stopwatch.stop();
       _logDiagnosticResponse(method, uri, response);
       if (response.statusCode >= 200 && response.statusCode < 300) {
         SecurityDebugLog.event(
           'API',
-          '$method ${_safeEndpointName(uri)} completed with HTTP ${response.statusCode}.',
+          '$method ${_safeEndpointName(uri)} completed in ${stopwatch.elapsedMilliseconds}ms with HTTP ${response.statusCode}.',
         );
         return response;
       }
       SecurityDebugLog.event(
         'API',
-        '$method ${_safeEndpointName(uri)} rejected with HTTP ${response.statusCode}.',
+        '$method ${_safeEndpointName(uri)} rejected in ${stopwatch.elapsedMilliseconds}ms with HTTP ${response.statusCode}.',
       );
       throw _mapStatus(response.statusCode, response.body);
     } on SecurePlaybackException {
       rethrow;
     } on TimeoutException {
       SecurityDebugLog.event('API', 'Secure API request timed out.');
-      throw const SecurePlaybackException(
+      throw SecurePlaybackException(
         SecurePlaybackFailure.network,
-        'The secure playback service did not respond. Please retry.',
+        appL10n().sysPlaybackServiceNoResponse,
       );
     } on http.ClientException {
       SecurityDebugLog.event(
         'API',
         'Secure API request failed because of a network or CORS error.',
       );
-      throw const SecurePlaybackException(
+      throw SecurePlaybackException(
         SecurePlaybackFailure.network,
-        'Check your internet connection and retry.',
+        appL10n().sysPlaybackCheckConnectionRetry,
       );
     } catch (_) {
       SecurityDebugLog.event(
         'API',
         'Secure API request failed before a valid response was available.',
       );
-      throw const SecurePlaybackException(
+      throw SecurePlaybackException(
         SecurePlaybackFailure.network,
-        'Check your internet connection and retry.',
+        appL10n().sysPlaybackCheckConnectionRetry,
       );
     }
   }
@@ -241,6 +349,13 @@ class AntiPiracyApiClient {
     if (path.contains('/anti-piracy/devices/')) return 'device removal';
     if (path.endsWith('/anti-piracy/playback/signed-url')) {
       return 'signed playback';
+    }
+    if (path.endsWith('/anti-piracy/playback/completion/signed-url')) {
+      return 'completion signed playback';
+    }
+    if (path.contains('/anti-piracy/playback/completion/') &&
+        path.endsWith('/progress')) {
+      return 'completion progress';
     }
     if (path.endsWith('/anti-piracy/playback/analytics')) {
       return 'playback analytics';
@@ -260,9 +375,8 @@ class AntiPiracyApiClient {
       'Content-Type': 'application/json',
       ...?extraHeaders,
     };
-    final printableBody = body == null
-        ? '<none>'
-        : jsonEncode(_redactSensitiveFields(body));
+    final printableBody =
+        body == null ? '<none>' : jsonEncode(_redactSensitiveFields(body));
     SecurityDebugLog.diagnostic(
       'REQUEST $method ${_diagnosticEndpoint(uri)} '
       'headers=${jsonEncode(printableHeaders)} body=$printableBody',
@@ -291,8 +405,17 @@ class AntiPiracyApiClient {
     );
   }
 
-  String _diagnosticEndpoint(Uri uri) =>
-      '${uri.scheme}://${uri.authority}${uri.path}';
+  String _diagnosticEndpoint(Uri uri) {
+    var path = uri.path;
+    // The completion progress path embeds the session ID; keep it redacted.
+    final progress =
+        RegExp(r'(/anti-piracy/playback/completion/)[^/]+(/progress)$');
+    path = path.replaceFirstMapped(
+      progress,
+      (match) => '${match.group(1)}<redacted>${match.group(2)}',
+    );
+    return '${uri.scheme}://${uri.authority}$path';
+  }
 
   dynamic _redactSensitiveFields(dynamic value) {
     if (value is List) {
@@ -310,7 +433,9 @@ class AntiPiracyApiClient {
             normalizedKey == 'sessionid' ||
             normalizedKey == 'cloudfrontpolicy' ||
             normalizedKey == 'cloudfrontsignature' ||
-            normalizedKey == 'cloudfrontkeypairid';
+            normalizedKey == 'cloudfrontkeypairid' ||
+            normalizedKey.contains('cookie') ||
+            normalizedKey == 'email';
         return MapEntry(
           key,
           sensitive ? '<redacted>' : _redactSensitiveFields(rawValue),
@@ -321,39 +446,87 @@ class AntiPiracyApiClient {
   }
 
   SecurePlaybackException _mapStatus(int statusCode, String responseBody) {
+    final code = _errorCode(responseBody);
     switch (statusCode) {
       case 401:
-        return const SecurePlaybackException(
+        return SecurePlaybackException(
           SecurePlaybackFailure.unauthenticated,
-          'Your session has expired. Please sign in again.',
+          appL10n().playerSessionExpired,
+          statusCode: statusCode,
+          code: code,
         );
       case 403:
       case 409:
         if (_isDeviceLimitResponse(responseBody)) {
-          return const SecurePlaybackException(
+          return SecurePlaybackException(
             SecurePlaybackFailure.accessDenied,
-            'The maximum registered-device limit has been reached. Remove an old device and retry.',
+            appL10n().sysPlaybackDeviceLimitReached,
+            statusCode: statusCode,
+            code: code,
           );
         }
-        return const SecurePlaybackException(
+        if (code == playbackCompletionLimitReachedCode) {
+          return SecurePlaybackException(
+            SecurePlaybackFailure.accessDenied,
+            _backendMessage(responseBody) ?? appL10n().sysPlaybackNotAllowed,
+            statusCode: statusCode,
+            code: code,
+          );
+        }
+        return SecurePlaybackException(
           SecurePlaybackFailure.accessDenied,
-          'Playback is not allowed for this account or device.',
+          appL10n().sysPlaybackNotAllowed,
+          statusCode: statusCode,
+          code: code,
         );
       case 404:
-        return const SecurePlaybackException(
+        return SecurePlaybackException(
           SecurePlaybackFailure.notFound,
-          'The requested content or playback session was not found.',
+          appL10n().sysPlaybackContentOrSessionNotFound,
+          statusCode: statusCode,
+          code: code,
         );
       case 429:
-        return const SecurePlaybackException(
+        return SecurePlaybackException(
           SecurePlaybackFailure.rateLimited,
-          'Too many playback requests. Please wait and retry.',
+          appL10n().sysPlaybackTooManyRequests,
+          statusCode: statusCode,
+          code: code,
         );
       default:
-        return const SecurePlaybackException(
+        return SecurePlaybackException(
           SecurePlaybackFailure.server,
-          'Secure playback could not be prepared.',
+          appL10n().msgSecurePlaybackNotPrepared,
+          statusCode: statusCode,
+          code: code,
         );
+    }
+  }
+
+  /// Backend error code from `code`, `errorCode` or `error`, upper-cased.
+  String? _errorCode(String body) {
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is! Map) return null;
+      final nested = decoded['error'];
+      final raw = decoded['code'] ??
+          decoded['errorCode'] ??
+          (nested is Map ? nested['code'] : nested);
+      final value = raw?.toString().trim().toUpperCase() ?? '';
+      return value.isEmpty ? null : value;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String? _backendMessage(String body) {
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is! Map) return null;
+      final value = decoded['message']?.toString().trim() ?? '';
+      return value.isEmpty ? null : value;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -377,9 +550,9 @@ class AntiPiracyApiClient {
     try {
       return jsonDecode(body);
     } catch (_) {
-      throw const SecurePlaybackException(
+      throw SecurePlaybackException(
         SecurePlaybackFailure.invalidResponse,
-        'Secure playback could not be prepared.',
+        appL10n().msgSecurePlaybackNotPrepared,
       );
     }
   }
@@ -390,9 +563,9 @@ class AntiPiracyApiClient {
       final data = map['data'];
       return data is Map ? data.cast<String, dynamic>() : map;
     }
-    throw const SecurePlaybackException(
+    throw SecurePlaybackException(
       SecurePlaybackFailure.invalidResponse,
-      'Secure playback could not be prepared.',
+      appL10n().msgSecurePlaybackNotPrepared,
     );
   }
 }

@@ -31,9 +31,11 @@ import 'package:ott/app/provider/videoProvider.dart';
 import 'package:ott/app/provider/wallet_provider.dart';
 import 'package:ott/app/route/navigation_service.dart';
 import 'package:ott/app/route/route_observer.dart';
+import 'package:ott/app/route/tv_dialog_focus_observer.dart';
 import 'package:ott/app/route/routes/routes.dart';
 import 'package:ott/app/widgets/feature_tour.dart';
 import 'package:ott/app/widgets/ott_tv_app_shell.dart';
+import 'package:ott/data/themes/custom_theme.dart';
 import 'package:ott/firebase_options.dart';
 import 'package:ott/l10n/app_localizations.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -288,10 +290,16 @@ class _MyAppState extends State<MyApp> {
         Locale('bn'),
         Locale('ne'),
       ],
-      theme: themeProvider.getTheme,
+      theme: AppTheme.lightTheme,
+      darkTheme: AppTheme.darkTheme,
+      themeMode: themeProvider.isDark ? ThemeMode.dark : ThemeMode.light,
       debugShowCheckedModeBanner: false,
       navigatorKey: navigatorKey,
-      navigatorObservers: [routeObserver],
+      navigatorObservers: [
+        routeObserver,
+        // TV / Jio STB: dialogs always open with a focused control.
+        if (FlavorConfig.current.isTv) TvDialogFocusObserver(),
+      ],
       initialRoute: "/",
       onGenerateRoute: RouteGenerator.generateRoute,
       builder: (context, child) {

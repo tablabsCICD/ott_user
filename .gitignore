@@ -61,3 +61,7 @@ artifacts/
 *.apk
 *.aab
 Filmytell-JioSTB-*.apk
+
+# Local release signing files
+/android/key.properties
+/filmytell-keystore.jks

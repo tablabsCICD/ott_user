@@ -5,6 +5,8 @@ import 'package:ott/data/models/request/saveRatingAndReview.dart';
 import 'package:ott/data/models/response/getRatingsAndReview.dart';
 import 'package:ott/data/models/response/saveRatingAndReview.dart';
 
+import 'package:ott/app/core/utils/content_sort.dart';
+
 import '../../data/models/content.dart';
 import '../../data/models/request/getAllVideoResponse.dart';
 import '../../data/models/user.dart';
@@ -12,6 +14,7 @@ import '../core/constant/api_constant.dart';
 import '../core/network/api_helper.dart';
 import '../core/utils/sharepreferences.dart';
 import 'baseProvider.dart';
+import 'package:ott/app/core/utils/app_l10n.dart';
 
 class VideoProvider extends BaseProvider {
   VideoProvider() : super('Ideal') {
@@ -69,7 +72,8 @@ class VideoProvider extends BaseProvider {
         if (searchResponse.success == true) {
           if (searchResponse.data!.contentList != null) {
             _filteredContentList.clear();
-            _filteredContentList = searchResponse.data!.contentList!;
+            _filteredContentList =
+                sortContentNewestFirst(searchResponse.data!.contentList!);
             notifyListeners();
           } else {
             debugPrint("empty list: ${searchResponse.message}");
@@ -110,7 +114,8 @@ class VideoProvider extends BaseProvider {
         if (searchResponse.success == true) {
           if (searchResponse.data != null) {
             _filteredContentList.clear();
-            _filteredContentList = searchResponse.data!.contentList!;
+            _filteredContentList =
+                sortContentNewestFirst(searchResponse.data!.contentList!);
             notifyListeners();
           } else {
             debugPrint("empty list: ${searchResponse.message}");
@@ -226,6 +231,7 @@ class VideoProvider extends BaseProvider {
           (selectedLanguage == null || language == selectedLanguage) &&
           (selectedRating == null || rating >= selectedRating!);
     }).toList();
+    _filteredContentList = sortContentNewestFirst(_filteredContentList);
 
     notifyListeners();
   }
@@ -288,31 +294,28 @@ class VideoProvider extends BaseProvider {
             debugPrint("Empty data: ${saveRatingsAndReviewResponse.message}");
             return {
               'success': false,
-              'message':
-                  saveRatingsAndReviewResponse.message ?? 'No data returned'
+              'message': saveRatingsAndReviewResponse.message ??
+                  appL10n().msgNoDataReturned
             };
           }
         } else {
           debugPrint("Error: ${saveRatingsAndReviewResponse.message}");
           return {
             'success': false,
-            'message':
-                saveRatingsAndReviewResponse.message ?? 'Error in response'
+            'message': saveRatingsAndReviewResponse.message ??
+                appL10n().msgErrorInResponse
           };
         }
       } else {
         final responseMessage = _messageFromResponseBody(response.body);
         return {
           'success': false,
-          'message': responseMessage ?? 'Something went wrong!'
+          'message': responseMessage ?? appL10n().msgSomethingWentWrongExclaim
         };
       }
     } catch (error) {
       debugPrint("Error: $error");
-      return {
-        'success': false,
-        'message': 'An error occurred while adding user: $error'
-      };
+      return {'success': false, 'message': appL10n().msgErrorAddingUser};
     }
   }
 
@@ -351,14 +354,16 @@ class VideoProvider extends BaseProvider {
             debugPrint("Empty data: ${getRatingsAndReview.message}");
             return {
               'success': false,
-              'message': getRatingsAndReview.message ?? 'No data returned'
+              'message':
+                  getRatingsAndReview.message ?? appL10n().msgNoDataReturned
             };
           }
         } else {
           debugPrint("Error: ${getRatingsAndReview.message}");
           return {
             'success': false,
-            'message': getRatingsAndReview.message ?? 'Error in response'
+            'message':
+                getRatingsAndReview.message ?? appL10n().msgErrorInResponse
           };
         }
       } else if (response.statusCode == 500) {
@@ -368,17 +373,17 @@ class VideoProvider extends BaseProvider {
             GetRatingsAndReview.fromJson(responseBody);
         return {
           'success': false,
-          'message': getRatingsAndReview.message ?? 'Error in response'
+          'message': getRatingsAndReview.message ?? appL10n().msgErrorInResponse
         };
       } else {
-        return {'failure': true, 'message': 'Something went wrong!'};
+        return {
+          'failure': true,
+          'message': appL10n().msgSomethingWentWrongExclaim
+        };
       }
     } catch (error) {
       debugPrint("Error: $error");
-      return {
-        'success': false,
-        'message': 'An error occurred while adding user: $error'
-      };
+      return {'success': false, 'message': appL10n().msgErrorAddingUser};
     }
   }
 }

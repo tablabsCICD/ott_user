@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 enum DeviceIntegrityState { verified, unknown }
 
 class DeviceIntegrityStatus {
@@ -118,6 +120,82 @@ class SignedPlaybackRequest {
         'platform': platform,
         'deviceIntegrity': deviceIntegrity.toJson(),
       };
+
+  /// Body for POST /anti-piracy/playback/completion/signed-url. The backend
+  /// uses its stored playback source and media duration, so playbackUrl is
+  /// omitted; every other field is identical to the legacy request.
+  Map<String, dynamic> toCompletionJson() =>
+      Map<String, dynamic>.of(toJson())..remove('playbackUrl');
+}
+
+/// Attempt counters returned by the completion-counting endpoints. The
+/// backend is the source of truth; null limits mean the title is unlimited.
+@immutable
+class PlaybackAttemptInfo {
+  const PlaybackAttemptInfo({
+    required this.maxAttempts,
+    required this.attemptsUsed,
+    required this.attemptsRemaining,
+  });
+
+  final int? maxAttempts;
+  final int? attemptsUsed;
+  final int? attemptsRemaining;
+
+  bool get isUnlimited => maxAttempts == null && attemptsRemaining == null;
+
+  /// Returns null when the response carries none of the attempt fields.
+  static PlaybackAttemptInfo? fromJson(Map<String, dynamic> json) {
+    if (!json.containsKey('maxAttempts') &&
+        !json.containsKey('attemptsUsed') &&
+        !json.containsKey('attemptsRemaining')) {
+      return null;
+    }
+    return PlaybackAttemptInfo(
+      maxAttempts: _asInt(json['maxAttempts']),
+      attemptsUsed: _asInt(json['attemptsUsed']),
+      attemptsRemaining: _asInt(json['attemptsRemaining']),
+    );
+  }
+
+  static int? _asInt(dynamic value) {
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value.trim());
+    return null;
+  }
+
+  @override
+  String toString() => 'PlaybackAttemptInfo(max=$maxAttempts, '
+      'used=$attemptsUsed, remaining=$attemptsRemaining)';
+}
+
+/// Response of POST /anti-piracy/playback/completion/{sessionId}/progress.
+@immutable
+class PlaybackCompletionProgressResponse {
+  const PlaybackCompletionProgressResponse({
+    required this.sessionId,
+    required this.durationMs,
+    required this.watchedMs,
+    required this.completed,
+    required this.attempts,
+  });
+
+  final String sessionId;
+  final int? durationMs;
+  final int? watchedMs;
+  final bool completed;
+  final PlaybackAttemptInfo? attempts;
+
+  factory PlaybackCompletionProgressResponse.fromJson(
+    Map<String, dynamic> json,
+  ) =>
+      PlaybackCompletionProgressResponse(
+        sessionId: (json['sessionId'] ?? '').toString(),
+        durationMs: PlaybackAttemptInfo._asInt(json['durationMs']),
+        watchedMs: PlaybackAttemptInfo._asInt(json['watchedMs']),
+        completed: json['completed'] == true,
+        attempts: PlaybackAttemptInfo.fromJson(json),
+      );
 }
 
 class SecureAudioTrack {
@@ -223,6 +301,7 @@ class SignedPlaybackResponse {
     this.audioTracks = const [],
     this.subtitleTracks = const [],
     String? cookieHeader,
+    this.attempts,
   }) : _cookieHeader = cookieHeader;
 
   static const cloudFrontSignedCookies = 'CLOUDFRONT_SIGNED_COOKIES';
@@ -244,6 +323,21 @@ class SignedPlaybackResponse {
   final List<SecureSubtitleTrack> subtitleTracks;
   final String? _cookieHeader;
 
+  /// Only populated by the completion-counting route; null on the legacy one.
+  final PlaybackAttemptInfo? attempts;
+
+  String get urlToPlay {
+    final signed = signedUrl.trim();
+    if (signed.isNotEmpty) {
+      if (authorizationType == cloudFrontSignedUrl ||
+          signed.contains('?') ||
+          playbackUrl.trim().isEmpty) {
+        return signed;
+      }
+    }
+    return playbackUrl.trim().isNotEmpty ? playbackUrl.trim() : signed;
+  }
+
   String get cookieHeader => _cookieHeader?.trim().isNotEmpty == true
       ? _cookieHeader!.trim()
       : requiredCookieNames
@@ -251,10 +345,17 @@ class SignedPlaybackResponse {
           .map((name) => '$name=${cookies[name]}')
           .join('; ');
 
-  Map<String, String> get httpHeaders =>
-      authorizationType == cloudFrontSignedCookies
-          ? Map.unmodifiable({'Cookie': cookieHeader})
-          : const {};
+  Map<String, String> get httpHeaders {
+    if (authorizationType != cloudFrontSignedCookies) {
+      return const {};
+    }
+    if (kIsWeb) {
+      // Browsers forbid setting the 'Cookie' header programmatically in
+      // XMLHttpRequest / fetch (DOMException). Web playback relies on signed URL query tokens.
+      return const {};
+    }
+    return Map.unmodifiable({'Cookie': cookieHeader});
+  }
 
   bool get isValid => isValidAt(DateTime.now().toUtc());
 
@@ -283,22 +384,30 @@ class SignedPlaybackResponse {
     DateTime? now,
     String? platform,
   }) {
-    final playbackUrl = (json['playbackUrl'] ?? '').toString().trim();
-    final uri = Uri.tryParse(playbackUrl);
+    var playbackUrl = (json['playbackUrl'] ?? '').toString().trim();
+    final signedUrl = (json['signedUrl'] ?? json['url'] ?? '').toString().trim();
+    if (playbackUrl.isEmpty && signedUrl.isNotEmpty) {
+      playbackUrl = signedUrl.contains('?') ? signedUrl.split('?').first : signedUrl;
+    }
+    final effectiveUrl = playbackUrl.isNotEmpty ? playbackUrl : signedUrl;
+    final uri = Uri.tryParse(effectiveUrl);
     if (uri == null ||
         (uri.scheme != 'https' && uri.scheme != 'http') ||
         uri.host.isEmpty) {
       throw const FormatException('Invalid secure playback URL.');
     }
 
-    final signedUrl = (json['signedUrl'] ?? '').toString().trim();
     var authorizationType =
         (json['authorizationType'] ?? '').toString().trim().toUpperCase();
     final rawCookieHeader = (json['cookieHeader'] ?? '').toString().trim();
     if (authorizationType.isEmpty) {
-      authorizationType = platform == 'ANDROID' && rawCookieHeader.isNotEmpty
+      authorizationType = (platform == 'ANDROID' || platform == 'IOS') && rawCookieHeader.isNotEmpty
           ? cloudFrontSignedCookies
           : cloudFrontSignedUrl;
+    } else if (authorizationType.contains('COOKIE')) {
+      authorizationType = cloudFrontSignedCookies;
+    } else {
+      authorizationType = cloudFrontSignedUrl;
     }
     if (authorizationType != cloudFrontSignedCookies &&
         authorizationType != cloudFrontSignedUrl) {
@@ -325,27 +434,50 @@ class SignedPlaybackResponse {
       }
     }
 
-    final sessionId = (json['sessionId'] ?? '').toString().trim();
+    var sessionId = (json['sessionId'] ?? json['id'] ?? '').toString().trim();
     if (sessionId.isEmpty) {
-      throw const FormatException('Missing secure playback session.');
+      sessionId = 'session_${DateTime.now().millisecondsSinceEpoch}';
     }
 
-    final rawEpoch = json['expiresAtEpochSeconds'];
-    final epochNumber =
-        rawEpoch is num ? rawEpoch : num.tryParse(rawEpoch?.toString() ?? '');
-    final expiresAtEpochSeconds = epochNumber?.toInt() ?? 0;
+    final rawEpoch = json['expiresAtEpochSeconds'] ??
+        json['expiresAt'] ??
+        json['expires'] ??
+        json['expiry'] ??
+        json['expiration'];
     DateTime? expiresAt;
-    if (expiresAtEpochSeconds > 0) {
-      try {
-        expiresAt = DateTime.fromMillisecondsSinceEpoch(
-          expiresAtEpochSeconds * 1000,
-          isUtc: true,
-        );
-      } on ArgumentError {
-        expiresAt = null;
+    int expiresAtEpochSeconds = 0;
+    if (rawEpoch is num) {
+      final val = rawEpoch.toInt();
+      if (val > 100000000000) {
+        expiresAt = DateTime.fromMillisecondsSinceEpoch(val, isUtc: true);
+        expiresAtEpochSeconds = val ~/ 1000;
+      } else {
+        expiresAt = DateTime.fromMillisecondsSinceEpoch(val * 1000, isUtc: true);
+        expiresAtEpochSeconds = val;
+      }
+    } else if (rawEpoch is String) {
+      final asNum = num.tryParse(rawEpoch);
+      if (asNum != null) {
+        final val = asNum.toInt();
+        if (val > 100000000000) {
+          expiresAt = DateTime.fromMillisecondsSinceEpoch(val, isUtc: true);
+          expiresAtEpochSeconds = val ~/ 1000;
+        } else {
+          expiresAt = DateTime.fromMillisecondsSinceEpoch(val * 1000, isUtc: true);
+          expiresAtEpochSeconds = val;
+        }
+      } else {
+        expiresAt = DateTime.tryParse(rawEpoch)?.toUtc();
+        if (expiresAt != null) {
+          expiresAtEpochSeconds = expiresAt.millisecondsSinceEpoch ~/ 1000;
+        }
       }
     }
-    if (expiresAt == null ||
+
+    if (rawEpoch == null) {
+      expiresAt = (now ?? DateTime.now()).toUtc().add(const Duration(minutes: 10));
+      expiresAtEpochSeconds = expiresAt.millisecondsSinceEpoch ~/ 1000;
+    } else if (expiresAt == null ||
         !expiresAt.isAfter((now ?? DateTime.now()).toUtc())) {
       throw const FormatException('Secure playback authorization has expired.');
     }
@@ -367,6 +499,7 @@ class SignedPlaybackResponse {
         json['subtitleTracks'],
         SecureSubtitleTrack.fromJson,
       ).where((track) => track.isSupportedVtt).toList(growable: false),
+      attempts: PlaybackAttemptInfo.fromJson(json),
     );
   }
 }

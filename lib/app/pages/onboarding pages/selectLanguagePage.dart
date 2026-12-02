@@ -35,78 +35,83 @@ class SelectLocaleLanguagePage extends StatelessWidget {
         builder: (context, constraints) {
           final isMobile = ResponsiveWidget.isMobile(context);
 
-          return Center(
-            child: Padding(
-              padding: EdgeInsets.symmetric(horizontal: isMobile ? 20 : 60),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Hero(
-                    tag: "logo",
-                    child: ClipRRect(
-                      borderRadius: BorderRadiusGeometry.circular(25),
-                      child: Image.asset(
-                        ImageConstant.logo,
-                        width: ResponsiveWidget.isMobile(context) ? 100 : 150,
-                        fit: BoxFit.contain,
+          return SafeArea(
+            child: Center(
+              child: SingleChildScrollView(
+                padding: EdgeInsets.symmetric(
+                  horizontal: isMobile ? 20 : 60,
+                  vertical: 24,
+                ),
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Hero(
+                      tag: "logo",
+                      child: ClipRRect(
+                        borderRadius: BorderRadiusGeometry.circular(25),
+                        child: Image.asset(
+                          ImageConstant.logo,
+                          width: ResponsiveWidget.isMobile(context) ? 100 : 150,
+                          fit: BoxFit.contain,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 80),
-                  Text(
-                    lang.selectPreferredLanguage,
-                    style: TextStyle(
-                      color: theme.canvasColor,
-                      fontWeight: FontWeight.bold,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 20),
-                  OttTvFocus(
-                    borderRadius: 20,
-                    scale: 1.04,
-                    semanticLabel: lang.selectPreferredLanguage,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        vertical: 5,
-                        horizontal: 10,
+                    SizedBox(height: constraints.maxHeight < 560 ? 32 : 80),
+                    Text(
+                      lang.selectPreferredLanguage,
+                      style: TextStyle(
+                        color: theme.canvasColor,
+                        fontWeight: FontWeight.bold,
                       ),
-                      decoration: BoxDecoration(
-                        color: theme.cardColor,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: const LanguageDropdown(isTitle: false),
+                      textAlign: TextAlign.center,
                     ),
-                  ),
-                  const SizedBox(height: 40),
-                  OttTvFocus(
-                    autofocus: ResponsiveWidget.isTabletOrTv(context),
-                    borderRadius: 10,
-                    scale: 1.05,
-                    semanticLabel: lang.next,
-                    onTap: () => _goNext(context),
-                    child: ElevatedButton(
-                      autofocus: ResponsiveWidget.isTabletOrTv(context),
-                      onPressed: () => _goNext(context),
-                      style: ElevatedButton.styleFrom(
+                    const SizedBox(height: 20),
+                    OttTvFocus(
+                      borderRadius: 20,
+                      scale: 1.04,
+                      semanticLabel: lang.selectPreferredLanguage,
+                      child: Container(
                         padding: const EdgeInsets.symmetric(
-                            vertical: 12, horizontal: 30),
-                        backgroundColor: theme.primaryColor,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
+                          vertical: 5,
+                          horizontal: 10,
                         ),
-                      ),
-                      child: Text(
-                        lang.next,
-                        style: const TextStyle(
-                          fontSize: 16,
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
+                        decoration: BoxDecoration(
+                          color: theme.cardColor,
+                          borderRadius: BorderRadius.circular(20),
                         ),
+                        child: const LanguageDropdown(isTitle: false),
                       ),
                     ),
-                  )
-                ],
+                    const SizedBox(height: 40),
+                    OttTvFocus(
+                      autofocus: ResponsiveWidget.isTabletOrTv(context),
+                      borderRadius: 10,
+                      scale: 1.05,
+                      semanticLabel: lang.next,
+                      onTap: () => _goNext(context),
+                      child: ElevatedButton(
+                        autofocus: ResponsiveWidget.isTabletOrTv(context),
+                        onPressed: () => _goNext(context),
+                        style: ElevatedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                              vertical: 12, horizontal: 30),
+                          backgroundColor: theme.primaryColor,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        child: Text(
+                          lang.next,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    )
+                  ],
+                ),
               ),
             ),
           );

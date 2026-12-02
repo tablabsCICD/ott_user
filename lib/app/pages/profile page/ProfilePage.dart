@@ -1,7 +1,10 @@
+import 'package:ott/app/core/constant/feature_flags.dart';
+import 'package:ott/app/pages/shorts%20page/component/mini_series_gifts_page.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:ott/app/core/constant/app_constant.dart';
 import 'package:ott/app/core/constant/image_constant.dart';
 import 'package:ott/app/core/services/legal_document_service.dart';
@@ -193,7 +196,7 @@ class _ProfilePageState extends State<ProfilePage> {
       if (!launched && mounted) {
         CustomToast.show(
           context,
-          'Unable to open rating page right now.',
+          AppLocalizations.of(context)!.profileUnableOpenRating,
           isSuccess: false,
         );
       }
@@ -201,7 +204,7 @@ class _ProfilePageState extends State<ProfilePage> {
       if (!mounted) return;
       CustomToast.show(
         context,
-        'Unable to open rating page right now.',
+        AppLocalizations.of(context)!.profileUnableOpenRating,
         isSuccess: false,
       );
     }
@@ -250,36 +253,8 @@ class _ProfilePageState extends State<ProfilePage> {
                                     ),
                                 ],
                               ),
-                            SizedBox(height: _isTv ? 32 : 250),
-                            Opacity(
-                              opacity: 0.4,
-                              child: CircleAvatar(
-                                radius: _isTv ? 14 : null,
-                                backgroundColor: theme.scaffoldBackgroundColor,
-                                foregroundColor: theme.scaffoldBackgroundColor,
-                                foregroundImage: AssetImage(ImageConstant.logo),
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            const SizedBox(height: 2),
-                            Text(
-                              "Version - ${AppConstant.appVersion}",
-                              style: TextStyle(
-                                color: Colors.grey,
-                                fontWeight: FontWeight.bold,
-                                fontSize: _isTv ? 10 : 12,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              "Copyright Filmytell - All Rights Reserved.",
-                              style: const TextStyle(
-                                color: Colors.grey,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 8,
-                              ),
-                            ),
                             const SizedBox(height: 20),
+                            const _ProfileBrandingFooter(),
                           ],
                         ),
                       ),
@@ -309,8 +284,8 @@ class _ProfilePageState extends State<ProfilePage> {
       _ProfileSection(lang.features, [
         _ProfileEntry(
           icon: Icons.bookmark,
-          title: "Bookmarks",
-          onTap: () => _openDetail('Bookmarks', BookmarkPage()),
+          title: lang.profileBookmarks,
+          onTap: () => _openDetail(lang.profileBookmarks, BookmarkPage()),
         ),
         _ProfileEntry(
           icon: Icons.history,
@@ -365,9 +340,12 @@ class _ProfilePageState extends State<ProfilePage> {
         ),
         _ProfileEntry(
           icon: Icons.devices_other_outlined,
-          title: 'Registered Devices',
+          title: lang.profileRegisteredDevices,
           onTap: () {
-            _openDetail('Registered Devices', const DeviceManagementPage());
+            _openDetail(
+              lang.profileRegisteredDevices,
+              const DeviceManagementPage(),
+            );
           },
         ),
       ]),
@@ -381,7 +359,10 @@ class _ProfilePageState extends State<ProfilePage> {
           icon: LucideIcons.gift,
           title: lang.claimGiftCard,
           onTap: () {
-            showGiftClaimDialog(context);
+            showGiftClaimDialog(
+              context,
+              isFromDeepLink: false,
+            );
           },
         ),
         _ProfileEntry(
@@ -392,6 +373,17 @@ class _ProfilePageState extends State<ProfilePage> {
             const WatchlistPage.giftedToYou(),
           ),
         ),
+        // Mini Series gifts use their own APIs (single-use codes); hidden
+        // with the flag. Rendered as a focusable TV row like every entry.
+        if (FeatureFlags.miniSeriesCommerce)
+          _ProfileEntry(
+            icon: Icons.redeem_rounded,
+            title: lang.miniSeriesGiftsTitle,
+            onTap: () => _openDetail(
+              lang.miniSeriesGiftsTitle,
+              const MiniSeriesGiftsPage(),
+            ),
+          ),
       ]),
       _ProfileSection(lang.feedbackAndInformation, [
         _ProfileEntry(
@@ -401,19 +393,19 @@ class _ProfilePageState extends State<ProfilePage> {
         ),
         _ProfileEntry(
           icon: Icons.tour_rounded,
-          title: 'App Tour',
+          title: lang.profileAppTour,
           onTap: _startAppTour,
         ),
         _ProfileEntry(
           icon: Icons.file_copy,
-          title: "Privacy Policy",
+          title: lang.privacyPolicy,
           onTap: () {
             _openPrivacyPolicy();
           },
         ),
         _ProfileEntry(
           icon: Icons.file_copy,
-          title: "Terms & Condition",
+          title: lang.profileTermsCondition,
           onTap: () {
             _openTerms();
           },
@@ -616,7 +608,9 @@ class _ProfilePageState extends State<ProfilePage> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                fullName.isNotEmpty ? fullName : 'User',
+                                fullName.isNotEmpty
+                                    ? fullName
+                                    : lang.profileUserFallback,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -692,14 +686,14 @@ class _ProfilePageState extends State<ProfilePage> {
                       icon: isDark
                           ? Icons.wb_sunny_outlined
                           : Icons.nightlight_round,
-                      label: "Toggle Theme",
+                      label: lang.navToggleTheme,
                       onTap: _toggleTheme,
                     ),
                     const SizedBox(width: 8),
                     _tvIconAction(
                       theme,
                       icon: Icons.logout,
-                      label: "Logout",
+                      label: lang.logout,
                       onTap: () => _showCupertinoDialog(context),
                     ),
                   ],
@@ -723,7 +717,7 @@ class _ProfilePageState extends State<ProfilePage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          "Version - ${AppConstant.appVersion}",
+                          lang.profileVersion(AppConstant.appVersion),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
@@ -732,11 +726,11 @@ class _ProfilePageState extends State<ProfilePage> {
                             fontSize: 10,
                           ),
                         ),
-                        const Text(
-                          "Copyright Filmytell - All Rights Reserved.",
+                        Text(
+                          lang.profileCopyright,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
+                          style: const TextStyle(
                             color: Colors.grey,
                             fontWeight: FontWeight.bold,
                             fontSize: 8,
@@ -830,7 +824,7 @@ class _ProfilePageState extends State<ProfilePage> {
             borderRadius: BorderRadius.circular(14),
           ),
           title: Text(
-            'Are you sure you want Logout?',
+            lang.navLogoutConfirm,
             style: TextStyle(
               color: theme.canvasColor,
               fontWeight: FontWeight.bold,
@@ -876,7 +870,7 @@ class _ProfilePageState extends State<ProfilePage> {
     showCupertinoDialog(
       context: context,
       builder: (dialogContext) => CupertinoAlertDialog(
-        title: const Text('Are you sure you want Logout?'),
+        title: Text(lang.navLogoutConfirm),
         actions: [
           CupertinoDialogAction(
             textStyle: TextStyle(color: theme.canvasColor),
@@ -964,23 +958,30 @@ class _ProfilePageState extends State<ProfilePage> {
     final showBack =
         widget.onOpenDetail == null && Navigator.of(context).canPop();
     final actionIconSize = isTv ? 20.0 : 24.0;
+    // On mobile the red header panel spans the full width behind the toolbar,
+    // so its icons are white in both themes. On wider screens the panel is a
+    // centred card and the toolbar icons sit on the page background.
+    final toolbarForeground =
+        ResponsiveWidget.isMobile(context) ? Colors.white : theme.canvasColor;
 
     return SliverAppBar(
       automaticallyImplyLeading: false,
-      leading: showBack ? _buildBackButton(theme) : null,
+      leading: showBack
+          ? _buildBackButton(theme, foreground: toolbarForeground)
+          : null,
       toolbarHeight: isTv ? 48 : kToolbarHeight,
       expandedHeight: isTv ? 210 : 280,
       backgroundColor: theme.scaffoldBackgroundColor,
       centerTitle: ResponsiveWidget.isDesktop(context) ? true : false,
       actions: [
-        LanguageDropdown(),
+        LanguageDropdown(foregroundColor: toolbarForeground),
         IconButton(
           icon: Icon(
             isDark ? Icons.wb_sunny_outlined : Icons.nightlight_round,
-            color: theme.canvasColor,
+            color: toolbarForeground,
             size: actionIconSize,
           ),
-          tooltip: "Toggle Theme",
+          tooltip: lang.navToggleTheme,
           onPressed: () {
             themeProvider.toggleTheme();
           },
@@ -989,10 +990,10 @@ class _ProfilePageState extends State<ProfilePage> {
           onPressed: () {
             _showCupertinoDialog(context);
           },
-          tooltip: "Logout",
+          tooltip: lang.logout,
           icon: Icon(
             Icons.logout,
-            color: theme.canvasColor,
+            color: toolbarForeground,
             size: actionIconSize,
           ),
         ),
@@ -1080,7 +1081,7 @@ class _ProfilePageState extends State<ProfilePage> {
                         (userProvider.userObj.firstName ?? '').trim();
                     final last = (userProvider.userObj.lastName ?? '').trim();
                     final full = '$first $last'.trim();
-                    return full.isNotEmpty ? full : 'User';
+                    return full.isNotEmpty ? full : lang.profileUserFallback;
                   })(),
                   style: TextStyle(
                     color: Colors.white,
@@ -1137,14 +1138,17 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 
-  Widget _buildBackButton(ThemeData theme) {
+  Widget _buildBackButton(ThemeData theme, {Color? foreground}) {
     void goBack() => Navigator.of(context).maybePop();
 
     if (!_isTv) {
       return IconButton(
         onPressed: goBack,
-        tooltip: 'Back',
-        icon: Icon(Icons.arrow_back_rounded, color: theme.canvasColor),
+        tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+        icon: Icon(
+          Icons.arrow_back_rounded,
+          color: foreground ?? theme.canvasColor,
+        ),
       );
     }
 
@@ -1326,6 +1330,111 @@ class _TvProfileRow extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Logo, copyright, app version and technical-partner credit shown below the
+/// Logout card. Colours follow the active theme (canvasColor is the app's
+/// foreground colour in both Light and Dark themes).
+class _ProfileBrandingFooter extends StatefulWidget {
+  const _ProfileBrandingFooter();
+
+  @override
+  State<_ProfileBrandingFooter> createState() => _ProfileBrandingFooterState();
+}
+
+class _ProfileBrandingFooterState extends State<_ProfileBrandingFooter> {
+  late final Future<String> _version = _loadVersion();
+
+  static Future<String> _loadVersion() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      if (info.version.trim().isNotEmpty) return info.version;
+    } catch (_) {}
+    return AppConstant.appVersion;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
+    final muted = theme.canvasColor.withValues(alpha: 0.55);
+    final subtle = theme.canvasColor.withValues(alpha: 0.42);
+
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 16,
+        right: 16,
+        bottom: 24 + MediaQuery.of(context).padding.bottom,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Opacity(
+            opacity: 0.5,
+            child: CircleAvatar(
+              radius: 22,
+              backgroundColor: theme.scaffoldBackgroundColor,
+              foregroundImage: AssetImage(ImageConstant.logo),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            lang.profileCopyright,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: muted,
+              fontWeight: FontWeight.bold,
+              fontSize: 8,
+            ),
+          ),
+          const SizedBox(height: 2),
+          FutureBuilder<String>(
+            future: _version,
+            initialData: AppConstant.appVersion,
+            builder: (context, snapshot) => Text(
+              lang.profileVersion(snapshot.data ?? AppConstant.appVersion),
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: muted,
+                fontWeight: FontWeight.bold,
+                fontSize: 12,
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: 48,
+            child: Divider(
+              height: 1,
+              thickness: 1,
+              color: theme.canvasColor.withValues(alpha: 0.12),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            lang.profileTechnicalPartner,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: subtle,
+              fontSize: 8,
+              letterSpacing: 0.4,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            'Tablabs Technologies Pvt. Ltd.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: muted,
+              fontWeight: FontWeight.w600,
+              fontSize: 11,
+              letterSpacing: 0.6,
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -8,16 +8,36 @@ import 'package:ott/data/models/response/walletHistory.dart';
 import 'package:ott/data/models/user.dart';
 
 import '../core/network/api_helper.dart';
+import '../core/payment/razorpay/razorpay_wallet_verification.dart';
 import '../core/services/WalletService.dart';
 import '../core/utils/sharepreferences.dart';
 import 'baseProvider.dart';
+import 'package:ott/app/core/utils/app_l10n.dart';
 
 class WalletProvider extends BaseProvider {
   WalletProvider({
     WalletService? walletService,
-  }) : _walletService = walletService ?? WalletService();
+    bool? clientCreditFallbackDisabled,
+    List<Duration>? balanceRefreshDelays,
+  })  : _walletService = walletService ?? WalletService(),
+        _clientCreditFallbackDisabledOverride = clientCreditFallbackDisabled,
+        _balanceRefreshDelays = balanceRefreshDelays ??
+            const [
+              Duration(seconds: 2),
+              Duration(seconds: 3),
+              Duration(seconds: 5),
+            ];
 
   final WalletService _walletService;
+  final bool? _clientCreditFallbackDisabledOverride;
+  final List<Duration> _balanceRefreshDelays;
+
+  /// Android never credits the wallet from the app: the backend's
+  /// verify-payment response is the authoritative credit. A delayed balance
+  /// is only refreshed again, never compensated with add-amount.
+  bool get _clientCreditFallbackDisabled =>
+      _clientCreditFallbackDisabledOverride ??
+      RazorpayWalletVerificationService.isSupportedPlatform;
   double _walletBalance = 0.0;
   List<Transactions> _transactionHistory = [];
 
@@ -54,24 +74,22 @@ class WalletProvider extends BaseProvider {
       notifyListeners();
       return {
         'success': true,
-        'message':
-            result['message']?.toString() ?? 'Wallet refreshed successfully.',
+        'message': result['message']?.toString() ??
+            appL10n().msgWalletRefreshedSuccessfully,
       };
     }
 
     return {
       'success': false,
-      'message': result['message']?.toString() ?? 'Failed to refresh wallet',
+      'message':
+          result['message']?.toString() ?? appL10n().msgFailedToRefreshWallet,
     };
   }
 
   Future<Map<String, Object>> onPaymentVerified(
       {double? expectedAmount}) async {
     if (_isAddingBalance) {
-      return {
-        'success': false,
-        'message': 'Recharge already in progress. Please wait.'
-      };
+      return {'success': false, 'message': appL10n().msgRechargeInProgress};
     }
 
     _isAddingBalance = true;
@@ -85,6 +103,27 @@ class WalletProvider extends BaseProvider {
       }
 
       if (expectedAmount != null &&
+          _walletBalance + 0.01 < previousBalance + expectedAmount &&
+          _clientCreditFallbackDisabled) {
+        for (final delay in _balanceRefreshDelays) {
+          await Future.delayed(delay);
+          final retryResult = await refreshWalletData();
+          if (retryResult['success'] == true &&
+              _walletBalance + 0.01 >= previousBalance + expectedAmount) {
+            return {
+              'success': true,
+              'message': appL10n().walletRechargedSuccessfully,
+            };
+          }
+        }
+        // Verified by the backend; the balance view is just behind.
+        return {
+          'success': true,
+          'message': appL10n().msgWalletBalanceNotUpdatedYet,
+        };
+      }
+
+      if (expectedAmount != null &&
           _walletBalance + 0.01 < previousBalance + expectedAmount) {
         await Future.delayed(const Duration(seconds: 2));
         final retryResult = await refreshWalletData();
@@ -92,7 +131,7 @@ class WalletProvider extends BaseProvider {
             _walletBalance + 0.01 >= previousBalance + expectedAmount) {
           return {
             'success': true,
-            'message': 'Wallet recharged successfully.',
+            'message': appL10n().walletRechargedSuccessfully,
           };
         }
 
@@ -103,20 +142,20 @@ class WalletProvider extends BaseProvider {
           await refreshWalletData();
           return {
             'success': true,
-            'message': 'Wallet recharged successfully.',
+            'message': appL10n().walletRechargedSuccessfully,
           };
         }
 
         return {
           'success': false,
           'message': fallbackResult['message']?.toString() ??
-              'Payment was verified, but the wallet balance has not updated yet. Please check again in a moment.',
+              appL10n().msgWalletBalanceNotUpdatedYet,
         };
       }
 
       return {
         'success': true,
-        'message': 'Wallet recharged successfully.',
+        'message': appL10n().walletRechargedSuccessfully,
       };
     } finally {
       _isAddingBalance = false;
@@ -133,7 +172,7 @@ class WalletProvider extends BaseProvider {
       if (user?.id == null) {
         return {
           'success': false,
-          'message': 'Please log in again to update your wallet balance.',
+          'message': appL10n().msgLoginAgainToUpdateWallet,
         };
       }
 
@@ -145,8 +184,7 @@ class WalletProvider extends BaseProvider {
       if (response.statusCode != 200) {
         return {
           'success': false,
-          'message':
-              'Payment was successful, but wallet credit failed. Please contact support.',
+          'message': appL10n().msgWalletCreditFailedContactSupport,
         };
       }
 
@@ -154,8 +192,7 @@ class WalletProvider extends BaseProvider {
       if (responseBody is! Map<String, dynamic>) {
         return {
           'success': false,
-          'message':
-              'Payment was successful, but wallet credit returned an invalid response.',
+          'message': appL10n().msgWalletCreditInvalidResponse,
         };
       }
 
@@ -163,8 +200,7 @@ class WalletProvider extends BaseProvider {
       if (walletResponse.success != true) {
         return {
           'success': false,
-          'message': walletResponse.message ??
-              'Payment was successful, but wallet credit failed.',
+          'message': walletResponse.message ?? appL10n().msgWalletCreditFailed,
         };
       }
 
@@ -176,24 +212,21 @@ class WalletProvider extends BaseProvider {
 
       return {
         'success': true,
-        'message': walletResponse.message ?? 'Wallet recharged successfully.',
+        'message':
+            walletResponse.message ?? appL10n().walletRechargedSuccessfully,
       };
     } catch (error) {
       debugPrint('Wallet credit fallback error: $error');
       return {
         'success': false,
-        'message':
-            'Payment was successful, but wallet credit failed. Please contact support.',
+        'message': appL10n().msgWalletCreditFailedContactSupport,
       };
     }
   }
 
   Future<Map<String, Object>> addBalance(double amount) async {
     if (_isAddingBalance) {
-      return {
-        'success': false,
-        'message': 'Recharge already in progress. Please wait.'
-      };
+      return {'success': false, 'message': appL10n().msgRechargeInProgress};
     }
 
     _isAddingBalance = true;
@@ -225,25 +258,25 @@ class WalletProvider extends BaseProvider {
             debugPrint("Empty data: ${addUserResponse.message}");
             return {
               'success': false,
-              'message': addUserResponse.message ?? 'No data returned'
+              'message': addUserResponse.message ?? appL10n().msgNoDataReturned
             };
           }
         } else {
           debugPrint("Error: ${addUserResponse.message}");
           return {
             'success': false,
-            'message': addUserResponse.message ?? 'Error in response'
+            'message': addUserResponse.message ?? appL10n().msgErrorInResponse
           };
         }
       } else {
-        return {'failure': true, 'message': 'Something went wrong!'};
+        return {
+          'failure': true,
+          'message': appL10n().msgSomethingWentWrongExclaim
+        };
       }
     } catch (error) {
       debugPrint("Error: $error");
-      return {
-        'success': false,
-        'message': 'An error occurred while adding balance: $error'
-      };
+      return {'success': false, 'message': appL10n().msgErrorAddingUser};
     } finally {
       _isAddingBalance = false;
       notifyListeners();
@@ -253,10 +286,7 @@ class WalletProvider extends BaseProvider {
   Future<Map<String, Object>> deductBalance(
       double amount, int contentId) async {
     if (_isDeductingBalance) {
-      return {
-        'success': false,
-        'message': 'Payment already in progress. Please wait.'
-      };
+      return {'success': false, 'message': appL10n().msgPaymentInProgress};
     }
 
     _isDeductingBalance = true;
@@ -274,7 +304,8 @@ class WalletProvider extends BaseProvider {
       notifyListeners();
       return {
         'success': true,
-        'message': withdrawAmountresponse.message ?? 'Payment successful'
+        'message':
+            withdrawAmountresponse.message ?? appL10n().msgPaymentSuccessful
       };
     } catch (error) {
       debugPrint("Error: $error");
@@ -295,10 +326,10 @@ class WalletProvider extends BaseProvider {
         normalized.contains('no entitymanager with actual transaction') ||
         normalized.contains("cannot reliably process 'remove' call") ||
         normalized.contains('nested exception is javax.persistence')) {
-      return 'Wallet payment could not be completed. Please try again in a moment.';
+      return appL10n().msgWalletPaymentNotCompleted;
     }
     if (message.trim().isEmpty) {
-      return 'Wallet payment failed. Please try again.';
+      return appL10n().msgWalletPaymentFailed;
     }
     return message;
   }
@@ -321,14 +352,14 @@ class WalletProvider extends BaseProvider {
           debugPrint("Empty data: ${walletHistory.message}");
           return {
             'success': false,
-            'message': walletHistory.message ?? 'No data returned'
+            'message': walletHistory.message ?? appL10n().msgNoDataReturned
           };
         }
       } else {
         debugPrint("Error: ${walletHistory.message}");
         return {
           'success': false,
-          'message': walletHistory.message ?? 'Error in response'
+          'message': walletHistory.message ?? appL10n().msgErrorInResponse
         };
       }
     } catch (error) {
@@ -353,14 +384,14 @@ class WalletProvider extends BaseProvider {
           debugPrint("Empty data: ${balanceResponse.message}");
           return {
             'success': false,
-            'message': balanceResponse.message ?? 'No data returned'
+            'message': balanceResponse.message ?? appL10n().msgNoDataReturned
           };
         }
       } else {
         debugPrint("Error: ${balanceResponse.message}");
         return {
           'success': false,
-          'message': balanceResponse.message ?? 'Error in response'
+          'message': balanceResponse.message ?? appL10n().msgErrorInResponse
         };
       }
     } catch (error) {

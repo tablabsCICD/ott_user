@@ -10,9 +10,11 @@ import 'package:ott/app/widgets/tv/tv_design.dart';
 import 'package:ott/data/models/giftMasterModel.dart';
 import 'package:ott/app/widgets/show_toast.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
+import 'package:ott/l10n/app_localizations.dart';
 // avoid conflict
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:ott/app/widgets/filmytell_app_bar.dart';
 
 class GiftDetailsPage extends StatefulWidget {
   final int giftMasterId;
@@ -34,7 +36,9 @@ class _GiftDetailsPageState extends State<GiftDetailsPage> {
 
   void copyToClipboard(BuildContext context, String text) {
     Clipboard.setData(ClipboardData(text: text));
-    CustomToast.show(context, "Copied: $text", isSuccess: true);
+    CustomToast.show(
+        context, AppLocalizations.of(context)!.giftCopiedText(text),
+        isSuccess: true);
   }
 
   Future<void> shareGiftLink(
@@ -43,22 +47,18 @@ class _GiftDetailsPageState extends State<GiftDetailsPage> {
   ) async {
     final giftLink = DeepLinkService.instance.buildGiftDeepLink(couponCode);
     final fallbackLink = DeepLinkService.instance.buildGiftAppLink(couponCode);
-    final message = '''
-You have received a Filmytell gift: $movieTitle
-
-Claim gift:
-$giftLink
-
-Fallback link:
-$fallbackLink
-
-Gift code: $couponCode
-''';
+    final lang = AppLocalizations.of(context)!;
+    final message = lang.giftShareMessage(
+      movieTitle,
+      giftLink.toString(),
+      fallbackLink.toString(),
+      couponCode,
+    );
 
     await SharePlus.instance.share(
       ShareParams(
         text: message.trim(),
-        subject: 'Filmytell movie gift',
+        subject: lang.giftShareSubject,
       ),
     );
   }
@@ -68,20 +68,13 @@ Gift code: $couponCode
     if (ResponsiveWidget.isAndroidTv(context)) return _buildTv(context);
 
     final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
-      appBar: AppBar(
+      appBar: FilmytellAppBar(
         automaticallyImplyLeading: !(kIsWeb || ResponsiveWidget.isTv(context)),
-        backgroundColor: theme.primaryColor,
-        foregroundColor: Colors.white,
-        centerTitle: true,
-        title: const Text(
-          "Gift Details",
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-          ),
-        ),
+        title: lang.giftDetails,
       ),
       body: Consumer<GiftProvider>(
         builder: (context, provider, child) {
@@ -97,7 +90,7 @@ Gift code: $couponCode
           if (giftMaster == null) {
             return Center(
               child: Text(
-                "No gift details found",
+                lang.giftNoDetailsFound,
                 style: TextStyle(
                   color: theme.canvasColor,
                   fontWeight: FontWeight.bold,
@@ -155,7 +148,8 @@ Gift code: $couponCode
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  "Price: ₹${giftMaster.movie?.price ?? 0}",
+                                  lang.giftPriceRupees(
+                                      '${giftMaster.movie?.price ?? 0}'),
                                   style: TextStyle(
                                     color: theme.primaryColor,
                                     fontSize: 14,
@@ -163,7 +157,8 @@ Gift code: $couponCode
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  "Description: ${giftMaster.movie?.description ?? "-"}",
+                                  lang.giftDescriptionValue(
+                                      giftMaster.movie?.description ?? "-"),
                                   maxLines: 3,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
@@ -227,17 +222,17 @@ Gift code: $couponCode
                         const SizedBox(height: 8),
                         if (giftMaster.createdDate != null)
                           _buildInfoRow(
-                            "Created Date",
+                            lang.giftCreatedDate,
                             DateFormat("dd MMM yyyy").format(
                               DateTime.fromMillisecondsSinceEpoch(
                                   giftMaster.createdDate!),
                             ),
                           ),
-                        _buildInfoRow("Total Gift Count", "$total"),
-                        _buildInfoRow("Remaining", "$remaining"),
-                        _buildInfoRow("Used", "$used"),
-                        _buildInfoRow(
-                            "Total Paid", "₹${giftMaster.totalPaid ?? 0}"),
+                        _buildInfoRow(lang.giftTotalGiftCount, "$total"),
+                        _buildInfoRow(lang.giftRemaining, "$remaining"),
+                        _buildInfoRow(lang.giftUsed, "$used"),
+                        _buildInfoRow(lang.giftTotalPaid,
+                            "₹${giftMaster.totalPaid ?? 0}"),
                       ],
                     ),
                   ),
@@ -250,7 +245,7 @@ Gift code: $couponCode
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      "Users who claimed",
+                      lang.giftUsersWhoClaimed,
                       style: TextStyle(
                         color: theme.canvasColor,
                         fontWeight: FontWeight.bold,
@@ -273,7 +268,7 @@ Gift code: $couponCode
                       SizedBox(
                         height: 50,
                       ),
-                      const Text("No users have claimed this gift yet."),
+                      Text(lang.giftNoUsersClaimedYet),
                     ],
                   )),
                 if (giftMaster.user != null && giftMaster.user!.isNotEmpty)
@@ -300,7 +295,7 @@ Gift code: $couponCode
                                   )
                                 : null,
                           ),
-                          title: Text(user.name ?? "Unknown"),
+                          title: Text(user.name ?? lang.deviceUnknown),
                           subtitle: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -326,7 +321,7 @@ Gift code: $couponCode
   void _shareGift(GiftMasterModel giftMaster) {
     shareGiftLink(
       giftMaster.couponCode!,
-      giftMaster.movie?.title ?? "this movie",
+      giftMaster.movie?.title ?? AppLocalizations.of(context)!.giftThisMovie,
     );
   }
 
@@ -337,6 +332,7 @@ Gift code: $couponCode
   /// share handler ([_shareGift]) as the other layouts.
   Widget _buildTv(BuildContext context) {
     final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
     final muted = theme.canvasColor.withValues(alpha: 0.62);
 
     Widget centered(String text) => Center(
@@ -360,7 +356,7 @@ Gift code: $couponCode
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text("Gift Details", style: TvDesign.pageTitle(theme)),
+              Text(lang.giftDetails, style: TvDesign.pageTitle(theme)),
               const SizedBox(height: 14),
               Expanded(
                 child: Consumer<GiftProvider>(
@@ -373,7 +369,7 @@ Gift code: $couponCode
                     }
                     final giftMaster = provider.giftMaster;
                     if (giftMaster == null) {
-                      return centered("No gift details found");
+                      return centered(lang.giftNoDetailsFound);
                     }
 
                     final total = giftMaster.totalGiftCount ?? 0;
@@ -406,7 +402,7 @@ Gift code: $couponCode
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
                                 TvSectionHeader(
-                                  "Users who claimed",
+                                  lang.giftUsersWhoClaimed,
                                   padding:
                                       const EdgeInsets.fromLTRB(14, 12, 14, 8),
                                   trailing: Text(
@@ -421,7 +417,7 @@ Gift code: $couponCode
                                 Expanded(
                                   child: users.isEmpty
                                       ? centered(
-                                          "No users have claimed this gift yet.",
+                                          lang.giftNoUsersClaimedYet,
                                         )
                                       : ListView.builder(
                                           padding: const EdgeInsets.fromLTRB(
@@ -467,6 +463,7 @@ Gift code: $couponCode
     required int remaining,
     required int used,
   }) {
+    final lang = AppLocalizations.of(context)!;
     final movie = giftMaster.movie;
     final posterUrl = movie?.posterUrlList?.isNotEmpty == true
         ? movie!.posterUrlList!.first
@@ -502,7 +499,7 @@ Gift code: $couponCode
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    "Price: ₹${movie.price ?? 0}",
+                    lang.giftPriceRupees('${movie.price ?? 0}'),
                     style: TextStyle(
                       color: theme.primaryColor,
                       fontSize: 12,
@@ -511,7 +508,7 @@ Gift code: $couponCode
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    "Description: ${movie.description ?? "-"}",
+                    lang.giftDescriptionValue(movie.description ?? "-"),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TvDesign.caption(theme),
@@ -530,7 +527,7 @@ Gift code: $couponCode
                     autofocus: true,
                     borderRadius: 8,
                     scale: 1.03,
-                    semanticLabel: "Share gift link",
+                    semanticLabel: lang.giftShareGiftLink,
                     onTap: () => _shareGift(giftMaster),
                     child: Container(
                       height: 34,
@@ -572,17 +569,21 @@ Gift code: $couponCode
                 if (giftMaster.createdDate != null)
                   _tvInfoRow(
                     theme,
-                    "Created Date",
+                    lang.giftCreatedDate,
                     DateFormat("dd MMM yyyy").format(
                       DateTime.fromMillisecondsSinceEpoch(
                         giftMaster.createdDate!,
                       ),
                     ),
                   ),
-                _tvInfoRow(theme, "Total Gift Count", "$total"),
-                _tvInfoRow(theme, "Remaining", "$remaining"),
-                _tvInfoRow(theme, "Used", "$used"),
-                _tvInfoRow(theme, "Total Paid", "₹${giftMaster.totalPaid ?? 0}"),
+                _tvInfoRow(theme, lang.giftTotalGiftCount, "$total"),
+                _tvInfoRow(theme, lang.giftRemaining, "$remaining"),
+                _tvInfoRow(theme, lang.giftUsed, "$used"),
+                _tvInfoRow(
+                  theme,
+                  lang.giftTotalPaid,
+                  "₹${giftMaster.totalPaid ?? 0}",
+                ),
               ],
             ),
           ),
@@ -665,7 +666,7 @@ Gift code: $couponCode
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      user.name ?? "Unknown",
+                      user.name ?? AppLocalizations.of(context)!.deviceUnknown,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(

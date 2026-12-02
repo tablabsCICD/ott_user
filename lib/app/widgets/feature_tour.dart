@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:ott/app/provider/onboarding_tour_provider.dart';
 import 'package:ott/app/widgets/ott_tv_app_shell.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
+import 'package:ott/l10n/app_localizations.dart';
 import 'package:provider/provider.dart';
 
 class FeatureTourTarget extends StatefulWidget {
@@ -292,6 +293,8 @@ class _TourCardState extends State<_TourCard> {
     final theme = Theme.of(context);
     final isLast = widget.index == widget.count - 1;
     final padding = widget.isTv ? 28.0 : 18.0;
+    final lang = AppLocalizations.of(context) ??
+        lookupAppLocalizations(const Locale('en'));
 
     return Focus(
       focusNode: _keyboardFocusNode,
@@ -356,7 +359,7 @@ class _TourCardState extends State<_TourCard> {
                     focusNode: _skipFocusNode,
                     onPressed: widget.onSkip,
                     child: Text(
-                      'Skip',
+                      lang.skip,
                       style: TextStyle(color: theme.canvasColor),
                     ),
                   ),
@@ -376,7 +379,7 @@ class _TourCardState extends State<_TourCard> {
                       ),
                     ),
                     onPressed: widget.onNext,
-                    child: Text(isLast ? 'Done' : 'Next'),
+                    child: Text(isLast ? lang.done : lang.next),
                   ),
                 ],
               ),

@@ -1,14 +1,18 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:ott/app/core/services/gifted_content_info_service.dart';
 import 'package:ott/app/core/utils/content_type.dart';
+import 'package:ott/app/pages/movie%20details%20page/MovieDetailsPage.dart';
 import 'package:ott/app/pages/series%20details%20page/seriesdetailspage.dart';
 import 'package:ott/app/pages/watchlist%20page/component/playMoviePage.dart';
 import 'package:ott/app/provider/dashboardProvider.dart';
 import 'package:ott/app/provider/offline_download_provider.dart';
 import 'package:ott/app/provider/playMediaProvider.dart';
 import 'package:ott/app/provider/purchaseContentProvider.dart';
+import 'package:ott/app/widgets/filmytell_app_bar.dart';
 import 'package:ott/app/widgets/filmytell_poster_image.dart';
 import 'package:ott/app/widgets/movieCard.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
@@ -90,6 +94,7 @@ class _WatchlistPageState extends State<WatchlistPage> {
     final offlineProvider = context.read<OfflineDownloadProvider>();
     await context.read<PlayMediaProvider>().loadLocalResumes();
     await _updateConnectionStatus();
+    // Keeps the "Offline" badge on gifted cards that are also downloaded.
     await offlineProvider.loadDownloadedContents();
     if (!mounted) return;
     final lang = AppLocalizations.of(context)!;
@@ -199,9 +204,35 @@ class _WatchlistPageState extends State<WatchlistPage> {
     );
   }
 
-  /// Gifted To You: movies / short films play directly, series and mini
-  /// series open their detail screen. Opened on the root Navigator, once per
-  /// tap.
+  /// Gifted items are routed by content type: movies and short films play
+  /// directly, series and mini-series open their detail screen (they have no
+  /// single video to play). Other tabs keep their existing behavior.
+  void _openContent(Content item) {
+    if (widget.giftedOnly) {
+      unawaited(_openGiftedContent(item));
+      return;
+    }
+    if (selectedFilter == WatchlistFilter.gifted && item.id != null) {
+      final type = ContentType.normalize(item.type);
+      if (type == ContentType.series ||
+          type == ContentType.miniSeries ||
+          type == 'MINI_SERIES') {
+        Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) =>
+                SeriesDetailsPage(seriesId: item.id!, content: item),
+          ),
+        );
+        return;
+      }
+    }
+    _playContent(item);
+  }
+
+  /// Gifted To You: same routing as the Watchlist Gifted tab (movies / short
+  /// films play directly, series and mini series open their detail screen),
+  /// opened on the root Navigator, once per tap.
   Future<void> _openGiftedContent(Content item) async {
     if (_openingContent || item.id == null) return;
     _openingContent = true;
@@ -219,6 +250,26 @@ class _WatchlistPageState extends State<WatchlistPage> {
       } else {
         await _playContent(item);
       }
+    } finally {
+      _openingContent = false;
+    }
+  }
+
+  /// Gifted To You card tap: the content's details page (Movie / Short Film
+  /// -> MovieDetailsPage, Series / Mini Series -> SeriesDetailsPage), same as
+  /// the Home card, on the root Navigator so it survives the player's
+  /// landscape switch and Back returns here. Once per tap.
+  Future<void> _openGiftedDetails(Content item) async {
+    if (_openingContent || item.id == null) return;
+    _openingContent = true;
+    try {
+      await _contentNavigator.push(
+        MaterialPageRoute(
+          builder: (_) => ContentType.isMovieLike(item.type)
+              ? MovieDetailsPage(movieId: item.id!, contentType: item.type)
+              : SeriesDetailsPage(seriesId: item.id!, content: item),
+        ),
+      );
     } finally {
       _openingContent = false;
     }
@@ -274,7 +325,7 @@ class _WatchlistPageState extends State<WatchlistPage> {
     if (contentUrl == null || contentUrl.trim().isEmpty) {
       CustomToast.show(
         context,
-        "Video is not available",
+        AppLocalizations.of(context)!.cardVideoNotAvailable,
         isSuccess: false,
       );
       return;
@@ -296,25 +347,26 @@ class _WatchlistPageState extends State<WatchlistPage> {
   }
 
   Future<void> _deleteDownload(Content item) async {
+    final lang = AppLocalizations.of(context)!;
     final title = item.title?.trim().isNotEmpty == true
         ? item.title!.trim()
-        : 'this movie';
+        : lang.giftThisMovie;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Delete download?'),
+        title: Text(lang.watchlistDeleteDownloadTitle),
         content: Text(
-          'Delete $title from this device? You can download it again later.',
+          lang.watchlistDeleteDownloadMessage(title),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel'),
+            child: Text(lang.cancel),
           ),
           FilledButton.icon(
             onPressed: () => Navigator.of(dialogContext).pop(true),
             icon: const Icon(Icons.delete_outline),
-            label: const Text('Delete'),
+            label: Text(lang.profileDelete),
           ),
         ],
       ),
@@ -328,14 +380,14 @@ class _WatchlistPageState extends State<WatchlistPage> {
       if (!mounted) return;
       CustomToast.show(
         context,
-        result['message']?.toString() ?? 'Download deleted.',
+        result['message']?.toString() ?? lang.watchlistDownloadDeleted,
         isSuccess: result['success'] == true,
       );
     } catch (error) {
       if (!mounted) return;
       CustomToast.show(
         context,
-        'Could not delete the download: $error',
+        lang.watchlistCouldNotDeleteDownload('$error'),
         isSuccess: false,
       );
     }
@@ -353,20 +405,7 @@ class _WatchlistPageState extends State<WatchlistPage> {
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
-      appBar: isAndroidTv
-          ? null
-          : AppBar(
-              elevation: 0,
-              backgroundColor: theme.primaryColor,
-              foregroundColor: Colors.white,
-              centerTitle: true,
-              title: Text(
-                lang.watchlist,
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
+      appBar: isAndroidTv ? null : FilmytellAppBar.main(title: lang.watchlist),
       body: Column(
         children: [
           if (isAndroidTv)
@@ -432,12 +471,15 @@ class _WatchlistPageState extends State<WatchlistPage> {
     );
   }
 
-  List<({WatchlistFilter value, String label})> get _filterItems => const [
-        (value: WatchlistFilter.available, label: "Available"),
-        (value: WatchlistFilter.downloaded, label: "Downloaded"),
-        (value: WatchlistFilter.gifted, label: "Gifted"),
-        (value: WatchlistFilter.expired, label: "Expired"),
-      ];
+  List<({WatchlistFilter value, String label})> get _filterItems {
+    final lang = AppLocalizations.of(context)!;
+    return [
+      (value: WatchlistFilter.available, label: lang.billingAvailable),
+      (value: WatchlistFilter.downloaded, label: lang.detailsDownloaded),
+      (value: WatchlistFilter.gifted, label: lang.watchlistGifted),
+      (value: WatchlistFilter.expired, label: lang.watchlistExpired),
+    ];
+  }
 
   /// Profile -> Gifted To You. Reuses the gifted fetch and entry building of
   /// the Watchlist "Gifted" tab; cards are the Home [MovieCard].
@@ -491,18 +533,7 @@ class _WatchlistPageState extends State<WatchlistPage> {
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
       // Same app bar as the Watchlist page; Android TV uses a title row.
-      appBar: isAndroidTv
-          ? null
-          : AppBar(
-              elevation: 0,
-              backgroundColor: theme.primaryColor,
-              foregroundColor: Colors.white,
-              centerTitle: true,
-              title: Text(
-                lang.giftedToYou,
-                style: const TextStyle(fontWeight: FontWeight.bold),
-              ),
-            ),
+      appBar: isAndroidTv ? null : FilmytellAppBar(title: lang.giftedToYou),
       body: Column(
         children: [
           if (isAndroidTv)
@@ -538,52 +569,87 @@ class _WatchlistPageState extends State<WatchlistPage> {
     );
   }
 
-  /// Same responsive grid as the Home category pages (category_content_page):
-  /// standard MovieCard width per breakpoint; on Android TV the card keeps its
-  /// design size and is scaled to fit, like the Home rows.
+  /// Gifted cards use the Home page [MovieCard] in the same responsive grid
+  /// as the Home category pages. Card tap opens the details page; the
+  /// Watch Now button opens the content directly (player / series details).
+  /// On Android TV the card keeps its design size and is scaled to fit, like
+  /// the Home rows (and the first card takes the remote focus).
   Widget _giftedGrid(List<_WatchlistEntry> items) {
-    const double gap = 16;
-    const double cardHeight = MovieCard.standardHeight;
+    if (ResponsiveWidget.isAndroidTv(context)) return _tvGiftedGrid(items);
+
+    const double gap = 12;
+    const double horizontalPadding = 12;
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final isDesktop = ResponsiveWidget.isDesktop(context);
-        final isTablet = ResponsiveWidget.isTablet(context);
-        final isTv = ResponsiveWidget.isAndroidTv(context);
-        final horizontalPadding = isDesktop
-            ? 18.0
-            : isTablet
-                ? 14.0
-                : 10.0;
         final availableWidth = constraints.maxWidth - horizontalPadding * 2;
-
-        final double standardCardWidth;
-        if (availableWidth >= 1800) {
-          standardCardWidth = MovieCard.desktopCardWidth;
-        } else if (availableWidth >= 1024) {
-          standardCardWidth = MovieCard.laptopCardWidth;
-        } else if (availableWidth >= 600) {
-          standardCardWidth = MovieCard.tabletCardWidth;
-        } else {
-          standardCardWidth = MovieCard.mobileCardWidth;
-        }
-
-        int crossAxisCount =
-            ((availableWidth + gap) / (standardCardWidth + gap)).floor();
-        if (crossAxisCount < 1) crossAxisCount = 1;
-        if (isTablet && crossAxisCount > 3) crossAxisCount = 3;
-        if (isDesktop && crossAxisCount > 4) crossAxisCount = 4;
-        if (isTv) crossAxisCount = TvCardScale.visibleCards.floor();
-
+        // Columns from the standard card width, then cards widen to fill the
+        // row exactly (no empty space beside them).
+        final baseWidth = MovieCard.cardWidthFor(context);
+        final crossAxisCount =
+            math.max(1, ((availableWidth + gap) / (baseWidth + gap)).floor());
         final cardWidth =
-            (availableWidth - ((crossAxisCount - 1) * gap)) / crossAxisCount;
-        final tvScale =
-            isTv ? TvCardScale.forWidth(cardWidth, MovieCard.itemWidth) : null;
-        final gridItemHeight = tvScale?.size(cardHeight) ?? cardHeight;
+            (availableWidth - (crossAxisCount - 1) * gap) / crossAxisCount;
+        // Same title/details area as the standard card; the 16:9 poster grows
+        // with the width.
+        final detailsHeight = MovieCard.standardHeight -
+            baseWidth / MovieCard.standardPosterAspectRatio;
+        final cardHeight =
+            cardWidth / MovieCard.standardPosterAspectRatio + detailsHeight;
 
         return GridView.builder(
           physics: const AlwaysScrollableScrollPhysics(),
-          padding: EdgeInsets.fromLTRB(
+          padding: const EdgeInsets.fromLTRB(
+              horizontalPadding, 12, horizontalPadding, 24),
+          itemCount: items.length,
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: crossAxisCount,
+            mainAxisSpacing: gap,
+            crossAxisSpacing: gap,
+            mainAxisExtent: cardHeight,
+          ),
+          itemBuilder: (_, i) {
+            final entry = items[i];
+            return Center(
+              child: MovieCard(
+                key: ValueKey('giftedCard-${entry.movie.id}'),
+                movie: entry.movie,
+                cardWidth: cardWidth,
+                cardHeight: cardHeight,
+                cardMargin: 0,
+                isGifted: true,
+                giftInfo: entry.giftInfo,
+                // Card tap -> details page; Watch Now -> player.
+                onOpen: () => unawaited(_openGiftedDetails(entry.movie)),
+                onWatchNow: () => _onGiftedWatchNow(entry),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  /// Android TV gifted grid: TvCardScale-wrapped MovieCards (design size,
+  /// scaled to fit), first card autofocused. Same card actions as mobile.
+  Widget _tvGiftedGrid(List<_WatchlistEntry> items) {
+    const double gap = 16;
+    const double cardHeight = MovieCard.standardHeight;
+    const double horizontalPadding = 10;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final availableWidth = constraints.maxWidth - horizontalPadding * 2;
+        final crossAxisCount =
+            math.max(1, TvCardScale.visibleCards.floor());
+        final cardWidth =
+            (availableWidth - ((crossAxisCount - 1) * gap)) / crossAxisCount;
+        final tvScale = TvCardScale.forWidth(cardWidth, MovieCard.itemWidth);
+        final gridItemHeight = tvScale.size(cardHeight);
+
+        return GridView.builder(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(
               horizontalPadding, 12, horizontalPadding, 24),
           itemCount: items.length,
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -594,30 +660,19 @@ class _WatchlistPageState extends State<WatchlistPage> {
           ),
           itemBuilder: (_, i) {
             final entry = items[i];
-            final key = ValueKey('giftedCard-${entry.movie.id}');
-            void onOpen() => _onGiftedCardTap(entry);
-            if (tvScale != null) {
-              return tvScale.wrap(
-                baseWidth: MovieCard.itemWidth,
-                baseHeight: cardHeight,
-                child: MovieCard(
-                  key: key,
-                  movie: entry.movie,
-                  cardWidth: MovieCard.itemWidth,
-                  cardMargin: 0,
-                  autofocus: i == 0,
-                  onOpen: onOpen,
-                ),
-              );
-            }
-            return SizedBox(
-              height: gridItemHeight,
+            return tvScale.wrap(
+              baseWidth: MovieCard.itemWidth,
+              baseHeight: cardHeight,
               child: MovieCard(
-                key: key,
+                key: ValueKey('giftedCard-${entry.movie.id}'),
                 movie: entry.movie,
-                cardWidth: cardWidth,
+                cardWidth: MovieCard.itemWidth,
                 cardMargin: 0,
-                onOpen: onOpen,
+                autofocus: i == 0,
+                isGifted: true,
+                giftInfo: entry.giftInfo,
+                onOpen: () => unawaited(_openGiftedDetails(entry.movie)),
+                onWatchNow: () => _onGiftedWatchNow(entry),
               ),
             );
           },
@@ -626,12 +681,16 @@ class _WatchlistPageState extends State<WatchlistPage> {
     );
   }
 
-  void _onGiftedCardTap(_WatchlistEntry entry) {
+  void _onGiftedWatchNow(_WatchlistEntry entry) {
     if (!entry.active) {
-      CustomToast.show(context, 'This title has expired', isSuccess: false);
+      CustomToast.show(
+        context,
+        AppLocalizations.of(context)!.watchlistExpired,
+        isSuccess: false,
+      );
       return;
     }
-    unawaited(_openGiftedContent(entry.movie));
+    _openContent(entry.movie);
   }
 
   /// Scrollable (so pull-to-refresh works) centered empty / error message.
@@ -842,6 +901,9 @@ class _WatchlistPageState extends State<WatchlistPage> {
         isActive: userContent.active ?? false,
         isGifted: userContent.isGifted ?? false,
         isDownloaded: offlineProvider.isDownloaded(movieId),
+        giftInfo: userContent.isGifted == true
+            ? GiftedContentInfo.fromUserContent(userContent)
+            : null,
       );
     }
 
@@ -865,6 +927,7 @@ class _WatchlistPageState extends State<WatchlistPage> {
           isActive: true,
           isGifted: entriesById[movieId]?.isGifted ?? false,
           isDownloaded: true,
+          giftInfo: entriesById[movieId]?.giftInfo,
         );
       }
     }
@@ -889,6 +952,7 @@ class _WatchlistPageState extends State<WatchlistPage> {
 
   Widget _netflixCard(BuildContext context, _WatchlistEntry content) {
     final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
     final item = content.movie;
     // Android TV: compact 16:9 tile type and badges for the 4-column grid.
     final isAndroidTv = ResponsiveWidget.isAndroidTv(context);
@@ -945,7 +1009,7 @@ class _WatchlistPageState extends State<WatchlistPage> {
                         if (isAndroidTv)
                           Flexible(
                             child: Text(
-                              item.rentlDuration ?? 'NA',
+                              item.rentlDuration ?? lang.cardNotApplicable,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
@@ -956,7 +1020,7 @@ class _WatchlistPageState extends State<WatchlistPage> {
                           )
                         else
                           Text(
-                            item.rentlDuration ?? 'NA',
+                            item.rentlDuration ?? lang.cardNotApplicable,
                             style: const TextStyle(
                               color: Colors.white70,
                               fontSize: 12,
@@ -975,7 +1039,7 @@ class _WatchlistPageState extends State<WatchlistPage> {
                     color: Colors.black.withOpacity(0.55),
                     alignment: Alignment.center,
                     child: Text(
-                      "Expired",
+                      lang.watchlistExpired,
                       style: TextStyle(
                         color: Colors.redAccent,
                         fontSize: isAndroidTv ? 13 : 16,
@@ -997,9 +1061,9 @@ class _WatchlistPageState extends State<WatchlistPage> {
                       color: theme.primaryColor,
                       borderRadius: BorderRadius.circular(4),
                     ),
-                    child: const Text(
-                      'Gifted',
-                      style: TextStyle(
+                    child: Text(
+                      lang.watchlistGifted,
+                      style: const TextStyle(
                         color: Colors.white,
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
@@ -1022,15 +1086,15 @@ class _WatchlistPageState extends State<WatchlistPage> {
                           borderRadius: BorderRadius.circular(6),
                           border: Border.all(color: Colors.white24),
                         ),
-                        child: const Row(
+                        child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.download_done_rounded,
+                            const Icon(Icons.download_done_rounded,
                                 color: Colors.white, size: 12),
-                            SizedBox(width: 4),
+                            const SizedBox(width: 4),
                             Text(
-                              'Offline',
-                              style: TextStyle(
+                              lang.watchlistOffline,
+                              style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 11,
                                 fontWeight: FontWeight.w600,
@@ -1041,7 +1105,7 @@ class _WatchlistPageState extends State<WatchlistPage> {
                       ),
                       const SizedBox(width: 6),
                       Tooltip(
-                        message: 'Delete download',
+                        message: lang.watchlistDeleteDownload,
                         child: OttTvActionHighlight(
                           selected: deleteSelected,
                           child: Material(
@@ -1089,19 +1153,19 @@ class _WatchlistPageState extends State<WatchlistPage> {
 
     if (ResponsiveWidget.isMobile(context)) {
       return GestureDetector(
-        onTap: content.active == true ? () => _playContent(item) : null,
+        onTap: content.active == true ? () => _openContent(item) : null,
         child: card,
       );
     }
 
     final VoidCallback? onTap = content.active == true
-        ? () => _playContent(item)
+        ? () => _openContent(item)
         // Android TV: keep expired titles focusable so the remote can still
         // scroll past them, and explain why they don't play.
         : isAndroidTv
             ? () => CustomToast.show(
                   context,
-                  'This title has expired',
+                  lang.watchlistExpired,
                   isSuccess: false,
                 )
             : null;
@@ -1154,7 +1218,7 @@ class _WatchlistPageState extends State<WatchlistPage> {
               color: Colors.white70, size: 42),
           const SizedBox(height: 10),
           Text(
-            item.title ?? 'Movie',
+            item.title ?? AppLocalizations.of(context)!.cardTypeMovie,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
@@ -1169,9 +1233,10 @@ class _WatchlistPageState extends State<WatchlistPage> {
   }
 
   Widget _emptyState(ThemeData theme, {bool showSegmentedToggle = true}) {
+    final lang = AppLocalizations.of(context)!;
     final emptyTitle = isOffline || selectedFilter == WatchlistFilter.downloaded
-        ? "No downloaded content found"
-        : "No content found";
+        ? lang.watchlistNoDownloadedContentFound
+        : lang.noContentFound;
     final isAndroidTv = ResponsiveWidget.isAndroidTv(context);
     return Column(
       children: [
@@ -1200,12 +1265,16 @@ class _WatchlistEntry {
     required this.isActive,
     required this.isGifted,
     required this.isDownloaded,
+    this.giftInfo,
   });
 
   final Content movie;
   final bool isActive;
   final bool isGifted;
   final bool isDownloaded;
+
+  /// Gift dates / status (gifted items only), shown on Gifted To You cards.
+  final GiftedContentInfo? giftInfo;
 
   bool get active => isActive;
 }

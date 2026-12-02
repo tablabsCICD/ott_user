@@ -3,24 +3,28 @@ import 'package:flutter/material.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
 import 'package:ott/app/widgets/tv/tv_design.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
+import 'package:ott/l10n/app_localizations.dart';
+import 'package:ott/app/widgets/filmytell_app_bar.dart';
 
 class NewsScreenArgs {
   const NewsScreenArgs({
-    required this.title,
-    required this.body,
+    this.title,
+    this.body,
     required this.payload,
   });
 
-  final String title;
-  final String body;
+  /// Notification title/body; null when the notification had none (a
+  /// localized fallback is shown on screen).
+  final String? title;
+  final String? body;
   final Map<String, dynamic> payload;
 
   factory NewsScreenArgs.fromMap(Map<String, dynamic> map) {
     final rawPayload = map['payload'];
 
     return NewsScreenArgs(
-      title: map['title']?.toString() ?? 'News',
-      body: map['body']?.toString() ?? 'No message body',
+      title: map['title']?.toString(),
+      body: map['body']?.toString(),
       payload: rawPayload is Map<String, dynamic>
           ? rawPayload
           : rawPayload is Map
@@ -42,10 +46,11 @@ class NewsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     if (ResponsiveWidget.isAndroidTv(context)) return _buildAndroidTv(context);
 
+    final lang = AppLocalizations.of(context)!;
     return Scaffold(
-      appBar: AppBar(
+      appBar: FilmytellAppBar(
         automaticallyImplyLeading: !(kIsWeb || ResponsiveWidget.isTv(context)),
-        title: const Text('News'),
+        title: lang.newsTitle,
       ),
       body: Padding(
         padding: const EdgeInsets.all(16),
@@ -53,17 +58,17 @@ class NewsScreen extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              args.title,
+              args.title ?? lang.newsTitle,
               style: Theme.of(context).textTheme.headlineSmall,
             ),
             const SizedBox(height: 12),
             Text(
-              args.body,
+              args.body ?? lang.newsNoMessageBody,
               style: Theme.of(context).textTheme.bodyLarge,
             ),
             const SizedBox(height: 24),
             Text(
-              'Payload',
+              lang.newsPayload,
               style: Theme.of(context).textTheme.titleMedium,
             ),
             const SizedBox(height: 8),
@@ -86,6 +91,7 @@ class NewsScreen extends StatelessWidget {
   /// wide; Up/Down scroll the whole page with the remote (OttTvKeyScroll).
   Widget _buildAndroidTv(BuildContext context) {
     final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
     final muted = theme.canvasColor.withValues(alpha: 0.8);
 
     return Scaffold(
@@ -103,21 +109,21 @@ class NewsScreen extends StatelessWidget {
                 padding: EdgeInsets.fromLTRB(side, 18, side, 28),
                 children: [
                   Text(
-                    'News',
+                    lang.newsTitle,
                     style: TvDesign.caption(theme).copyWith(
                       fontWeight: FontWeight.w700,
                       letterSpacing: 0.6,
                     ),
                   ),
                   const SizedBox(height: 8),
-                  Text(args.title, style: TvDesign.pageTitle(theme)),
+                  Text(args.title ?? lang.newsTitle, style: TvDesign.pageTitle(theme)),
                   const SizedBox(height: 12),
                   Text(
-                    args.body,
+                    args.body ?? lang.newsNoMessageBody,
                     style: TextStyle(color: muted, fontSize: 13, height: 1.55),
                   ),
                   const SizedBox(height: 20),
-                  Text('Payload', style: TvDesign.sectionTitle(theme)),
+                  Text(lang.newsPayload, style: TvDesign.sectionTitle(theme)),
                   const SizedBox(height: 8),
                   Container(
                     padding: const EdgeInsets.all(12),

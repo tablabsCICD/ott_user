@@ -16,6 +16,7 @@ import 'package:ott/app/widgets/tv/tv_design.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
 import 'package:ott/data/models/content.dart';
 import 'package:ott/data/models/shorts.dart';
+import 'package:ott/l10n/app_localizations.dart';
 import 'package:provider/provider.dart';
 
 class BookmarkPosterCard extends StatelessWidget {
@@ -44,8 +45,11 @@ class BookmarkPosterCard extends StatelessWidget {
                   isTrailerUrl: true,
                   content: movie,
                 )
-              : movie.type!.toLowerCase() == 'movie'
-                  ? MovieDetailsPage(movieId: movie.id ?? 0)
+              : ContentType.isMovieLike(movie.type)
+                  ? MovieDetailsPage(
+                      movieId: movie.id ?? 0,
+                      contentType: movie.type,
+                    )
                   : SeriesDetailsPage(seriesId: movie.id ?? 0, content: movie),
         ),
       );
@@ -57,8 +61,8 @@ class BookmarkPosterCard extends StatelessWidget {
       CustomToast.show(
         context,
         isBookmarked
-            ? "${movie.title} removed from bookmarks"
-            : "${movie.title} added to bookmarks",
+            ? AppLocalizations.of(context)!.cardRemovedFromBookmarks('${movie.title}')
+            : AppLocalizations.of(context)!.cardAddedToBookmarks('${movie.title}'),
         isSuccess: true,
         duration: const Duration(seconds: 1),
       );
@@ -306,8 +310,8 @@ class ShortBookmarkPosterCard extends StatelessWidget {
       CustomToast.show(
         context,
         isBookmarked
-            ? "${short.title} removed from bookmarks"
-            : "${short.title} added to bookmarks",
+            ? AppLocalizations.of(context)!.cardRemovedFromBookmarks(short.title)
+            : AppLocalizations.of(context)!.cardAddedToBookmarks(short.title),
         isSuccess: true,
         duration: const Duration(seconds: 1),
       );

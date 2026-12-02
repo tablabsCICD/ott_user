@@ -4,6 +4,7 @@ import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
 import 'package:ott/app/widgets/tv/tv_design.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
+import 'package:ott/l10n/app_localizations.dart';
 
 class PaymentPage extends StatefulWidget {
   const PaymentPage({
@@ -24,7 +25,7 @@ class PaymentPage extends StatefulWidget {
 class _PaymentPageState extends State<PaymentPage> {
   final PaymentService _paymentService = PaymentService();
   bool _isLoading = true;
-  String _status = 'Preparing secure checkout...';
+  String? _status;
   bool _checkoutStarted = false;
 
   @override
@@ -37,7 +38,8 @@ class _PaymentPageState extends State<PaymentPage> {
       } else {
         setState(() {
           _isLoading = false;
-          _status = 'Ready to open secure Razorpay checkout.';
+          _status =
+              AppLocalizations.of(context)!.payReadyToOpenRazorpayCheckout;
         });
       }
     });
@@ -46,12 +48,13 @@ class _PaymentPageState extends State<PaymentPage> {
   Future<void> _startPaymentFlow() async {
     if (_checkoutStarted) return;
     _checkoutStarted = true;
+    final lang = AppLocalizations.of(context)!;
 
     try {
       if (mounted) {
         setState(() {
           _isLoading = true;
-          _status = 'Preparing secure checkout...';
+          _status = lang.payPreparingSecureCheckout;
         });
       }
 
@@ -59,8 +62,7 @@ class _PaymentPageState extends State<PaymentPage> {
         _finish(
           PaymentResult(
             success: false,
-            message:
-                'Razorpay checkout is only available on web, Android, and iOS.',
+            message: lang.payCheckoutUnsupportedPlatform,
           ),
         );
         return;
@@ -69,9 +71,9 @@ class _PaymentPageState extends State<PaymentPage> {
       final user = await LocalSharePreferences.localSharePreferences.getUser();
       if (user?.id == null) {
         _finish(
-          const PaymentResult(
+          PaymentResult(
             success: false,
-            message: 'Please log in again to continue payment.',
+            message: lang.payLoginAgainToContinue,
           ),
         );
         return;
@@ -89,8 +91,8 @@ class _PaymentPageState extends State<PaymentPage> {
 
       setState(() {
         _status = isRazorpay
-            ? 'Creating Razorpay order...'
-            : 'Creating Stripe checkout session...';
+            ? lang.payCreatingRazorpayOrder
+            : lang.payCreatingStripeCheckoutSession;
       });
 
       final order = await _paymentService.createOrder(
@@ -105,8 +107,8 @@ class _PaymentPageState extends State<PaymentPage> {
 
       setState(() {
         _status = isRazorpay
-            ? 'Opening Razorpay checkout...'
-            : 'Opening Stripe checkout...';
+            ? lang.payOpeningRazorpayCheckout
+            : lang.payOpeningStripeCheckout;
       });
 
       final result = await _paymentService.openCheckout(
@@ -152,9 +154,10 @@ class _PaymentPageState extends State<PaymentPage> {
   void _cancelPayment() {
     Navigator.pop(
       context,
-      PaymentResult(
+      const PaymentResult(
         success: false,
-        message: 'Payment cancelled.',
+        cancelled: true,
+        message: PaymentResult.defaultCancelledMessage,
       ).toMap(),
     );
   }
@@ -165,6 +168,7 @@ class _PaymentPageState extends State<PaymentPage> {
 
     final isTvLayout = ResponsiveWidget.isTabletOrTv(context);
     final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
 
     return Scaffold(
       backgroundColor: isTvLayout ? theme.scaffoldBackgroundColor : null,
@@ -193,7 +197,7 @@ class _PaymentPageState extends State<PaymentPage> {
                       CircularProgressIndicator(color: theme.primaryColor),
                     if (_isLoading) const SizedBox(height: 16),
                     Text(
-                      _status,
+                      _status ?? lang.payPreparingSecureCheckout,
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: theme.canvasColor,
@@ -220,7 +224,7 @@ class _PaymentPageState extends State<PaymentPage> {
                               ),
                               onPressed: _startPaymentFlow,
                               icon: const Icon(Icons.payment_rounded),
-                              label: const Text('Open Checkout'),
+                              label: Text(lang.payOpenCheckout),
                             ),
                           ),
                           const SizedBox(width: 16),
@@ -234,7 +238,7 @@ class _PaymentPageState extends State<PaymentPage> {
                                 ),
                               ),
                               onPressed: _cancelPayment,
-                              child: const Text('Cancel'),
+                              child: Text(lang.cancel),
                             ),
                           ),
                         ],
@@ -261,6 +265,7 @@ class _PaymentPageState extends State<PaymentPage> {
   /// [_cancelPayment]); only the presentation differs.
   Widget _buildTv(BuildContext context) {
     final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
     final muted = theme.canvasColor.withValues(alpha: 0.62);
 
     return Scaffold(
@@ -369,7 +374,7 @@ class _PaymentPageState extends State<PaymentPage> {
                     ],
                     Expanded(
                       child: Text(
-                        _status,
+                        _status ?? lang.payPreparingSecureCheckout,
                         maxLines: 3,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -401,9 +406,9 @@ class _PaymentPageState extends State<PaymentPage> {
                             ),
                             onPressed: _startPaymentFlow,
                             icon: const Icon(Icons.payment_rounded, size: 16),
-                            label: const Text(
-                              'Open Checkout',
-                              style: TextStyle(
+                            label: Text(
+                              lang.payOpenCheckout,
+                              style: const TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w700,
                               ),
@@ -423,9 +428,9 @@ class _PaymentPageState extends State<PaymentPage> {
                             ),
                           ),
                           onPressed: _cancelPayment,
-                          child: const Text(
-                            'Cancel',
-                            style: TextStyle(
+                          child: Text(
+                            lang.cancel,
+                            style: const TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w600,
                             ),
