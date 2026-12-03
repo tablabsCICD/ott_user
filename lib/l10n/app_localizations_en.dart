@@ -1979,14 +1979,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get payCreatingRazorpayOrder => 'Creating Razorpay order...';
 
   @override
-  String get payCreatingStripeCheckoutSession =>
-      'Creating Stripe checkout session...';
-
-  @override
   String get payOpeningRazorpayCheckout => 'Opening Razorpay checkout...';
-
-  @override
-  String get payOpeningStripeCheckout => 'Opening Stripe checkout...';
 
   @override
   String get payOpenCheckout => 'Open Checkout';
@@ -2614,25 +2607,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get msgServerErrorTryAgainLater =>
       'Server error. Please try again later.';
-
-  @override
-  String get sysPaymentStripeCheckoutUnsupportedPlatform =>
-      'Stripe checkout is only available on web, Android, and iOS.';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutUrl =>
-      'Invalid Stripe checkout URL returned from server.';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutLink =>
-      'Invalid Stripe checkout link.';
-
-  @override
-  String get sysPaymentUnableLaunchStripeCheckout =>
-      'Unable to launch Stripe checkout.';
-
-  @override
-  String get sysPaymentStripeCheckoutError => 'Stripe checkout error.';
 
   @override
   String get sysPaymentVerifiedSuccessfully => 'Payment verified successfully.';

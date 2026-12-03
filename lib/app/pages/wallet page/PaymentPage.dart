@@ -85,14 +85,9 @@ class _PaymentPageState extends State<PaymentPage> {
         return;
       }
 
-      final userCountry = (user?.location?.country ?? '').trim();
-      final country = userCountry.isNotEmpty
-          ? userCountry
-          : WidgetsBinding.instance.platformDispatcher.locale.countryCode;
-
-      final isRazorpay = PaymentGatewaySelector.isIndia(country);
-
-      if (isRazorpay && RazorpayWalletVerificationService.isSupportedPlatform) {
+      // Razorpay is the wallet gateway for every country; the user's
+      // country, locale or mobile code never changes the gateway.
+      if (RazorpayWalletVerificationService.isSupportedPlatform) {
         // Android: never ask for a second payment while an earlier one
         // that Razorpay already took is still being credited.
         final unresolved = await RazorpayWalletVerificationService.instance
@@ -113,15 +108,12 @@ class _PaymentPageState extends State<PaymentPage> {
       }
 
       setState(() {
-        _status = isRazorpay
-            ? lang.payCreatingRazorpayOrder
-            : lang.payCreatingStripeCheckoutSession;
+        _status = lang.payCreatingRazorpayOrder;
       });
 
       final order = await _paymentService.createOrder(
         amount: widget.amount,
         userId: user!.id!,
-        country: country,
       );
 
       if (!mounted) {
@@ -129,9 +121,7 @@ class _PaymentPageState extends State<PaymentPage> {
       }
 
       setState(() {
-        _status = isRazorpay
-            ? lang.payOpeningRazorpayCheckout
-            : lang.payOpeningStripeCheckout;
+        _status = lang.payOpeningRazorpayCheckout;
       });
 
       final result = await _paymentService.openCheckout(
@@ -139,7 +129,6 @@ class _PaymentPageState extends State<PaymentPage> {
         amount: widget.amount,
         description: widget.description,
         plan: widget.plan,
-        country: country,
       );
 
       _finish(result);

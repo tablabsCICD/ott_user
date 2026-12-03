@@ -2012,14 +2012,7 @@ class AppLocalizationsTe extends AppLocalizations {
   String get payCreatingRazorpayOrder => 'Razorpay ఆర్డర్ సృష్టిస్తోంది...';
 
   @override
-  String get payCreatingStripeCheckoutSession =>
-      'Stripe చెక్అవుట్ సెషన్ సృష్టిస్తోంది...';
-
-  @override
   String get payOpeningRazorpayCheckout => 'Razorpay చెక్అవుట్ తెరుస్తోంది...';
-
-  @override
-  String get payOpeningStripeCheckout => 'Stripe చెక్అవుట్ తెరుస్తోంది...';
 
   @override
   String get payOpenCheckout => 'చెక్అవుట్ తెరవండి';
@@ -2657,25 +2650,6 @@ class AppLocalizationsTe extends AppLocalizations {
   @override
   String get msgServerErrorTryAgainLater =>
       'సర్వర్ లోపం. దయచేసి తర్వాత మళ్లీ ప్రయత్నించండి.';
-
-  @override
-  String get sysPaymentStripeCheckoutUnsupportedPlatform =>
-      'Stripe చెక్అవుట్ వెబ్, Android మరియు iOSలో మాత్రమే అందుబాటులో ఉంది.';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutUrl =>
-      'సర్వర్ నుండి చెల్లని Stripe చెక్అవుట్ URL వచ్చింది.';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutLink =>
-      'చెల్లని Stripe చెక్అవుట్ లింక్.';
-
-  @override
-  String get sysPaymentUnableLaunchStripeCheckout =>
-      'Stripe చెక్అవుట్‌ను ప్రారంభించలేకపోయాం.';
-
-  @override
-  String get sysPaymentStripeCheckoutError => 'Stripe చెక్అవుట్ లోపం.';
 
   @override
   String get sysPaymentVerifiedSuccessfully =>

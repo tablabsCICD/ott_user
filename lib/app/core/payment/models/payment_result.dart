@@ -11,7 +11,6 @@ class PaymentResult {
     this.signature,
     this.errorCode,
     this.gateway,
-    this.sessionId,
     this.cancelled = false,
     this.pendingVerification = false,
   });
@@ -27,7 +26,6 @@ class PaymentResult {
   final String? signature;
   final int? errorCode;
   final PaymentGatewayType? gateway;
-  final String? sessionId;
 
   /// True when the user closed/cancelled checkout (not a failed or
   /// successful payment). A cancelled result is never verified.
@@ -47,7 +45,6 @@ class PaymentResult {
       if (signature != null) 'signature': signature,
       if (errorCode != null) 'errorCode': errorCode,
       if (gateway != null) 'gateway': gateway!.name,
-      if (sessionId != null) 'sessionId': sessionId,
       'cancelled': cancelled,
       if (pendingVerification) 'pendingVerification': true,
     };

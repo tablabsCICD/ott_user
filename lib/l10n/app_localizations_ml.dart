@@ -2008,15 +2008,8 @@ class AppLocalizationsMl extends AppLocalizations {
   String get payCreatingRazorpayOrder => 'Razorpay ഓർഡർ സൃഷ്ടിക്കുന്നു...';
 
   @override
-  String get payCreatingStripeCheckoutSession =>
-      'Stripe ചെക്ക്ഔട്ട് സെഷൻ സൃഷ്ടിക്കുന്നു...';
-
-  @override
   String get payOpeningRazorpayCheckout =>
       'Razorpay ചെക്ക്ഔട്ട് തുറക്കുന്നു...';
-
-  @override
-  String get payOpeningStripeCheckout => 'Stripe ചെക്ക്ഔട്ട് തുറക്കുന്നു...';
 
   @override
   String get payOpenCheckout => 'ചെക്ക്ഔട്ട് തുറക്കുക';
@@ -2651,25 +2644,6 @@ class AppLocalizationsMl extends AppLocalizations {
   @override
   String get msgServerErrorTryAgainLater =>
       'സെർവർ പിശക്. ദയവായി പിന്നീട് വീണ്ടും ശ്രമിക്കുക.';
-
-  @override
-  String get sysPaymentStripeCheckoutUnsupportedPlatform =>
-      'Stripe ചെക്ക്ഔട്ട് വെബ്, Android, iOS എന്നിവയിൽ മാത്രമേ ലഭ്യമാകൂ.';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutUrl =>
-      'സെർവറിൽ നിന്ന് അസാധുവായ Stripe ചെക്ക്ഔട്ട് URL ലഭിച്ചു.';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutLink =>
-      'അസാധുവായ Stripe ചെക്ക്ഔട്ട് ലിങ്ക്.';
-
-  @override
-  String get sysPaymentUnableLaunchStripeCheckout =>
-      'Stripe ചെക്ക്ഔട്ട് ആരംഭിക്കാനാകുന്നില്ല.';
-
-  @override
-  String get sysPaymentStripeCheckoutError => 'Stripe ചെക്ക്ഔട്ട് പിശക്.';
 
   @override
   String get sysPaymentVerifiedSuccessfully =>

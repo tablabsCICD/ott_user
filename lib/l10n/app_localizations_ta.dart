@@ -2023,15 +2023,8 @@ class AppLocalizationsTa extends AppLocalizations {
       'Razorpay ஆர்டர் உருவாக்கப்படுகிறது...';
 
   @override
-  String get payCreatingStripeCheckoutSession =>
-      'Stripe செக்அவுட் அமர்வு உருவாக்கப்படுகிறது...';
-
-  @override
   String get payOpeningRazorpayCheckout =>
       'Razorpay செக்அவுட் திறக்கப்படுகிறது...';
-
-  @override
-  String get payOpeningStripeCheckout => 'Stripe செக்அவுட் திறக்கப்படுகிறது...';
 
   @override
   String get payOpenCheckout => 'செக்அவுட்டைத் திற';
@@ -2672,25 +2665,6 @@ class AppLocalizationsTa extends AppLocalizations {
   @override
   String get msgServerErrorTryAgainLater =>
       'சர்வர் பிழை. பின்னர் மீண்டும் முயற்சிக்கவும்.';
-
-  @override
-  String get sysPaymentStripeCheckoutUnsupportedPlatform =>
-      'Stripe செக்அவுட் இணையம், Android மற்றும் iOS இல் மட்டுமே கிடைக்கும்.';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutUrl =>
-      'சர்வரிலிருந்து தவறான Stripe செக்அவுட் URL பெறப்பட்டது.';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutLink =>
-      'தவறான Stripe செக்அவுட் இணைப்பு.';
-
-  @override
-  String get sysPaymentUnableLaunchStripeCheckout =>
-      'Stripe செக்அவுட்டைத் தொடங்க முடியவில்லை.';
-
-  @override
-  String get sysPaymentStripeCheckoutError => 'Stripe செக்அவுட் பிழை.';
 
   @override
   String get sysPaymentVerifiedSuccessfully =>

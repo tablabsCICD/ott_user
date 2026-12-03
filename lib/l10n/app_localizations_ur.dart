@@ -1991,15 +1991,8 @@ class AppLocalizationsUr extends AppLocalizations {
   String get payCreatingRazorpayOrder => 'Razorpay آرڈر بنایا جا رہا ہے...';
 
   @override
-  String get payCreatingStripeCheckoutSession =>
-      'Stripe چیک آؤٹ سیشن بنایا جا رہا ہے...';
-
-  @override
   String get payOpeningRazorpayCheckout =>
       'Razorpay چیک آؤٹ کھولا جا رہا ہے...';
-
-  @override
-  String get payOpeningStripeCheckout => 'Stripe چیک آؤٹ کھولا جا رہا ہے...';
 
   @override
   String get payOpenCheckout => 'چیک آؤٹ کھولیں';
@@ -2628,24 +2621,6 @@ class AppLocalizationsUr extends AppLocalizations {
   @override
   String get msgServerErrorTryAgainLater =>
       'سرور کی خرابی۔ براہ کرم بعد میں دوبارہ کوشش کریں۔';
-
-  @override
-  String get sysPaymentStripeCheckoutUnsupportedPlatform =>
-      'Stripe چیک آؤٹ صرف ویب، Android اور iOS پر دستیاب ہے۔';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutUrl =>
-      'سرور سے غلط Stripe چیک آؤٹ URL موصول ہوا۔';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutLink => 'غلط Stripe چیک آؤٹ لنک۔';
-
-  @override
-  String get sysPaymentUnableLaunchStripeCheckout =>
-      'Stripe چیک آؤٹ شروع نہیں ہو سکا۔';
-
-  @override
-  String get sysPaymentStripeCheckoutError => 'Stripe چیک آؤٹ میں خرابی۔';
 
   @override
   String get sysPaymentVerifiedSuccessfully =>

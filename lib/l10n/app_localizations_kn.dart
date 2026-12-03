@@ -2009,15 +2009,8 @@ class AppLocalizationsKn extends AppLocalizations {
   String get payCreatingRazorpayOrder => 'Razorpay ಆರ್ಡರ್ ರಚಿಸಲಾಗುತ್ತಿದೆ...';
 
   @override
-  String get payCreatingStripeCheckoutSession =>
-      'Stripe ಚೆಕ್‌ಔಟ್ ಸೆಷನ್ ರಚಿಸಲಾಗುತ್ತಿದೆ...';
-
-  @override
   String get payOpeningRazorpayCheckout =>
       'Razorpay ಚೆಕ್‌ಔಟ್ ತೆರೆಯಲಾಗುತ್ತಿದೆ...';
-
-  @override
-  String get payOpeningStripeCheckout => 'Stripe ಚೆಕ್‌ಔಟ್ ತೆರೆಯಲಾಗುತ್ತಿದೆ...';
 
   @override
   String get payOpenCheckout => 'ಚೆಕ್‌ಔಟ್ ತೆರೆಯಿರಿ';
@@ -2654,25 +2647,6 @@ class AppLocalizationsKn extends AppLocalizations {
   @override
   String get msgServerErrorTryAgainLater =>
       'ಸರ್ವರ್ ದೋಷ. ದಯವಿಟ್ಟು ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.';
-
-  @override
-  String get sysPaymentStripeCheckoutUnsupportedPlatform =>
-      'Stripe ಚೆಕ್‌ಔಟ್ ವೆಬ್, Android ಮತ್ತು iOS ನಲ್ಲಿ ಮಾತ್ರ ಲಭ್ಯವಿದೆ.';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutUrl =>
-      'ಸರ್ವರ್‌ನಿಂದ ಅಮಾನ್ಯ Stripe ಚೆಕ್‌ಔಟ್ URL ಬಂದಿದೆ.';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutLink =>
-      'ಅಮಾನ್ಯ Stripe ಚೆಕ್‌ಔಟ್ ಲಿಂಕ್.';
-
-  @override
-  String get sysPaymentUnableLaunchStripeCheckout =>
-      'Stripe ಚೆಕ್‌ಔಟ್ ಪ್ರಾರಂಭಿಸಲು ಸಾಧ್ಯವಾಗುತ್ತಿಲ್ಲ.';
-
-  @override
-  String get sysPaymentStripeCheckoutError => 'Stripe ಚೆಕ್‌ಔಟ್ ದೋಷ.';
 
   @override
   String get sysPaymentVerifiedSuccessfully =>

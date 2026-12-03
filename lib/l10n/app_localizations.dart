@@ -3722,23 +3722,11 @@ abstract class AppLocalizations {
   /// **'Creating Razorpay order...'**
   String get payCreatingRazorpayOrder;
 
-  /// No description provided for @payCreatingStripeCheckoutSession.
-  ///
-  /// In en, this message translates to:
-  /// **'Creating Stripe checkout session...'**
-  String get payCreatingStripeCheckoutSession;
-
   /// No description provided for @payOpeningRazorpayCheckout.
   ///
   /// In en, this message translates to:
   /// **'Opening Razorpay checkout...'**
   String get payOpeningRazorpayCheckout;
-
-  /// No description provided for @payOpeningStripeCheckout.
-  ///
-  /// In en, this message translates to:
-  /// **'Opening Stripe checkout...'**
-  String get payOpeningStripeCheckout;
 
   /// No description provided for @payOpenCheckout.
   ///
@@ -4778,36 +4766,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Server error. Please try again later.'**
   String get msgServerErrorTryAgainLater;
-
-  /// No description provided for @sysPaymentStripeCheckoutUnsupportedPlatform.
-  ///
-  /// In en, this message translates to:
-  /// **'Stripe checkout is only available on web, Android, and iOS.'**
-  String get sysPaymentStripeCheckoutUnsupportedPlatform;
-
-  /// No description provided for @sysPaymentInvalidStripeCheckoutUrl.
-  ///
-  /// In en, this message translates to:
-  /// **'Invalid Stripe checkout URL returned from server.'**
-  String get sysPaymentInvalidStripeCheckoutUrl;
-
-  /// No description provided for @sysPaymentInvalidStripeCheckoutLink.
-  ///
-  /// In en, this message translates to:
-  /// **'Invalid Stripe checkout link.'**
-  String get sysPaymentInvalidStripeCheckoutLink;
-
-  /// No description provided for @sysPaymentUnableLaunchStripeCheckout.
-  ///
-  /// In en, this message translates to:
-  /// **'Unable to launch Stripe checkout.'**
-  String get sysPaymentUnableLaunchStripeCheckout;
-
-  /// No description provided for @sysPaymentStripeCheckoutError.
-  ///
-  /// In en, this message translates to:
-  /// **'Stripe checkout error.'**
-  String get sysPaymentStripeCheckoutError;
 
   /// No description provided for @sysPaymentVerifiedSuccessfully.
   ///

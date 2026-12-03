@@ -1988,14 +1988,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get payCreatingRazorpayOrder => 'Razorpay অর্ডার তৈরি হচ্ছে...';
 
   @override
-  String get payCreatingStripeCheckoutSession =>
-      'Stripe চেকআউট সেশন তৈরি হচ্ছে...';
-
-  @override
   String get payOpeningRazorpayCheckout => 'Razorpay চেকআউট খোলা হচ্ছে...';
-
-  @override
-  String get payOpeningStripeCheckout => 'Stripe চেকআউট খোলা হচ্ছে...';
 
   @override
   String get payOpenCheckout => 'চেকআউট খুলুন';
@@ -2629,24 +2622,6 @@ class AppLocalizationsBn extends AppLocalizations {
   @override
   String get msgServerErrorTryAgainLater =>
       'সার্ভার ত্রুটি। অনুগ্রহ করে পরে আবার চেষ্টা করুন।';
-
-  @override
-  String get sysPaymentStripeCheckoutUnsupportedPlatform =>
-      'Stripe চেকআউট শুধুমাত্র ওয়েব, Android এবং iOS-এ উপলব্ধ।';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutUrl =>
-      'সার্ভার থেকে অবৈধ Stripe চেকআউট URL এসেছে।';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutLink => 'অবৈধ Stripe চেকআউট লিঙ্ক।';
-
-  @override
-  String get sysPaymentUnableLaunchStripeCheckout =>
-      'Stripe চেকআউট চালু করা যাচ্ছে না।';
-
-  @override
-  String get sysPaymentStripeCheckoutError => 'Stripe চেকআউট ত্রুটি।';
 
   @override
   String get sysPaymentVerifiedSuccessfully => 'পেমেন্ট সফলভাবে যাচাই হয়েছে।';

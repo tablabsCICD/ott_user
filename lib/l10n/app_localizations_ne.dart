@@ -1990,14 +1990,7 @@ class AppLocalizationsNe extends AppLocalizations {
   String get payCreatingRazorpayOrder => 'Razorpay अर्डर बनाउँदै...';
 
   @override
-  String get payCreatingStripeCheckoutSession =>
-      'Stripe चेकआउट सत्र बनाउँदै...';
-
-  @override
   String get payOpeningRazorpayCheckout => 'Razorpay चेकआउट खोल्दै...';
-
-  @override
-  String get payOpeningStripeCheckout => 'Stripe चेकआउट खोल्दै...';
 
   @override
   String get payOpenCheckout => 'चेकआउट खोल्नुहोस्';
@@ -2626,25 +2619,6 @@ class AppLocalizationsNe extends AppLocalizations {
   @override
   String get msgServerErrorTryAgainLater =>
       'सर्भर त्रुटि। कृपया पछि फेरि प्रयास गर्नुहोस्।';
-
-  @override
-  String get sysPaymentStripeCheckoutUnsupportedPlatform =>
-      'Stripe चेकआउट वेब, Android र iOS मा मात्र उपलब्ध छ।';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutUrl =>
-      'सर्भरबाट अमान्य Stripe चेकआउट URL प्राप्त भयो।';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutLink =>
-      'अमान्य Stripe चेकआउट लिंक।';
-
-  @override
-  String get sysPaymentUnableLaunchStripeCheckout =>
-      'Stripe चेकआउट सुरु गर्न सकिएन।';
-
-  @override
-  String get sysPaymentStripeCheckoutError => 'Stripe चेकआउट त्रुटि।';
 
   @override
   String get sysPaymentVerifiedSuccessfully =>

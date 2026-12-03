@@ -2001,14 +2001,7 @@ class AppLocalizationsOr extends AppLocalizations {
   String get payCreatingRazorpayOrder => 'Razorpay ଅର୍ଡର ସୃଷ୍ଟି ହେଉଛି...';
 
   @override
-  String get payCreatingStripeCheckoutSession =>
-      'Stripe ଚେକଆଉଟ୍ ସେସନ୍ ସୃଷ୍ଟି ହେଉଛି...';
-
-  @override
   String get payOpeningRazorpayCheckout => 'Razorpay ଚେକଆଉଟ୍ ଖୋଲୁଛି...';
-
-  @override
-  String get payOpeningStripeCheckout => 'Stripe ଚେକଆଉଟ୍ ଖୋଲୁଛି...';
 
   @override
   String get payOpenCheckout => 'ଚେକଆଉଟ୍ ଖୋଲନ୍ତୁ';
@@ -2641,25 +2634,6 @@ class AppLocalizationsOr extends AppLocalizations {
   @override
   String get msgServerErrorTryAgainLater =>
       'ସର୍ଭର ତ୍ରୁଟି। ଦୟାକରି ପରେ ପୁନର୍ବାର ଚେଷ୍ଟା କରନ୍ତୁ।';
-
-  @override
-  String get sysPaymentStripeCheckoutUnsupportedPlatform =>
-      'Stripe ଚେକଆଉଟ୍ କେବଳ ୱେବ୍, Android ଏବଂ iOS ରେ ଉପଲବ୍ଧ।';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutUrl =>
-      'ସର୍ଭରରୁ ଅବୈଧ Stripe ଚେକଆଉଟ୍ URL ଆସିଲା।';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutLink =>
-      'ଅବୈଧ Stripe ଚେକଆଉଟ୍ ଲିଙ୍କ୍।';
-
-  @override
-  String get sysPaymentUnableLaunchStripeCheckout =>
-      'Stripe ଚେକଆଉଟ୍ ଆରମ୍ଭ କରିହେଉ ନାହିଁ।';
-
-  @override
-  String get sysPaymentStripeCheckoutError => 'Stripe ଚେକଆଉଟ୍ ତ୍ରୁଟି।';
 
   @override
   String get sysPaymentVerifiedSuccessfully => 'ପେମେଣ୍ଟ ସଫଳଭାବେ ଯାଞ୍ଚ ହୋଇଛି।';
