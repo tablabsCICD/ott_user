@@ -61,6 +61,13 @@ class _FakeIap implements InAppPurchase {
 class _FakeWallet extends WalletService {
   final List<String> calls = [];
 
+  /// signedTransactionInfo sent per call (null when absent).
+  final List<String?> signed = [];
+
+  /// Overrides for the success response.
+  double? creditedAmount = -1; // -1: use the pack amount
+  bool alreadyProcessed = false;
+
   /// Result per call; an Object is thrown, null means success.
   final List<Object?> script = [];
 
@@ -70,16 +77,20 @@ class _FakeWallet extends WalletService {
     required String transactionId,
     required int walletAmount,
     required String receiptData,
+    String? signedTransactionInfo,
   }) async {
     calls.add(transactionId);
+    signed.add(signedTransactionInfo);
     final outcome = script.isEmpty ? null : script.removeAt(0);
     if (outcome != null) throw outcome;
     return AppleIapWalletVerificationResult(
       success: true,
       message: 'ok',
-      creditedAmount: walletAmount.toDouble(),
+      creditedAmount:
+          creditedAmount == -1 ? walletAmount.toDouble() : creditedAmount,
       requestedAmount: walletAmount.toDouble(),
       transactionId: transactionId,
+      alreadyProcessed: alreadyProcessed,
     );
   }
 }
@@ -100,13 +111,21 @@ ProductDetails _details() => ProductDetails(
       currencyCode: 'INR',
     );
 
-PurchaseDetails _paid(String id, {int? owner, String product = _product}) =>
+/// Shape of a StoreKit 2 JWS (header.payload.signature); not a real one.
+String _jws(String id) => 'eyJhbGciOiJFUzI1NiJ9.$id.c2ln';
+
+PurchaseDetails _paid(
+  String id, {
+  int? owner,
+  String product = _product,
+  String? serverData,
+}) =>
     SK2PurchaseDetails(
       productID: product,
       purchaseID: id,
       verificationData: PurchaseVerificationData(
         localVerificationData: jsonEncode({'environment': 'Sandbox'}),
-        serverVerificationData: 'jws',
+        serverVerificationData: serverData ?? _jws(id),
         source: kIAPSource,
       ),
       transactionDate: '0',
@@ -127,11 +146,13 @@ PurchaseDetails _status(PurchaseStatus status) => SK2PurchaseDetails(
       status: status,
     );
 
-SK2Transaction _unfinished(String id, {int? owner}) => SK2Transaction(
+SK2Transaction _unfinished(String id, {int? owner, bool withJws = true}) =>
+    SK2Transaction(
       id: id,
       originalId: id,
       productId: _product,
       purchaseDate: '0',
+      receiptData: withJws ? _jws(id) : null,
       appAccountToken:
           owner == null ? null : AppleIapService.accountTokenFor(owner),
     );
@@ -203,6 +224,34 @@ void main() {
       expect(h.service.pendingMessage?.type, AppleIapDialogType.success);
       expect(h.service.pendingTransactions, isEmpty);
       expect(h.service.phase, AppleIapPurchasePhase.credited);
+      h.dispose();
+    });
+
+    test('repeated Buy taps start only one Apple purchase', () async {
+      final h = _Harness();
+      await h.service.initialize();
+      final first = h.service.buyProduct(_details());
+      final second = h.service.buyProduct(_details());
+      final third = h.service.buyProduct(_details());
+      await Future.wait([first, second, third]);
+      expect(h.iap.buyCalls, 1);
+      await h.deliver(_paid('1101', owner: 7));
+      expect(h.wallet.calls, ['1101']);
+      h.dispose();
+    });
+
+    test('several legitimate purchases are each credited exactly once',
+        () async {
+      final h = _Harness();
+      await h.service.initialize();
+      for (final id in ['1201', '1202', '1203']) {
+        await h.service.buyProduct(_details());
+        await h.deliver(_paid(id, owner: 7));
+        await h.deliver(_paid(id, owner: 7)); // duplicate callback
+      }
+      expect(h.wallet.calls, ['1201', '1202', '1203']);
+      expect(h.iap.finished.toSet(), {'1201', '1202', '1203'});
+      expect(h.iap.buyCalls, 3);
       h.dispose();
     });
 
@@ -498,6 +547,90 @@ void main() {
     });
   });
 
+  group('signed transaction and credit messages', () {
+    test('live purchase sends the StoreKit 2 signed transaction', () async {
+      final h = _Harness();
+      await h.service.initialize();
+      await h.service.buyProduct(_details());
+      await h.deliver(_paid('4001', owner: 7));
+      expect(h.wallet.signed, [_jws('4001')]);
+      h.dispose();
+    });
+
+    test('recovered transaction sends its signed transaction too', () async {
+      final h = _Harness()..unfinished = [_unfinished('4002', owner: 7)];
+      await h.service.startMonitoring();
+      expect(h.wallet.calls, ['4002']);
+      expect(h.wallet.signed, [_jws('4002')]);
+      h.dispose();
+    });
+
+    test('a value that is not a JWS is never sent as one', () async {
+      final h = _Harness();
+      await h.service.initialize();
+      await h.service.buyProduct(_details());
+      await h.deliver(_paid('4003', owner: 7, serverData: 'not-a-jws'));
+      expect(h.wallet.signed, [null]);
+      expect(h.iap.finished, ['4003']);
+      h.dispose();
+    });
+
+    test('signed transaction is kept for a retry after a network failure',
+        () async {
+      final h = _Harness();
+      h.wallet.script.add(const SocketException('offline'));
+      await h.service.initialize();
+      await h.service.buyProduct(_details());
+      await h.deliver(_paid('4004', owner: 7));
+      expect(h.iap.finished, isEmpty);
+      h.now = h.now.add(const Duration(minutes: 1));
+      h.connectivity.add([ConnectivityResult.wifi]);
+      await _settle();
+      expect(h.wallet.signed, [_jws('4004'), _jws('4004')]);
+      expect(h.iap.finished, ['4004']);
+      h.dispose();
+    });
+
+    test('backend omits creditedAmount: no amount is invented', () async {
+      final h = _Harness();
+      h.wallet.creditedAmount = null;
+      await h.service.initialize();
+      await h.service.buyProduct(_details());
+      await h.deliver(_paid('4005', owner: 7));
+      final message = h.service.pendingMessage!;
+      expect(message.type, AppleIapDialogType.success);
+      expect(message.creditedAmount, isNull);
+      expect(message.requestedAmount, isNull);
+      expect(message.message, isNot(contains('199')));
+      expect(h.iap.finished, ['4005']);
+      h.dispose();
+    });
+
+    test('credited amount comes from the backend, not the pack price',
+        () async {
+      final h = _Harness();
+      h.wallet.creditedAmount = 139.3;
+      await h.service.initialize();
+      await h.service.buyProduct(_details());
+      await h.deliver(_paid('4006', owner: 7));
+      expect(h.service.pendingMessage!.creditedAmount, 139.3);
+      expect(h.service.pendingMessage!.message, contains('139.30'));
+      h.dispose();
+    });
+
+    test('already processed replay is not announced as a new credit',
+        () async {
+      final h = _Harness()..unfinished = [_unfinished('4007', owner: 7)];
+      h.wallet.alreadyProcessed = true;
+      await h.service.startMonitoring();
+      final message = h.background.single;
+      expect(message.title, 'Payment Already Added');
+      expect(message.creditedAmount, isNull);
+      expect(h.iap.finished, ['4007']);
+      h.dispose();
+    });
+  });
+
   group('account token', () {
     test('round-trips and is a valid UUID', () {
       final token = AppleIapService.accountTokenFor(123456);
@@ -590,6 +723,39 @@ void main() {
     test('200 without success is a rejection, never a credit', () async {
       final error = await run(200, jsonEncode({'message': 'ok'}));
       expect((error as AppleIapVerificationException).reason, 'not_verified');
+    });
+
+    test('signedTransactionInfo is sent only when available', () async {
+      final api = _FakeApi(http.Response(
+          jsonEncode({'success': true, 'transactionId': '3001'}), 200));
+      await WalletService(apiHelper: api).verifyAppleIapPurchase(
+        productId: _product,
+        transactionId: '3001',
+        walletAmount: 199,
+        receiptData: 'receipt',
+        signedTransactionInfo: 'a.b.c',
+      );
+      expect(api.sent!['signedTransactionInfo'], 'a.b.c');
+      expect(api.sent!['verificationData'], 'receipt');
+      expect(api.sent!.containsKey('wallet_amount'), isFalse,
+          reason: 'the client never states the amount');
+    });
+
+    test('reads alreadyProcessed and never invents creditedAmount', () async {
+      final api = _FakeApi(http.Response(
+          jsonEncode({
+            'success': true,
+            'data': {'transactionId': '3001', 'alreadyProcessed': true},
+          }),
+          200));
+      final result = await WalletService(apiHelper: api).verifyAppleIapPurchase(
+        productId: _product,
+        transactionId: '3001',
+        walletAmount: 199,
+        receiptData: 'receipt',
+      );
+      expect(result.alreadyProcessed, isTrue);
+      expect(result.creditedAmount, isNull);
     });
 
     test('200 for a different transaction is a rejection', () async {

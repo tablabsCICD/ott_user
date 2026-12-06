@@ -1,91 +1,106 @@
 # Apple wallet purchase verification contract
 
-The Flutter application uses StoreKit 2 and sends the Apple-signed transaction
-JWS from `PurchaseDetails.verificationData.serverVerificationData`. The backend
-must not pass this JWS to Apple's deprecated `verifyReceipt` endpoint.
+Updated 2026-12-03 to match what the iOS app (`final_iOS`) actually sends, and
+the endpoints the production backend now publishes
+(`https://filmytell.com/ott/v2/api-docs`).
 
-## Endpoint
+## What the app sends
 
-`POST /api/apple-iap/verify-wallet-purchase` with the authenticated JWT.
+`POST /api/apple-iap/verify-wallet-purchase` with the user's JWT
+(`AppleIapWalletPurchaseRequest`):
 
 ```json
 {
-  "platform": "ios",
-  "productId": "com.filmytell.wallet.99",
-  "purchaseId": "2000001204242986",
-  "transactionId": "2000001204242986",
-  "transaction_id": "2000001204242986",
-  "originalTransactionId": null,
-  "verificationData": "<StoreKit 2 transaction JWS>",
-  "verificationSource": "app_store",
-  "transactionDate": "1784000000000",
   "userId": 5,
-  "deviceId": "<canonical authenticated device ID>"
+  "platform": "IOS",
+  "productId": "com.filmytell.wallet.99",
+  "transaction_id": "2000001204242986",
+  "verificationData": "<base64 App Store app receipt>",
+  "signedTransactionInfo": "<StoreKit 2 signed transaction (JWS)>"
 }
 ```
 
-`userId` is correlation metadata. Resolve the wallet owner exclusively from
-the JWT and reject any mismatch. Never accept an amount from the client.
+- `signedTransactionInfo` is sent whenever StoreKit provides it: for a live
+  purchase, and for a transaction recovered after a restart. It is never
+  logged or stored on the device.
+- `wallet_amount` is **not** sent. The wallet amount must come from the
+  server's product-to-amount map, never from the client.
+- `userId` is correlation only. Resolve the wallet owner from the JWT.
+- Each transaction carries an `appAccountToken` chosen by the app:
+  `46494c4d-5459-4000-8000-` followed by the Filmytell user ID as 12 hex
+  digits. The app does **not** call `POST /api/apple-iap/account-token` yet
+  (see open questions).
 
-## Required verification
+Product IDs (must match App Store Connect exactly): `com.filmytell.wallet.99`,
+`.199`, `.499`, `.999`. Bundle ID: `com.filmytell.ott`.
 
-Prefer local verification of Apple's signed JWS using Apple's certificate
-chain, or call App Store Server API `Get Transaction Info` using the supplied
-transaction ID. Keep issuer ID, key ID, private key and bundle ID on the server.
+## What the app expects back
 
-Before crediting, validate:
-
-- signature/server response and environment;
-- bundle ID `com.filmytell.ott`;
-- exact configured product ID;
-- transaction ID and product type;
-- transaction is not revoked or refunded;
-- transaction has not been delivered to another user.
-
-Map product IDs to wallet amounts on the server. Current Flutter product IDs
-are `com.filmytell.wallet.99`, `.199`, `.499`, and `.999`; these must exactly
-match App Store Connect.
-
-## Idempotent delivery
-
-Add a unique constraint on `(payment_platform, external_transaction_id)`.
-Within one database transaction: create/find the verified purchase, credit the
-JWT user's wallet once, insert the wallet ledger entry, and mark delivery. Roll
-back all changes if any step fails. A replay returns the original successful
-result with `alreadyProcessed: true`.
+The app finishes the StoreKit transaction only after a `200` response with:
 
 ```json
 {
   "success": true,
-  "verified": true,
-  "alreadyProcessed": false,
   "transactionId": "2000001204242986",
-  "productId": "com.filmytell.wallet.99",
   "creditedAmount": 99,
-  "walletBalance": 1099,
-  "environment": "Sandbox"
+  "requestedAmount": 99,
+  "alreadyProcessed": false,
+  "walletBalance": 1099
 }
 ```
 
-The Flutter app completes the StoreKit transaction only after this verified
-response. Both first delivery and an idempotent replay must return all fields.
+Fields may also be inside `data`. Rules the app applies:
 
-## Environment routing and diagnostics
+| Response | App behaviour |
+|---|---|
+| `200`, `success: true`, same `transactionId` | Credited: finish the transaction, refresh the wallet. |
+| same, with `alreadyProcessed: true` | Finish; tell the user it was already added (no new-credit message). |
+| `200` without `success: true`, or a different `transactionId` | Rejection: keep unfinished, retry on launch / "Check again", support after 3. |
+| `5xx`, `401`, `403`, `408`, `429`, timeout, offline | Temporary: keep unfinished, retry with backoff (15 s, 1 m, 5 m, 15 m) and on reconnect/resume. |
+| other `4xx` (including `409`) | Rejection (as above). |
 
-Use the environment in the verified JWS. Sandbox/TestFlight transactions go to
-the Sandbox App Store Server API; production purchases go to Production. Do
-not try both environments for arbitrary errors.
+`creditedAmount` is shown to the user only when the backend returns it; the
+app never assumes the pack price was credited.
 
-Safe success log:
+## Backend requirements
 
-```text
-apple_verify product=com.filmytell.wallet.99 transaction=***242986 environment=Sandbox verified=true already_processed=false
-```
+1. **Idempotency.** Unique constraint on `(payment_platform,
+   external_transaction_id)`. Verify, credit, ledger entry and delivery mark in
+   one database transaction. A replay returns `200` with `success: true`,
+   the same `transactionId`, and `alreadyProcessed: true`, **not** `409`.
+   (A `409` keeps the transaction unfinished on the device and ends up as
+   "contact support" even though the user was credited.)
+2. **Verification.** Prefer `signedTransactionInfo`: verify Apple's signature
+   chain locally or call App Store Server API *Get Transaction Info* for
+   `transaction_id`. Check bundle ID, product ID, product type (consumable),
+   revocation, and that the transaction was not delivered to another user.
+   Use `verificationData` (receipt) only as a fallback; `verifyReceipt` is
+   deprecated by Apple.
+3. **Environment.** Route by the environment inside the verified transaction.
+   The production backend must accept Sandbox transactions, because App Review
+   and TestFlight purchases are Sandbox. To avoid crediting real wallets with
+   Sandbox money, store `environment` on every credit and either restrict
+   Sandbox credits to an allowlist of test/reviewer accounts or mark them for
+   exclusion from settlement and reporting.
+4. **Owner check.** If the transaction's `appAccountToken` is present and
+   does not belong to the JWT user, reject (do not credit whoever is signed
+   in).
+5. **Refunds.** Handle App Store Server Notifications V2 (`REFUND`,
+   `REVOKE`) at `POST /api/apple-iap/notifications` and reverse or flag the
+   credit.
+6. **Logging.** Never log the JWS, receipt, JWT or keys. Log product,
+   masked transaction ID, environment and result code.
 
-Safe failure log:
+## Open questions for the backend team
 
-```text
-apple_verify product=com.filmytell.wallet.99 transaction=***242986 environment=Sandbox code=APPLE_BUNDLE_ID_MISMATCH verified=false
-```
-
-Never log the JWS, receipt, JWT, Apple authorization token or private key.
+- `POST /api/apple-iap/account-token`: what does it return, and does
+  verification require the transaction's `appAccountToken` to equal a token
+  it issued? If yes, the app must call it before every purchase. That is a
+  small app change once the response format is known. Until then the app's
+  own token (above) is used.
+- `GET /api/apple-iap/transactions/{id}` and `POST .../{id}/retry`: response
+  format. The app could use them to show the server-side state of a pending
+  payment and to resolve an ambiguous result without a second verify call.
+- `wallet_amount` in the request schema: confirm the server ignores it (or
+  only cross-checks it) and never credits a client-supplied amount.
+- Are Sandbox purchases currently credited to production wallets?

@@ -26,6 +26,7 @@ class AppleIapWalletVerificationResult {
     this.paymentGateway,
     this.settlementType,
     this.transactionId,
+    this.alreadyProcessed = false,
   });
 
   final bool success;
@@ -40,6 +41,10 @@ class AppleIapWalletVerificationResult {
   final String? paymentGateway;
   final String? settlementType;
   final String? transactionId;
+
+  /// The backend had already credited this transaction earlier (idempotent
+  /// replay); nothing new was added to the wallet by this call.
+  final bool alreadyProcessed;
 }
 
 /// A failed Apple IAP verification call, classified for retry decisions.
@@ -204,6 +209,7 @@ class WalletService {
     required String transactionId,
     required int walletAmount,
     required String receiptData,
+    String? signedTransactionInfo,
   }) async {
     final user = await _getUser();
     if (user?.id == null) {
@@ -224,6 +230,11 @@ class WalletService {
         'productId': productId,
         'transaction_id': transactionId,
         'verificationData': receiptData,
+        // StoreKit 2 signed transaction (JWS) for this purchase, a field of
+        // the backend's AppleIapWalletPurchaseRequest. Sent with the receipt,
+        // never instead of it, and never logged.
+        if (signedTransactionInfo != null && signedTransactionInfo.isNotEmpty)
+          'signedTransactionInfo': signedTransactionInfo,
       },
     ).timeout(const Duration(seconds: 30));
 
@@ -282,7 +293,9 @@ class WalletService {
                 ? (body['data'] as Map<String, dynamic>)['balance']
                 : null),
       ),
-      creditedAmount: creditedAmount ?? walletAmount.toDouble(),
+      // Only what the backend reports: it may deduct Apple charges, so the
+      // pack price is not assumed to be the credited amount.
+      creditedAmount: creditedAmount,
       requestedAmount: requestedAmount,
       deductionAmount: deductionAmount,
       deductionPercentage: _asDouble(
@@ -309,6 +322,8 @@ class WalletService {
               data['transaction_id'] ??
               transactionId)
           .toString(),
+      alreadyProcessed: body['alreadyProcessed'] == true ||
+          data['alreadyProcessed'] == true,
     );
 
     if (!result.success) {

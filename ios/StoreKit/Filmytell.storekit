@@ -1,0 +1,79 @@
+{
+  "identifier" : "8C1A7E52",
+  "nonRenewingSubscriptions" : [
+
+  ],
+  "products" : [
+    {
+      "displayPrice" : "99.0",
+      "familyShareable" : false,
+      "internalID" : "6740000099",
+      "localizations" : [
+        {
+          "description" : "Adds credit to your Filmytell wallet.",
+          "displayName" : "Filmytell Wallet ₹99",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.filmytell.wallet.99",
+      "referenceName" : "Filmytell Wallet 99",
+      "type" : "Consumable"
+    },
+    {
+      "displayPrice" : "199.0",
+      "familyShareable" : false,
+      "internalID" : "6740000199",
+      "localizations" : [
+        {
+          "description" : "Adds credit to your Filmytell wallet.",
+          "displayName" : "Filmytell Wallet ₹199",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.filmytell.wallet.199",
+      "referenceName" : "Filmytell Wallet 199",
+      "type" : "Consumable"
+    },
+    {
+      "displayPrice" : "499.0",
+      "familyShareable" : false,
+      "internalID" : "6740000499",
+      "localizations" : [
+        {
+          "description" : "Adds credit to your Filmytell wallet.",
+          "displayName" : "Filmytell Wallet ₹499",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.filmytell.wallet.499",
+      "referenceName" : "Filmytell Wallet 499",
+      "type" : "Consumable"
+    },
+    {
+      "displayPrice" : "999.0",
+      "familyShareable" : false,
+      "internalID" : "6740000999",
+      "localizations" : [
+        {
+          "description" : "Adds credit to your Filmytell wallet.",
+          "displayName" : "Filmytell Wallet ₹999",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.filmytell.wallet.999",
+      "referenceName" : "Filmytell Wallet 999",
+      "type" : "Consumable"
+    }
+  ],
+  "settings" : {
+    "_locale" : "en_IN",
+    "_storefront" : "IND"
+  },
+  "subscriptionGroups" : [
+
+  ],
+  "version" : {
+    "major" : 3,
+    "minor" : 0
+  }
+}

@@ -190,6 +190,10 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
   List<ProductDetails> _products = [];
   Set<String> _notFoundProductIds = {};
   final Set<String> _verificationInProgress = {};
+
+  /// StoreKit 2 signed transactions (JWS) by transaction ID, kept in memory
+  /// only for the verification request: never persisted or logged.
+  final Map<String, String> _signedTransactions = {};
   List<AppleIapPendingTransaction> _visiblePending = const [];
 
   bool _isAvailable = false;
@@ -652,6 +656,10 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
 
+    _rememberSignedTransaction(
+      transactionId,
+      purchase.verificationData.serverVerificationData,
+    );
     final tokenOwner = userIdFromAccountToken(_appAccountTokenOf(purchase));
     await _store.upsert(
       transactionId: transactionId,
@@ -710,6 +718,7 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
               'productId': transaction.productId,
               'environment': _environmentOfJson(transaction.jsonRepresentation),
             });
+            _rememberSignedTransaction(transaction.id, transaction.receiptData);
             await _store.upsert(
               transactionId: transaction.id,
               productId: transaction.productId,
@@ -887,11 +896,13 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
         notifyListeners();
       }
 
+      final signedTransaction = _signedTransactions[transactionId];
       AppleIapLog.event('VERIFY_REQUEST', {
         'transactionId': transactionId,
         'productId': productId,
         'attempt': record.attempts,
         'source': source,
+        'signedTransaction': signedTransaction != null,
       });
       // The backend verifies the purchase with Apple; the legacy app receipt
       // is what the current backend contract accepts.
@@ -901,14 +912,16 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
         transactionId: transactionId,
         walletAmount: walletAmount,
         receiptData: receiptData,
+        signedTransactionInfo: signedTransaction,
       );
       AppleIapLog.event('VERIFY_RESPONSE', {
         'transactionId': transactionId,
-        'result': 'credited',
+        'result': result.alreadyProcessed ? 'already_credited' : 'credited',
         'creditedAmount': result.creditedAmount,
       });
 
       await _store.markCredited(transactionId, now: _now());
+      _signedTransactions.remove(transactionId);
       AppleIapLog.event('WALLET_CREDIT_CONFIRMED', {
         'transactionId': transactionId,
         'productId': productId,
@@ -920,18 +933,36 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
         _activeProductId = null;
       }
       _phase = AppleIapPurchasePhase.credited;
-      final creditedAmount = result.creditedAmount ?? walletAmount.toDouble();
+      final creditedAmount = result.creditedAmount;
       final recovered = !interactive;
+      final String title;
+      final String text;
+      if (result.alreadyProcessed) {
+        // Idempotent replay: say so, rather than announcing a new credit.
+        title = 'Payment Already Added';
+        text = 'This Apple payment was already added to your wallet. '
+            'You have not been charged again.';
+      } else {
+        title = recovered ? 'Payment Confirmed' : 'Wallet Recharge Successful';
+        text = creditedAmount == null
+            ? 'Your wallet has been recharged. Your updated balance is shown '
+                'in your wallet.'
+            : '₹${creditedAmount.toStringAsFixed(2)} has been added '
+                'to your wallet.';
+      }
       _deliver(
         AppleIapUserMessage(
           type: recovered
               ? AppleIapDialogType.restored
               : AppleIapDialogType.success,
-          title: recovered ? 'Payment Confirmed' : 'Wallet Recharge Successful',
-          message: '₹${creditedAmount.toStringAsFixed(2)} has been added '
-              'to your wallet.',
-          requestedAmount: result.requestedAmount ?? walletAmount.toDouble(),
-          creditedAmount: creditedAmount,
+          title: title,
+          message: text,
+          // Without the backend's credited amount (or for a replay) the
+          // summary dialog is not shown, so no amount is invented.
+          requestedAmount: result.alreadyProcessed || creditedAmount == null
+              ? null
+              : result.requestedAmount ?? walletAmount.toDouble(),
+          creditedAmount: result.alreadyProcessed ? null : creditedAmount,
           deductionAmount: result.deductionAmount,
           deductionPercentage: result.deductionPercentage,
           deductionReason: result.deductionReason,
@@ -1123,6 +1154,15 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     // Recharge screen closed: refresh the wallet and notify app-wide.
     onWalletCredited?.call();
     onBackgroundMessage?.call(message);
+  }
+
+  /// Keeps a StoreKit 2 JWS (three base64url parts) for the verification
+  /// request. Anything else (empty, a legacy receipt) is ignored.
+  void _rememberSignedTransaction(String transactionId, String? value) {
+    final jws = value?.trim() ?? '';
+    if (jws.split('.').length == 3 && !jws.contains(' ')) {
+      _signedTransactions[transactionId] = jws;
+    }
   }
 
   String? _appAccountTokenOf(PurchaseDetails purchase) {
