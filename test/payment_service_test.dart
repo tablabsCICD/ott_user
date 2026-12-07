@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ott/app/core/payment/razorpay/razorpay_payment_service.dart';
 import 'package:ott/app/core/services/PaymentService.dart';
@@ -26,6 +27,7 @@ class _RecordingRazorpay extends RazorpayPaymentService {
     required double amount,
     String description = 'Add Money to Wallet',
     int plan = 0,
+    VoidCallback? onConfirming,
   }) async {
     calls.add('openCheckout:${order.orderId}');
     return PaymentResult(

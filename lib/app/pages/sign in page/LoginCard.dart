@@ -746,6 +746,8 @@ class _LoginCardState extends State<LoginCard> with CodeAutoFill {
                                         activeColor: theme.primaryColor,
                                         selectedColor: theme.primaryColor,
                                         inactiveColor: Colors.grey[400]!,
+                                        // Package default is redAccent.
+                                        errorBorderColor: theme.primaryColor,
                                       ),
                                       backgroundColor: theme.cardColor,
                                       enableActiveFill: true,
@@ -892,6 +894,18 @@ class _LoginCardState extends State<LoginCard> with CodeAutoFill {
         borderRadius: BorderRadius.circular(6),
         borderSide: BorderSide(color: theme.primaryColor, width: 2),
       ),
+      // Without these, errors use the theme's colorScheme.error, which is
+      // Flutter's default pink (#CF6679) in the dark theme. Use the app's
+      // primary red in both themes.
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(6),
+        borderSide: BorderSide(color: theme.primaryColor),
+      ),
+      focusedErrorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(6),
+        borderSide: BorderSide(color: theme.primaryColor, width: 2),
+      ),
+      errorStyle: TextStyle(color: theme.primaryColor),
     );
   }
 

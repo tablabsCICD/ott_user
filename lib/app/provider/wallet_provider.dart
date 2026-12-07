@@ -1,26 +1,16 @@
-import 'dart:convert';
-
 import 'package:flutter/cupertino.dart';
-import 'package:ott/app/core/constant/api_constant.dart';
-import 'package:ott/data/models/response/addWalletResponse.dart';
 import 'package:ott/data/models/response/getWalletAmount.dart';
 import 'package:ott/data/models/response/walletHistory.dart';
-import 'package:ott/data/models/user.dart';
 
-import '../core/network/api_helper.dart';
-import '../core/payment/razorpay/razorpay_wallet_verification.dart';
 import '../core/services/WalletService.dart';
-import '../core/utils/sharepreferences.dart';
 import 'baseProvider.dart';
 import 'package:ott/app/core/utils/app_l10n.dart';
 
 class WalletProvider extends BaseProvider {
   WalletProvider({
     WalletService? walletService,
-    bool? clientCreditFallbackDisabled,
     List<Duration>? balanceRefreshDelays,
   })  : _walletService = walletService ?? WalletService(),
-        _clientCreditFallbackDisabledOverride = clientCreditFallbackDisabled,
         _balanceRefreshDelays = balanceRefreshDelays ??
             const [
               Duration(seconds: 2),
@@ -29,15 +19,7 @@ class WalletProvider extends BaseProvider {
             ];
 
   final WalletService _walletService;
-  final bool? _clientCreditFallbackDisabledOverride;
   final List<Duration> _balanceRefreshDelays;
-
-  /// Android never credits the wallet from the app: the backend's
-  /// verify-payment response is the authoritative credit. A delayed balance
-  /// is only refreshed again, never compensated with add-amount.
-  bool get _clientCreditFallbackDisabled =>
-      _clientCreditFallbackDisabledOverride ??
-      RazorpayWalletVerificationService.isSupportedPlatform;
   double _walletBalance = 0.0;
   List<Transactions> _transactionHistory = [];
 
@@ -86,8 +68,11 @@ class WalletProvider extends BaseProvider {
     };
   }
 
-  Future<Map<String, Object>> onPaymentVerified(
-      {double? expectedAmount}) async {
+  /// Called after the backend confirmed this recharge's wallet credit
+  /// (recharge-status `walletCreditStatus == CREDITED`). Only reloads the
+  /// balance and history from the backend: the app never credits the wallet
+  /// itself and never infers a credit from a balance change.
+  Future<Map<String, Object>> onPaymentVerified() async {
     if (_isAddingBalance) {
       return {'success': false, 'message': appL10n().msgRechargeInProgress};
     }
@@ -96,186 +81,20 @@ class WalletProvider extends BaseProvider {
     notifyListeners();
 
     try {
-      final previousBalance = _walletBalance;
-      final result = await refreshWalletData();
-      if (result['success'] != true) {
-        return result;
+      var result = await refreshWalletData();
+      for (final delay in _balanceRefreshDelays) {
+        if (result['success'] == true) break;
+        await Future.delayed(delay);
+        result = await refreshWalletData();
       }
-
-      if (expectedAmount != null &&
-          _walletBalance + 0.01 < previousBalance + expectedAmount &&
-          _clientCreditFallbackDisabled) {
-        for (final delay in _balanceRefreshDelays) {
-          await Future.delayed(delay);
-          final retryResult = await refreshWalletData();
-          if (retryResult['success'] == true &&
-              _walletBalance + 0.01 >= previousBalance + expectedAmount) {
-            return {
-              'success': true,
-              'message': appL10n().walletRechargedSuccessfully,
-            };
-          }
-        }
-        // Verified by the backend; the balance view is just behind.
-        return {
-          'success': true,
-          'message': appL10n().msgWalletBalanceNotUpdatedYet,
-        };
-      }
-
-      if (expectedAmount != null &&
-          _walletBalance + 0.01 < previousBalance + expectedAmount) {
-        await Future.delayed(const Duration(seconds: 2));
-        final retryResult = await refreshWalletData();
-        if (retryResult['success'] == true &&
-            _walletBalance + 0.01 >= previousBalance + expectedAmount) {
-          return {
-            'success': true,
-            'message': appL10n().walletRechargedSuccessfully,
-          };
-        }
-
-        final fallbackResult = await _addBalanceAfterVerifiedPayment(
-          expectedAmount,
-        );
-        if (fallbackResult['success'] == true) {
-          await refreshWalletData();
-          return {
-            'success': true,
-            'message': appL10n().walletRechargedSuccessfully,
-          };
-        }
-
-        return {
-          'success': false,
-          'message': fallbackResult['message']?.toString() ??
-              appL10n().msgWalletBalanceNotUpdatedYet,
-        };
-      }
-
       return {
+        // The credit is already confirmed by the backend; a failed refresh
+        // only means the balance on screen is not up to date yet.
         'success': true,
-        'message': appL10n().walletRechargedSuccessfully,
+        'message': result['success'] == true
+            ? appL10n().walletRechargedSuccessfully
+            : appL10n().msgWalletBalanceNotUpdatedYet,
       };
-    } finally {
-      _isAddingBalance = false;
-      notifyListeners();
-    }
-  }
-
-  Future<Map<String, Object>> _addBalanceAfterVerifiedPayment(
-    double amount,
-  ) async {
-    try {
-      final apiUrl = ApiConstant.addMoneyToWallet;
-      final user = await LocalSharePreferences.localSharePreferences.getUser();
-      if (user?.id == null) {
-        return {
-          'success': false,
-          'message': appL10n().msgLoginAgainToUpdateWallet,
-        };
-      }
-
-      final response = await ApiHelper().postApiWithBody(
-        apiUrl,
-        {'amount': amount, 'userId': user!.id, "operatingSystem": "Android"},
-      );
-
-      if (response.statusCode != 200) {
-        return {
-          'success': false,
-          'message': appL10n().msgWalletCreditFailedContactSupport,
-        };
-      }
-
-      final responseBody = json.decode(response.body);
-      if (responseBody is! Map<String, dynamic>) {
-        return {
-          'success': false,
-          'message': appL10n().msgWalletCreditInvalidResponse,
-        };
-      }
-
-      final walletResponse = AddWalletAmountResponse.fromJson(responseBody);
-      if (walletResponse.success != true) {
-        return {
-          'success': false,
-          'message': walletResponse.message ?? appL10n().msgWalletCreditFailed,
-        };
-      }
-
-      if (walletResponse.data?.balance != null) {
-        _walletBalance = walletResponse.data!.balance!;
-        await getTransactionHistory();
-        notifyListeners();
-      }
-
-      return {
-        'success': true,
-        'message':
-            walletResponse.message ?? appL10n().walletRechargedSuccessfully,
-      };
-    } catch (error) {
-      return {
-        'success': false,
-        'message': appL10n().msgWalletCreditFailedContactSupport,
-      };
-    }
-  }
-
-  Future<Map<String, Object>> addBalance(double amount) async {
-    if (_isAddingBalance) {
-      return {'success': false, 'message': appL10n().msgRechargeInProgress};
-    }
-
-    _isAddingBalance = true;
-    notifyListeners();
-
-    String apiUrl = ApiConstant.addMoneyToWallet;
-
-    User? user = await LocalSharePreferences.localSharePreferences.getUser();
-    Map<String, dynamic> mapData = {
-      "amount": amount,
-      "userId": user!.id,
-      "operatingSystem": "Android"
-    };
-    ApiHelper apiHelper = ApiHelper();
-
-    try {
-      var response = await apiHelper.postApiWithBody(apiUrl, mapData);
-
-      if (response.statusCode == 200) {
-        Map<String, dynamic> responseBody = json.decode(response.body);
-        AddWalletAmountResponse addUserResponse =
-            AddWalletAmountResponse.fromJson(responseBody);
-
-        if (addUserResponse.success == true) {
-          if (addUserResponse.data != null) {
-            _walletBalance = addUserResponse.data!.balance!;
-            await getTransactionHistory();
-            notifyListeners();
-            return {'success': true, 'message': addUserResponse.message!};
-          } else {
-            return {
-              'success': false,
-              'message': addUserResponse.message ?? appL10n().msgNoDataReturned
-            };
-          }
-        } else {
-          return {
-            'success': false,
-            'message': addUserResponse.message ?? appL10n().msgErrorInResponse
-          };
-        }
-      } else {
-        return {
-          'failure': true,
-          'message': appL10n().msgSomethingWentWrongExclaim
-        };
-        // throw Exception('Failed to add user. Status code: ${response.statusCode}');
-      }
-    } catch (error) {
-      return {'success': false, 'message': appL10n().msgErrorAddingUser};
     } finally {
       _isAddingBalance = false;
       notifyListeners();

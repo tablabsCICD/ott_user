@@ -1,7 +1,9 @@
+import 'package:ott/app/widgets/pending_recharge_section.dart';
+import 'package:ott/app/core/payment/razorpay/razorpay_wallet_verification.dart';
+import 'package:ott/app/widgets/payment_status_dialog.dart';
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:ott/app/core/payment/payment_result_message.dart';
 import 'package:ott/l10n/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
@@ -158,6 +160,19 @@ class _WalletPageState extends State<WalletPage> {
                     ),
                   ),
                 ],
+              ),
+            ),
+          ),
+
+          /// -------- Pending recharges (unconfirmed payments) --------
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(horizontal, 16, horizontal, 0),
+            sliver: SliverToBoxAdapter(
+              child: PendingRechargeSection(
+                onCredited: () => unawaited(
+                  Provider.of<WalletProvider>(context, listen: false)
+                      .refreshWalletData(),
+                ),
               ),
             ),
           ),
@@ -479,47 +494,28 @@ class _WalletPageState extends State<WalletPage> {
 
     if (!mounted) return;
     if (paymentResult is Map && paymentResult['success'] == true) {
+      // The backend already confirmed this order's credit: reload only.
       _showWalletReflectLoader(pageContext);
-      final result = await provider
-          .onPaymentVerified(
-        expectedAmount: amt,
-      )
-          .whenComplete(() {
+      await provider.onPaymentVerified().whenComplete(() {
         if (mounted) {
           Navigator.of(pageContext, rootNavigator: true).pop();
         }
       });
       if (!mounted) return;
-      CustomToast.show(
-        pageContext,
-        result['message']?.toString() ?? lang.walletRechargedSuccessfully,
-        isSuccess: result['success'] == true,
-      );
     } else if (paymentResult is Map &&
         paymentResult['pendingVerification'] == true) {
       // Paid but not confirmed yet: it is verified again automatically.
       // Refresh now in case the backend has already credited it.
       unawaited(provider.refreshWalletData());
-      CustomToast.show(
-        pageContext,
-        paymentFailureMessage(
-          pageContext,
-          paymentResult,
-          fallback: lang.rechargeFailedTryAgain,
-        ),
-        isSuccess: false,
-      );
-    } else {
-      CustomToast.show(
-        pageContext,
-        paymentFailureMessage(
-          pageContext,
-          paymentResult,
-          fallback: lang.rechargeFailedTryAgain,
-        ),
-        isSuccess: false,
-      );
     }
+    if (!pageContext.mounted) return;
+    await showPaymentStatusDialog(
+      pageContext,
+      result: paymentResult,
+      checkStatus:
+          RazorpayWalletVerificationService.instance.checkRechargeStatus,
+      onCredited: () => unawaited(provider.refreshWalletData()),
+    );
   }
 
   void _showWalletReflectLoader(BuildContext context) {

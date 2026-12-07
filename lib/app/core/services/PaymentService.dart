@@ -68,10 +68,12 @@ class PaymentService {
     required double amount,
     String description = 'Add Money to Wallet',
     int plan = 0,
+    VoidCallback? onConfirming,
   }) {
     return _razorpayService.openCheckout(
       order: order,
       amount: amount,
+      onConfirming: onConfirming,
       description: description,
       plan: plan,
     );

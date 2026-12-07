@@ -41,8 +41,6 @@ import 'firebase_options.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // iOS: open in portrait, then allow manual rotation. Android phones get
-  // their launch portrait natively (MainActivity). No-op elsewhere.
   unawaited(AppOrientation.applyLaunchDefault());
   MediaKit.ensureInitialized();
   if (!kIsWeb) {
@@ -134,7 +132,6 @@ Future<void> _initializeNotificationsSafely() async {
     await NotificationService.instance.init();
   } catch (_) {
     // Notification initialization failures are intentionally non-fatal.
-
   }
 }
 
@@ -165,9 +162,7 @@ class _MyAppState extends State<MyApp> {
   Widget build(BuildContext context) {
     final themeProvider = Provider.of<ThemeProvider>(context);
     final localeProvider = Provider.of<LocaleLanguageProvider>(context);
-    if (kDebugMode) {
-
-    }
+    if (kDebugMode) {}
     return MaterialApp(
       title: 'Filmytell',
       locale: localeProvider.locale,

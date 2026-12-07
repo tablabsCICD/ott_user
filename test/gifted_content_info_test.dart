@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:ott/app/core/services/gifted_content_info_service.dart';
 import 'package:ott/app/core/utils/content_type.dart';
 import 'package:ott/app/provider/bookmarkProvider.dart';
@@ -12,6 +13,10 @@ import 'package:ott/l10n/app_localizations.dart';
 import 'package:provider/provider.dart';
 
 void main() {
+  // Tests must not download fonts (AppTheme uses Google Fonts Inter); the
+  // same setting theme_consistency_test.dart uses.
+  GoogleFonts.config.allowRuntimeFetching = false;
+
   group('parseApiDate', () {
     test('epoch milliseconds and seconds', () {
       final ms = DateTime(2026, 11, 25, 10).millisecondsSinceEpoch;
@@ -121,16 +126,18 @@ void main() {
       );
     }
 
-    for (final entry in {
-      'light': AppTheme.lightTheme,
-      'dark': AppTheme.darkTheme,
+    // Themes are read inside each test (not while declaring tests): they
+    // load Google Fonts, which must happen within a test's zone.
+    for (final entry in <String, ThemeData Function()>{
+      'light': () => AppTheme.lightTheme,
+      'dark': () => AppTheme.darkTheme,
     }.entries) {
       testWidgets('badge + expiry, no overflow (${entry.key})', (tester) async {
         final expiry = DateTime.now().add(const Duration(days: 30));
         await tester.pumpWidget(card(
           isGifted: true,
           info: GiftedContentInfo(expiresOn: expiry),
-          theme: entry.value,
+          theme: entry.value(),
         ));
         await tester.pumpAndSettle();
         expect(find.text('GIFTED'), findsOneWidget);
@@ -158,10 +165,11 @@ void main() {
       expect(find.text('Drama'), findsOneWidget);
     });
 
-    for (final theme in [AppTheme.lightTheme, AppTheme.darkTheme]) {
+    for (final dark in [false, true]) {
       testWidgets(
           'card widened to fill a phone grid row (Gifted To You page) '
-          'does not overflow (${theme.brightness.name})', (tester) async {
+          'does not overflow (${dark ? 'dark' : 'light'})', (tester) async {
+        final theme = dark ? AppTheme.darkTheme : AppTheme.lightTheme;
         // 412pt phone, 12pt padding each side, one column.
         const width = 412.0 - 24;
         const detailsHeight = MovieCard.standardHeight -

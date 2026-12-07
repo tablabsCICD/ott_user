@@ -18,20 +18,28 @@ class PaymentPage extends StatefulWidget {
     required this.amount,
     this.description = 'Add Money to Wallet',
     this.plan = 0,
+    this.paymentService,
   });
 
   final double amount;
   final String description;
   final int plan;
 
+  /// Defaults to a new [PaymentService]; tests pass one that records calls.
+  final PaymentService? paymentService;
+
   @override
   State<PaymentPage> createState() => _PaymentPageState();
 }
 
 class _PaymentPageState extends State<PaymentPage> {
-  final PaymentService _paymentService = PaymentService();
+  late final PaymentService _paymentService =
+      widget.paymentService ?? PaymentService();
   bool _isLoading = true;
   String? _status;
+
+  /// Razorpay reported success and the backend is confirming the credit.
+  bool _confirming = false;
   bool _checkoutStarted = false;
 
   @override
@@ -129,6 +137,13 @@ class _PaymentPageState extends State<PaymentPage> {
         amount: widget.amount,
         description: widget.description,
         plan: widget.plan,
+        onConfirming: () {
+          if (!mounted) return;
+          setState(() {
+            _confirming = true;
+            _status = lang.payStatusConfirmingMessage;
+          });
+        },
       );
 
       _finish(result);
@@ -204,6 +219,7 @@ class _PaymentPageState extends State<PaymentPage> {
 
     setState(() {
       _isLoading = false;
+      _confirming = false;
       _status = result.message;
     });
 
@@ -222,81 +238,80 @@ class _PaymentPageState extends State<PaymentPage> {
     final theme = Theme.of(context);
     final lang = AppLocalizations.of(context)!;
 
-    return Scaffold(
-      backgroundColor: isTvLayout ? theme.scaffoldBackgroundColor : null,
-      body: Center(
-        child: Padding(
-          padding: EdgeInsets.all(isTvLayout ? 48 : 24),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: isTvLayout ? 560 : 360),
-            child: Card(
-              color: isTvLayout ? theme.cardColor : null,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(isTvLayout ? 24 : 12),
-              ),
-              child: Padding(
-                padding: EdgeInsets.all(isTvLayout ? 32 : 20),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.lock_rounded,
-                      color: theme.primaryColor,
-                      size: isTvLayout ? 52 : 36,
-                    ),
-                    const SizedBox(height: 16),
-                    if (_isLoading)
-                      CircularProgressIndicator(color: theme.primaryColor),
-                    if (_isLoading) const SizedBox(height: 16),
-                    Text(
-                      _status ?? lang.payPreparingSecureCheckout,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: theme.canvasColor,
-                        fontSize: isTvLayout ? 20 : null,
-                        fontWeight: isTvLayout ? FontWeight.w600 : null,
+    // No leaving (and paying again) while the payment is being confirmed.
+    return PopScope(
+      canPop: !_confirming,
+      child: Scaffold(
+        backgroundColor: isTvLayout ? theme.scaffoldBackgroundColor : null,
+        body: Center(
+          child: Padding(
+            padding: EdgeInsets.all(isTvLayout ? 48 : 24),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: isTvLayout ? 560 : 360),
+              child: Card(
+                color: isTvLayout ? theme.cardColor : null,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(isTvLayout ? 24 : 12),
+                ),
+                child: Padding(
+                  padding: EdgeInsets.all(isTvLayout ? 32 : 20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.lock_rounded,
+                        color: theme.primaryColor,
+                        size: isTvLayout ? 52 : 36,
                       ),
-                    ),
-                    if (isTvLayout && !_isLoading) ...[
-                      const SizedBox(height: 24),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          OttTvFocus(
-                            autofocus: true,
-                            onTap: _startPaymentFlow,
-                            child: ElevatedButton.icon(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: theme.primaryColor,
-                                foregroundColor: Colors.white,
-                                minimumSize: const Size(220, 54),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
-                              ),
-                              onPressed: _startPaymentFlow,
-                              icon: const Icon(Icons.payment_rounded),
-                              label: Text(lang.payOpenCheckout),
-                            ),
+                      const SizedBox(height: 16),
+                      if (_isLoading)
+                        CircularProgressIndicator(color: theme.primaryColor),
+                      if (_isLoading) const SizedBox(height: 16),
+                      if (_confirming) ...[
+                        Text(
+                          lang.payStatusConfirmingTitle,
+                          key: const ValueKey('payment-confirming-title'),
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
                           ),
-                          const SizedBox(width: 16),
-                          OttTvFocus(
-                            onTap: () => Navigator.pop(
-                              context,
-                              const PaymentResult(
-                                success: false,
-                                cancelled: true,
-                                message: PaymentResult.defaultCancelledMessage,
-                              ).toMap(),
-                            ),
-                            child: OutlinedButton(
-                              style: OutlinedButton.styleFrom(
-                                minimumSize: const Size(150, 54),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(14),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                      Text(
+                        _status ?? lang.payPreparingSecureCheckout,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: theme.canvasColor,
+                          fontSize: isTvLayout ? 20 : null,
+                          fontWeight: isTvLayout ? FontWeight.w600 : null,
+                        ),
+                      ),
+                      if (isTvLayout && !_isLoading) ...[
+                        const SizedBox(height: 24),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            OttTvFocus(
+                              autofocus: true,
+                              onTap: _startPaymentFlow,
+                              child: ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: theme.primaryColor,
+                                  foregroundColor: Colors.white,
+                                  minimumSize: const Size(220, 54),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
                                 ),
+                                onPressed: _startPaymentFlow,
+                                icon: const Icon(Icons.payment_rounded),
+                                label: Text(lang.payOpenCheckout),
                               ),
-                              onPressed: () => Navigator.pop(
+                            ),
+                            const SizedBox(width: 16),
+                            OttTvFocus(
+                              onTap: () => Navigator.pop(
                                 context,
                                 const PaymentResult(
                                   success: false,
@@ -305,13 +320,30 @@ class _PaymentPageState extends State<PaymentPage> {
                                       PaymentResult.defaultCancelledMessage,
                                 ).toMap(),
                               ),
-                              child: Text(lang.cancel),
+                              child: OutlinedButton(
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(150, 54),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                ),
+                                onPressed: () => Navigator.pop(
+                                  context,
+                                  const PaymentResult(
+                                    success: false,
+                                    cancelled: true,
+                                    message:
+                                        PaymentResult.defaultCancelledMessage,
+                                  ).toMap(),
+                                ),
+                                child: Text(lang.cancel),
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
+                          ],
+                        ),
+                      ],
                     ],
-                  ],
+                  ),
                 ),
               ),
             ),

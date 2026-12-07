@@ -16,7 +16,7 @@ import 'package:ott/app/core/utils/app_l10n.dart';
 import 'package:ott/app/core/utils/movie_wallet_purchase_log.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 
-/// Android wallet-recharge verification that survives interruptions.
+/// Android and web wallet-recharge verification that survives interruptions.
 ///
 /// Razorpay captures the money independently of the app, but the Filmytell
 /// wallet is credited only by the backend's POST /api/razorpay/verify-payment.
@@ -30,7 +30,9 @@ import 'package:ott/app/core/utils/sharepreferences.dart';
 /// * unresolved payments are retried on app start and on resume for the same
 ///   signed-in user, and removed only after the backend confirms them.
 ///
-/// iOS and web keep their existing verification path unchanged.
+/// A recharge counts as successful only when recharge-status reports
+/// `walletCreditStatus == CREDITED` for this order (and payment). iOS uses
+/// Apple In-App Purchase and never reaches this code.
 
 const _logPrefix = '[WALLET_RECHARGE]';
 
@@ -176,6 +178,9 @@ class PendingRazorpayVerification {
 class PendingRazorpayVerificationStore {
   static const storageKey = 'pending_razorpay_wallet_verifications_v1';
 
+  /// Called after every successful write (the wallet page listens).
+  VoidCallback? onChanged;
+
   Future<void> _writeChain = Future<void>.value();
 
   Future<List<PendingRazorpayVerification>> loadAll() async {
@@ -205,6 +210,7 @@ class PendingRazorpayVerificationStore {
         storageKey,
         jsonEncode(records.map((r) => r.toJson()).toList()),
       );
+      onChanged?.call();
     });
     _writeChain = next.catchError((_) {});
     return next;
@@ -248,11 +254,15 @@ class RazorpayVerificationOutcome {
     this.status, {
     this.httpStatus,
     this.message,
+    this.creditedAmount,
   });
 
   final RazorpayVerificationStatus status;
   final int? httpStatus;
   final String? message;
+
+  /// Rupees credited, from recharge-status (verified outcomes only).
+  final double? creditedAmount;
 
   bool get isRetryable =>
       status == RazorpayVerificationStatus.timeout ||
@@ -266,6 +276,11 @@ typedef VerifyPaymentTransport = Future<http.Response> Function(
 
 /// GET /api/razorpay/recharge-status?orderId=... for the signed-in owner.
 typedef RechargeStatusTransport = Future<http.Response> Function(
+  String orderId,
+);
+
+/// POST /api/razorpay/recharge-status?orderId=... (reconcile with Razorpay).
+typedef RechargeReconcileTransport = Future<http.Response> Function(
   String orderId,
 );
 
@@ -301,6 +316,10 @@ class RechargeStatusSnapshot {
     this.walletCreditStatus,
     this.paymentStatus,
     this.body,
+    this.paymentId,
+    this.creditedAmount,
+    this.creditedAt,
+    this.walletHistoryId,
   });
 
   final RechargeCreditStatus status;
@@ -309,6 +328,14 @@ class RechargeStatusSnapshot {
   final String? paymentStatus;
   final String? body;
 
+  /// Razorpay payment ID the backend linked to the order, when reported.
+  final String? paymentId;
+
+  /// Rupees the backend credited for this order (only when CREDITED).
+  final double? creditedAmount;
+  final String? creditedAt;
+  final String? walletHistoryId;
+
   /// Razorpay has the money (authorized or captured) for this order.
   bool get paymentReceived {
     final payment = paymentStatus?.toUpperCase();
@@ -316,6 +343,40 @@ class RechargeStatusSnapshot {
         payment == 'CAPTURED' ||
         payment == 'PAID';
   }
+}
+
+/// How a pending recharge is shown to its owner on the wallet page.
+enum PendingRechargeDisplay {
+  /// Money may have been taken; the credit is being confirmed.
+  confirming,
+
+  /// Needs manual verification (rejected, LEGACY_REVIEW, mismatch).
+  underReview,
+
+  /// Unresolved for longer than the support window: offer support.
+  needsSupport,
+}
+
+@immutable
+class PendingRechargeView {
+  const PendingRechargeView({
+    required this.orderId,
+    required this.amountRupees,
+    required this.createdAt,
+    required this.display,
+    this.paymentId,
+  });
+
+  final String orderId;
+  final String? paymentId;
+  final double amountRupees;
+  final DateTime createdAt;
+  final PendingRechargeDisplay display;
+
+  /// Reference shown to the customer and support: the payment ID when
+  /// known, otherwise the order ID.
+  String get reference =>
+      (paymentId?.isNotEmpty ?? false) ? paymentId! : orderId;
 }
 
 class _VerifyAttempt {
@@ -330,6 +391,7 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
     PendingRazorpayVerificationStore? store,
     VerifyPaymentTransport? transport,
     RechargeStatusTransport? statusTransport,
+    RechargeReconcileTransport? reconcileTransport,
     Future<int?> Function()? currentUserId,
     Future<bool> Function()? hasAuthToken,
     Future<Map<String, String>> Function()? diagnosticHeaders,
@@ -345,20 +407,34 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
       Duration(minutes: 2),
       Duration(minutes: 5),
     ],
+    this.reconcileBackoff = const [
+      Duration(minutes: 1),
+      Duration(minutes: 5),
+      Duration(minutes: 15),
+      Duration(hours: 1),
+      Duration(hours: 6),
+    ],
+    this.supportAfter = const Duration(hours: 24),
+    DateTime Function()? clock,
   })  : _store = store ?? PendingRazorpayVerificationStore(),
         _transport = transport,
         _statusTransport = statusTransport,
+        _reconcileTransport = reconcileTransport,
+        _now = clock ?? DateTime.now,
         _currentUserId = currentUserId ?? _defaultUserId,
         _hasAuthToken = hasAuthToken ?? _defaultHasToken,
-        _diagnosticHeaders = diagnosticHeaders ?? _defaultDiagnosticHeaders;
+        _diagnosticHeaders = diagnosticHeaders ?? _defaultDiagnosticHeaders {
+    _store.onChanged = () => changes.value++;
+  }
 
   static final RazorpayWalletVerificationService instance =
       RazorpayWalletVerificationService();
 
-  /// Only the Android app uses this recoverable flow.
+  /// Android and web use this recoverable Razorpay flow. iOS uses Apple
+  /// In-App Purchase.
   static bool get isSupportedPlatform =>
       debugPlatformOverride ??
-      (!kIsWeb && defaultTargetPlatform == TargetPlatform.android);
+      (kIsWeb || defaultTargetPlatform == TargetPlatform.android);
 
   @visibleForTesting
   static bool? debugPlatformOverride;
@@ -366,6 +442,8 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
   final PendingRazorpayVerificationStore _store;
   final VerifyPaymentTransport? _transport;
   final RechargeStatusTransport? _statusTransport;
+  final RechargeReconcileTransport? _reconcileTransport;
+  final DateTime Function() _now;
   final Future<int?> Function() _currentUserId;
   final Future<bool> Function() _hasAuthToken;
   final Duration requestTimeout;
@@ -380,6 +458,21 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
   /// While the app is in the foreground, extra recovery runs scheduled
   /// after a payment is left pending (only once [startRecovery] is active).
   final List<Duration> followUpDelays;
+
+  /// Minimum wait between automatic reconcile requests for one order
+  /// (bounded: the last value repeats). A manual check ignores it.
+  final List<Duration> reconcileBackoff;
+
+  /// After this long unresolved, the customer is offered support.
+  final Duration supportAfter;
+
+  /// Incremented whenever the pending list changes.
+  final ValueNotifier<int> changes = ValueNotifier<int>(0);
+
+  /// Set when the backend has no POST recharge-status (404/405): recovery
+  /// then uses GET only, without asking again this session.
+  bool _reconcileUnsupported = false;
+  final Map<String, ({int attempts, DateTime next})> _reconcileSchedule = {};
 
   final Future<Map<String, String>> Function() _diagnosticHeaders;
 
@@ -430,6 +523,14 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
         .then((response) => response as http.Response);
   }
 
+  Future<http.Response> _sendReconcile(String orderId) {
+    final transport = _reconcileTransport;
+    if (transport != null) return transport(orderId);
+    return ApiHelper().postApiWithBody(
+        ApiConstant.walletRechargeStatus(orderId),
+        const {}).then((response) => response as http.Response);
+  }
+
   /// Reads the backend's credit status for [orderId]. Never throws; any
   /// failure (including an older backend without the endpoint) is
   /// [RechargeCreditStatus.unknown].
@@ -438,41 +539,83 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
 
   /// [fetchRechargeStatus] with the raw `walletCreditStatus` /
   /// `paymentStatus` values. Never throws.
-  Future<RechargeStatusSnapshot> fetchRechargeSnapshot(String orderId) async {
+  Future<RechargeStatusSnapshot> fetchRechargeSnapshot(String orderId) =>
+      _statusRequest(orderId, reconcile: false);
+
+  /// POST recharge-status: asks the backend to reconcile [orderId] with
+  /// Razorpay (and credit it if captured), then returns its state. Falls back
+  /// to GET when the backend does not offer the POST. Never throws.
+  Future<RechargeStatusSnapshot> reconcileOrder(String orderId) async {
+    if (_reconcileUnsupported) return fetchRechargeSnapshot(orderId);
+    final snapshot = await _statusRequest(orderId, reconcile: true);
+    if (snapshot.httpStatus == 404 || snapshot.httpStatus == 405) {
+      // 404 may also mean "order not found"; GET answers that definitively.
+      final viaGet = await fetchRechargeSnapshot(orderId);
+      if (snapshot.httpStatus == 405 || viaGet.httpStatus != 404) {
+        _reconcileUnsupported = true;
+        _log('RECONCILE_UNSUPPORTED http=${snapshot.httpStatus}; using GET');
+      }
+      return viaGet;
+    }
+    return snapshot;
+  }
+
+  Future<RechargeStatusSnapshot> _statusRequest(
+    String orderId, {
+    required bool reconcile,
+  }) async {
     final url = ApiConstant.walletRechargeStatus(orderId);
+    final method = reconcile ? 'POST' : 'GET';
+    final apiName = reconcile ? 'Recharge reconcile' : 'Recharge status';
     final requestedAt = DateTime.now();
     final headers = await _headersForLog();
     final stopwatch = Stopwatch()..start();
     try {
-      final response = await _sendStatus(orderId).timeout(requestTimeout);
-      final status = classifyRechargeStatus(response.statusCode, response.body);
+      final response =
+          await (reconcile ? _sendReconcile(orderId) : _sendStatus(orderId))
+              .timeout(requestTimeout);
       final data = _dataOf(response.body);
+      var status = classifyRechargeStatus(response.statusCode, response.body);
+      final reportedOrder = data?['orderId']?.toString();
+      if (reportedOrder != null &&
+          reportedOrder.isNotEmpty &&
+          reportedOrder != orderId) {
+        // Never accept a status that belongs to another order.
+        _log('STATUS_ORDER_MISMATCH order=${maskRazorpayId(orderId)} '
+            'reported=${maskRazorpayId(reportedOrder)}');
+        status = RechargeCreditStatus.unknown;
+      }
       final snapshot = RechargeStatusSnapshot(
         status,
         httpStatus: response.statusCode,
         walletCreditStatus: data?['walletCreditStatus']?.toString(),
         paymentStatus: data?['paymentStatus']?.toString(),
         body: response.body,
+        paymentId: data?['paymentId']?.toString(),
+        creditedAmount: _asDouble(data?['creditedAmount']),
+        creditedAt: data?['creditedAt']?.toString(),
+        walletHistoryId: data?['walletHistoryId']?.toString(),
       );
       WalletApiDebugLog.exchange(
-        apiName: 'Recharge status',
-        method: 'GET',
+        apiName: apiName,
+        method: method,
         url: url,
         requestedAt: requestedAt,
         requestHeaders: headers,
         response: response,
         elapsed: stopwatch.elapsed,
         orderId: orderId,
-        paymentId: data?['paymentId']?.toString(),
+        paymentId: snapshot.paymentId,
         walletCreditStatus: snapshot.walletCreditStatus ?? status.name,
       );
-      _log('STATUS order=${maskRazorpayId(orderId)} '
+      _log('${reconcile ? 'RECONCILE' : 'STATUS'} '
+          'order=${maskRazorpayId(orderId)} '
           'result=${status.name} http=${response.statusCode}');
       return snapshot;
     } catch (error) {
       WalletApiDebugLog.exchange(
-        apiName: 'Recharge status',
-        method: 'GET',
+        apiName: apiName,
+        method: method,
         url: url,
         requestedAt: requestedAt,
         requestHeaders: headers,
@@ -480,10 +623,32 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
         orderId: orderId,
         exception: error,
       );
-      _log('STATUS order=${maskRazorpayId(orderId)} '
+      _log('${reconcile ? 'RECONCILE' : 'STATUS'} '
+          'order=${maskRazorpayId(orderId)} '
           'result=unknown error=${error.runtimeType}');
       return const RechargeStatusSnapshot(RechargeCreditStatus.unknown);
     }
+  }
+
+  static double? _asDouble(Object? value) {
+    if (value is num) return value.toDouble();
+    return double.tryParse(value?.toString() ?? '');
+  }
+
+  /// CREDITED for this order and, when both sides know it, this payment.
+  static bool _creditedFor(
+    RechargeStatusSnapshot snapshot,
+    String? paymentId,
+  ) {
+    if (snapshot.status != RechargeCreditStatus.credited) return false;
+    final reported = snapshot.paymentId;
+    if (paymentId == null ||
+        paymentId.isEmpty ||
+        reported == null ||
+        reported.isEmpty) {
+      return true;
+    }
+    return reported == paymentId;
   }
 
   static Map<String, dynamic>? _dataOf(String body) {
@@ -634,19 +799,23 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
         'payment=${maskRazorpayId(paymentId)} amountPaise=$amountPaise');
 
     final outcome = await _verifyOnce(record, retryDelays);
-    if (outcome.isRetryable &&
-        outcome.message != _verifiedNotCredited &&
-        await fetchRechargeStatus(callbackOrderId) ==
-            RechargeCreditStatus.credited) {
-      // The verify response was lost or capture was pending, but the
-      // backend (callback, webhook or reconciliation) has credited it.
-      await _store.remove(callbackOrderId);
-      _log('FINAL credited_by_status order=${maskRazorpayId(callbackOrderId)}');
-      return _resultFor(
-        const RazorpayVerificationOutcome(RazorpayVerificationStatus.verified),
-        callbackOrderId,
-        paymentId,
-      );
+    if (outcome.isRetryable && outcome.message != _verifiedNotCredited) {
+      final snapshot = await fetchRechargeSnapshot(callbackOrderId);
+      if (_creditedFor(snapshot, paymentId)) {
+        // The verify response was lost or capture was pending, but the
+        // backend (callback, webhook or reconciliation) has credited it.
+        await _store.remove(callbackOrderId);
+        _log('FINAL credited_by_status '
+            'order=${maskRazorpayId(callbackOrderId)}');
+        return _resultFor(
+          RazorpayVerificationOutcome(
+            RazorpayVerificationStatus.verified,
+            creditedAmount: snapshot.creditedAmount,
+          ),
+          callbackOrderId,
+          paymentId,
+        );
+      }
     }
     if (outcome.isRetryable ||
         outcome.status == RazorpayVerificationStatus.unauthenticated) {
@@ -678,6 +847,119 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
     return null;
   }
 
+  /// The signed-in user's unresolved recharges, oldest first. Checkouts
+  /// opened without any sign of a payment are not listed.
+  Future<List<PendingRechargeView>> pendingFor(int userId) async {
+    if (!isSupportedPlatform) return const [];
+    final now = DateTime.now().toUtc();
+    final views = <PendingRechargeView>[];
+    for (final record in await _store.loadAll()) {
+      if (record.userId != userId) continue;
+      final moneyMayBeTaken =
+          record.state != PendingVerificationState.awaitingCallback ||
+              record.lastOutcome == paymentReceivedAwaitingCredit;
+      if (!moneyMayBeTaken) continue;
+      final review = record.state == PendingVerificationState.rejected ||
+          record.state == PendingVerificationState.needsReconciliation;
+      views.add(PendingRechargeView(
+        orderId: record.orderId,
+        paymentId: record.paymentId,
+        amountRupees: record.amountPaise / 100,
+        createdAt: record.createdAt,
+        display: now.difference(record.createdAt) > supportAfter
+            ? PendingRechargeDisplay.needsSupport
+            : review
+                ? PendingRechargeDisplay.underReview
+                : PendingRechargeDisplay.confirming,
+      ));
+    }
+    views.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    return views;
+  }
+
+  /// "Check Recharge Status" for [orderId] (the original order; a new order
+  /// is never created). Re-verifies a stored payment, then reads and if
+  /// needed reconciles the backend status. Only the owner's records are
+  /// checked. Success only on a confirmed CREDITED for this order.
+  Future<PaymentResult> checkRechargeStatus(String orderId) async {
+    final userId = await _currentUserId();
+    final record = await _store.find(orderId);
+    if (userId == null ||
+        !await _hasAuthToken() ||
+        (record != null && record.userId != userId)) {
+      return _pendingResult(orderId, record?.paymentId);
+    }
+    _log('MANUAL_CHECK order=${maskRazorpayId(orderId)}');
+
+    if (record != null && record.canVerify) {
+      final outcome = await _verifyOnce(record, const []);
+      if (outcome.status == RazorpayVerificationStatus.verified) {
+        _onRecovered?.call();
+        return _resultFor(outcome, orderId, record.paymentId!);
+      }
+    }
+
+    final paymentId = record?.paymentId;
+    var snapshot = await fetchRechargeSnapshot(orderId);
+    if (!_creditedFor(snapshot, paymentId)) {
+      snapshot = await reconcileOrder(orderId);
+    }
+    if (_creditedFor(snapshot, paymentId)) {
+      if (record != null) await _store.remove(orderId);
+      _reconcileSchedule.remove(orderId);
+      _onRecovered?.call();
+      return PaymentResult(
+        success: true,
+        message: appL10n().walletRechargedSuccessfully,
+        orderId: orderId,
+        paymentId: paymentId ?? snapshot.paymentId,
+        gateway: PaymentGatewayType.razorpay,
+        creditedAmount: snapshot.creditedAmount,
+      );
+    }
+    if (snapshot.status == RechargeCreditStatus.legacyReview) {
+      if (record != null) {
+        await _store.upsert(record.copyWith(
+          state: PendingVerificationState.needsReconciliation,
+          lastOutcome: 'legacy_review',
+        ));
+      }
+      return _needsSupportResult(
+        paymentId ?? orderId,
+        orderId,
+        paymentId,
+      );
+    }
+    if (snapshot.status == RechargeCreditStatus.failed &&
+        (record == null ||
+            record.state == PendingVerificationState.awaitingCallback)) {
+      // No payment was taken for this order: nothing to credit.
+      if (record != null) await _store.remove(orderId);
+      return PaymentResult(
+        success: false,
+        message: appL10n().sysPaymentCancelledOrFailed,
+        orderId: orderId,
+        gateway: PaymentGatewayType.razorpay,
+      );
+    }
+    if (record != null &&
+        (record.state == PendingVerificationState.rejected ||
+            record.state == PendingVerificationState.needsReconciliation)) {
+      return _needsSupportResult(paymentId ?? orderId, orderId, paymentId);
+    }
+    return _pendingResult(orderId, paymentId);
+  }
+
+  PaymentResult _pendingResult(String orderId, String? paymentId) =>
+      PaymentResult(
+        success: false,
+        pendingVerification: true,
+        message: appL10n().walletPaymentVerificationPending,
+        orderId: orderId,
+        paymentId: paymentId,
+        gateway: PaymentGatewayType.razorpay,
+      );
+
   /// Verifies stored pending payments of the signed-in user. Safe to call
   /// from several lifecycle callbacks: runs once at a time and never
   /// processes the same order concurrently. Returns how many were verified.
@@ -708,11 +990,21 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
         // The backend may already have credited it (webhook, scheduled
         // reconciliation, or a verify response the app never received).
         // This also settles orders whose SDK callback never arrived.
-        final snapshot = await fetchRechargeSnapshot(record.orderId);
-        final status = snapshot.status;
+        var snapshot = await fetchRechargeSnapshot(record.orderId);
+        if (!_creditedFor(snapshot, record.paymentId) &&
+            _shouldReconcile(record, snapshot)) {
+          snapshot = await _reconcileWithBackoff(record.orderId);
+        }
+        final status = _creditedFor(snapshot, record.paymentId)
+            ? RechargeCreditStatus.credited
+            : snapshot.status == RechargeCreditStatus.credited
+                ? RechargeCreditStatus.unknown // credited to another payment
+                : snapshot.status;
         if (status == RechargeCreditStatus.credited) {
           await _store.remove(record.orderId);
-          _log('FINAL credited_by_status order=${maskRazorpayId(record.orderId)}');
+          _reconcileSchedule.remove(record.orderId);
+          _log(
+              'FINAL credited_by_status order=${maskRazorpayId(record.orderId)}');
           verified++;
           continue;
         }
@@ -777,7 +1069,37 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
     return verified;
   }
 
-  /// Starts recovery now and on every app resume (Android only).
+  /// Reconcile only orders with evidence that money may have been taken:
+  /// a stored payment ID, a status reporting the payment received, or a
+  /// record already flagged for review. Abandoned checkouts are not.
+  bool _shouldReconcile(
+    PendingRazorpayVerification record,
+    RechargeStatusSnapshot snapshot,
+  ) {
+    if (record.state == PendingVerificationState.awaitingCallback) {
+      return snapshot.paymentReceived ||
+          record.lastOutcome == paymentReceivedAwaitingCredit;
+    }
+    return true;
+  }
+
+  /// [reconcileOrder] at most once per [reconcileBackoff] step per order.
+  Future<RechargeStatusSnapshot> _reconcileWithBackoff(String orderId) async {
+    final now = _now();
+    final entry = _reconcileSchedule[orderId];
+    if (entry != null && now.isBefore(entry.next)) {
+      return fetchRechargeSnapshot(orderId);
+    }
+    final attempts = (entry?.attempts ?? 0) + 1;
+    final wait = reconcileBackoff.isEmpty
+        ? Duration.zero
+        : reconcileBackoff[
+            (attempts - 1).clamp(0, reconcileBackoff.length - 1).toInt()];
+    _reconcileSchedule[orderId] = (attempts: attempts, next: now.add(wait));
+    return reconcileOrder(orderId);
+  }
+
+  /// Starts recovery now and on every resume (Android and web).
   /// [onRecovered] runs after at least one payment was verified.
   void startRecovery({VoidCallback? onRecovered}) {
     if (!isSupportedPlatform) return;
@@ -883,12 +1205,15 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
           // recharge-status where the backend supports it, so a verify
           // success without a credit is never shown as a completed recharge.
           final confirm = await fetchRechargeSnapshot(record.orderId);
-          if (confirm.status != RechargeCreditStatus.credited &&
-              confirm.status != RechargeCreditStatus.unknown) {
-            await _store.upsert(record.copyWith(lastOutcome: _verifiedNotCredited));
-            _log('VERIFIED_NOT_CREDITED order=${maskRazorpayId(record.orderId)} '
-                'walletCreditStatus=${confirm.walletCreditStatus ?? '-'}; '
-                'kept pending');
+          if (!_creditedFor(confirm, record.paymentId)) {
+            await _store
+                .upsert(record.copyWith(lastOutcome: _verifiedNotCredited));
+            // Includes "no usable answer" (404, network, other order): a
+            // verify success alone never confirms the wallet credit.
+            _log(
+                'VERIFIED_NOT_CREDITED order=${maskRazorpayId(record.orderId)} '
+                'walletCreditStatus=${confirm.walletCreditStatus ?? '-'} '
+                'http=${confirm.httpStatus ?? '-'}; kept pending');
             _reportBackendIssue(
               orderId: record.orderId,
               paymentId: record.paymentId,
@@ -901,8 +1226,7 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
                   'walletCreditStatus=${confirm.walletCreditStatus ?? '-'} '
                   '(paymentStatus=${confirm.paymentStatus ?? '-'}). The backend '
                   'confirmed the payment without crediting the wallet.',
-              requiredFix:
-                  'verify-payment must credit the wallet in the same '
+              requiredFix: 'verify-payment must credit the wallet in the same '
                   'transaction (or return a non-success status). Check the '
                   'backend log for this order: wallet credit transaction, '
                   'rollback, user mapping, and whether the order was created '
@@ -917,7 +1241,12 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
           await _store.remove(record.orderId);
           _log('FINAL verified order=${maskRazorpayId(record.orderId)} '
               'creditStatus=${confirm.status.name}; pending record cleared');
-          return outcome;
+          return RazorpayVerificationOutcome(
+            RazorpayVerificationStatus.verified,
+            httpStatus: outcome.httpStatus,
+            message: outcome.message,
+            creditedAmount: confirm.creditedAmount,
+          );
         case RazorpayVerificationStatus.rejected:
           await _store.upsert(
               record.copyWith(state: PendingVerificationState.rejected));
@@ -953,8 +1282,7 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
             observedFailure:
                 'verify-payment returned HTTP ${outcome.httpStatus}, which '
                 'the API contract does not define for this call.',
-            requiredFix:
-                'Check the backend log for this order and confirm the '
+            requiredFix: 'Check the backend log for this order and confirm the '
                 'verify-payment response contract (200 / 400 / 401 / 409 / '
                 '5xx).',
           );
@@ -1176,6 +1504,7 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
           orderId: orderId,
           paymentId: paymentId,
           gateway: PaymentGatewayType.razorpay,
+          creditedAmount: outcome.creditedAmount,
         );
       case RazorpayVerificationStatus.rejected:
       case RazorpayVerificationStatus.unresolved:
@@ -1203,6 +1532,7 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
       PaymentResult(
         success: false,
         pendingVerification: true,
+        underReview: true,
         message: appL10n().walletPaymentNeedsSupport(reference),
         orderId: orderId,
         paymentId: paymentId,

@@ -1,30 +1,56 @@
-// This is a basic Flutter widget test.
+// App-level smoke test.
 //
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
+// This replaces Flutter's default "Counter increments" template, which
+// pumped MyApp without its providers and looked for a counter this app does
+// not have. MyApp itself cannot be pumped in a unit test: its initState
+// subscribes to Firebase Messaging, which needs the native Firebase plugin.
+// This test builds the app-level pieces MyApp composes instead: the
+// ThemeProvider-driven light/dark themes and the localization delegates.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import 'package:ott/main.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:ott/app/provider/themeProvider.dart';
+import 'package:ott/l10n/app_localizations.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp(isLoggedIn: true));
-
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
-
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
-
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+  setUp(() {
+    GoogleFonts.config.allowRuntimeFetching = false;
+    SharedPreferences.setMockInitialValues({});
   });
+
+  for (final isDark in [false, true]) {
+    testWidgets('app shell builds with ThemeProvider (dark: $isDark)',
+        (tester) async {
+      final prefs = await SharedPreferences.getInstance();
+      await tester.pumpWidget(
+        ChangeNotifierProvider(
+          create: (_) => ThemeProvider(isDark: isDark, prefs: prefs),
+          child: Builder(
+            builder: (context) {
+              final theme = context.watch<ThemeProvider>();
+              return MaterialApp(
+                theme: theme.getTheme,
+                localizationsDelegates:
+                    AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: Builder(
+                  builder: (context) => Scaffold(
+                    body: Text(AppLocalizations.of(context)!.payStatusDone),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Done'), findsOneWidget);
+      final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+      expect(app.theme!.brightness, isDark ? Brightness.dark : Brightness.light);
+      expect(app.theme!.colorScheme.primary, const Color(0xFFCD2027));
+    });
+  }
 }

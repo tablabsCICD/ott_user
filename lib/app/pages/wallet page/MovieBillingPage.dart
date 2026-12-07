@@ -1,5 +1,7 @@
+import 'dart:async';
 // ignore: file_names
-import 'package:ott/app/core/payment/payment_result_message.dart';
+import 'package:ott/app/core/payment/razorpay/razorpay_wallet_verification.dart';
+import 'package:ott/app/widgets/payment_status_dialog.dart';
 import 'package:ott/l10n/app_localizations.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -802,11 +804,10 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
 
                               if (!mounted) return;
                               if (result is Map && result['success'] == true) {
+                                // Credit confirmed by the backend: reload.
                                 _showWalletReflectLoader(pageContext);
-                                final addResult = await provider
-                                    .onPaymentVerified(
-                                  expectedAmount: amount,
-                                )
+                                await provider
+                                    .onPaymentVerified()
                                     .whenComplete(() {
                                   if (mounted) {
                                     Navigator.of(pageContext,
@@ -814,26 +815,20 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                                         .pop();
                                   }
                                 });
-
                                 if (!mounted) return;
-                                final msg = addResult['message']?.toString() ??
-                                    lang.rechargeFailedTryAgain;
-                                CustomToast.show(
-                                  pageContext,
-                                  msg,
-                                  isSuccess: addResult['success'] == true,
-                                );
-                              } else {
-                                CustomToast.show(
-                                  pageContext,
-                                  paymentFailureMessage(
-                                    pageContext,
-                                    result,
-                                    fallback: lang.paymentFailedTryAgain,
-                                  ),
-                                  isSuccess: false,
-                                );
+                              } else if (result is Map &&
+                                  result['pendingVerification'] == true) {
+                                unawaited(provider.refreshWalletData());
                               }
+                              if (!pageContext.mounted) return;
+                              await showPaymentStatusDialog(
+                                pageContext,
+                                result: result,
+                                checkStatus: RazorpayWalletVerificationService
+                                    .instance.checkRechargeStatus,
+                                onCredited: () =>
+                                    unawaited(provider.refreshWalletData()),
+                              );
                             },
                       child: Text(
                         isBusy ? lang.payProcessing : lang.billingProceedToPay,

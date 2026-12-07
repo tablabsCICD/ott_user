@@ -1,8 +1,8 @@
 class ApiConstant {
   static const String baseUrl = "https://filmytell.com/ott/";
 
-  //static const String baseUrl =
-  //  "http://ec2-13-201-27-141.ap-south-1.compute.amazonaws.com:8080/ott/";
+  // static const String baseUrl =
+  //     "http://ec2-13-201-27-141.ap-south-1.compute.amazonaws.com:8080/ott/";
 
   static String legacyLogin = "${baseUrl}user/email/login2";
   static String sessionLogout = "${baseUrl}auth/session/logout";
@@ -122,8 +122,6 @@ class ApiConstant {
   static String getLatestVersion = "${baseUrl}api/GetLatestVaersion";
   static String legalDocumentUrls = "${baseUrl}api/legal/document-urls";
 
-  static String addMoneyToWallet = "${baseUrl}add-amount";
-
   /// Wallet recharge order. [amount] is in rupees; the backend returns the
   /// order amount in paise. [operatingSystem] is `Android` or `WEB`.
   static String createWalletOrder(
@@ -144,6 +142,9 @@ class ApiConstant {
 
   static String verifyWalletPayment = "${baseUrl}api/razorpay/verify-payment";
 
+  /// GET: read the order's payment and wallet-credit state.
+  /// POST (same URL): ask the backend to reconcile the order with Razorpay
+  /// and credit it if captured. Recovery only, always the original order.
   static String walletRechargeStatus(String orderId) =>
       "${baseUrl}api/razorpay/recharge-status?${Uri(queryParameters: {
             'orderId': orderId

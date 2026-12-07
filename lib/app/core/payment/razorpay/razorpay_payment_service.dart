@@ -46,6 +46,9 @@ class RazorpayPaymentService {
       defaultTargetPlatform == TargetPlatform.iOS;
 
   Completer<PaymentResult>? _paymentCompleter;
+
+  /// Called once Razorpay reports success, before backend confirmation.
+  VoidCallback? _onConfirming;
   PaymentOrder? _activeOrder;
   double? _activeAmount;
   int _activePlan = 0;
@@ -289,6 +292,7 @@ class RazorpayPaymentService {
     required double amount,
     String description = 'Add Money to Wallet',
     int plan = 0,
+    VoidCallback? onConfirming,
   }) async {
     final activeCompleter = _paymentCompleter;
     if (activeCompleter != null && !activeCompleter.isCompleted) {
@@ -323,6 +327,7 @@ class RazorpayPaymentService {
     _activeOrder = order;
     _activeAmount = amount;
     _activePlan = plan;
+    _onConfirming = onConfirming;
     _paymentCompleter = Completer<PaymentResult>();
 
     final options = <String, Object?>{
@@ -358,37 +363,48 @@ class RazorpayPaymentService {
         'ondismiss': true,
       };
 
+      // Same recoverable flow as Android: the order is recorded before
+      // checkout opens, and success is confirmed with recharge-status.
+      final amountPaise =
+          order.amount > 0 ? order.amount : (amount * 100).round();
+      try {
+        await _walletVerification.recordCheckoutOpened(
+          orderId: order.orderId,
+          amountPaise: amountPaise,
+          userId: user!.id!,
+          plan: plan,
+        );
+      } catch (error) {
+        if (kDebugMode) {
+          debugPrint(
+              '[WALLET_RECHARGE] CHECKOUT_RECORD_FAILED ${error.runtimeType}');
+        }
+      }
+
       final webResult = await openRazorpayWebCheckout(options);
       if (webResult['success'] == true) {
-        final orderId = webResult['orderId']?.toString() ?? order.orderId;
-        final paymentId = webResult['paymentId']?.toString();
-        final signature = webResult['signature']?.toString();
-
-        if (paymentId == null || signature == null) {
-          return PaymentResult(
-            success: false,
-            message: appL10n().sysPaymentVerificationDataIncomplete,
-            gateway: PaymentGatewayType.razorpay,
-          );
-        }
-
+        onConfirming?.call();
         try {
-          return await verifyPayment(
-            razorPayOrderId: orderId,
-            transactionId: paymentId,
-            signature: signature,
-            amount: amount,
+          return await _walletVerification.verifyCheckoutSuccess(
+            callbackOrderId: webResult['orderId']?.toString(),
+            paymentId: webResult['paymentId']?.toString(),
+            signature: webResult['signature']?.toString(),
+            expectedOrderId: order.orderId,
+            amountPaise: amountPaise,
             userId: user!.id!,
             plan: plan,
           );
         } catch (error) {
-          debugPrint('Payment verification failed: $error');
+          if (kDebugMode) {
+            debugPrint(
+                '[WALLET_RECHARGE] VERIFY_FLOW_ERROR ${error.runtimeType}');
+          }
           return PaymentResult(
             success: false,
-            message: appL10n().sysPaymentVerificationFailed,
-            orderId: orderId,
-            paymentId: paymentId,
-            signature: signature,
+            pendingVerification: true,
+            message: appL10n().walletPaymentVerificationPending,
+            orderId: order.orderId,
+            paymentId: webResult['paymentId']?.toString(),
             gateway: PaymentGatewayType.razorpay,
           );
         }
@@ -396,6 +412,10 @@ class RazorpayPaymentService {
 
       final rawWebMessage = webResult['message']?.toString();
       final webCancelled = PaymentResult.looksCancelled(rawWebMessage);
+      unawaited(_walletVerification.recordCheckoutClosed(
+        order.orderId,
+        reason: webCancelled ? 'cancelled' : 'failed',
+      ));
       return PaymentResult(
         success: false,
         cancelled: webCancelled,
@@ -403,7 +423,7 @@ class RazorpayPaymentService {
             (webCancelled
                 ? PaymentResult.defaultCancelledMessage
                 : appL10n().sysPaymentCancelledOrFailed),
-        orderId: webResult['orderId']?.toString(),
+        orderId: webResult['orderId']?.toString() ?? order.orderId,
         paymentId: webResult['paymentId']?.toString(),
         errorCode: webResult['errorCode'] is int
             ? webResult['errorCode'] as int
@@ -434,7 +454,8 @@ class RazorpayPaymentService {
         );
       } catch (error) {
         if (kDebugMode) {
-          debugPrint('[WALLET_RECHARGE] CHECKOUT_RECORD_FAILED ${error.runtimeType}');
+          debugPrint(
+              '[WALLET_RECHARGE] CHECKOUT_RECORD_FAILED ${error.runtimeType}');
         }
       }
     }
@@ -551,6 +572,7 @@ class RazorpayPaymentService {
     }
 
     if (RazorpayWalletVerificationService.isSupportedPlatform) {
+      _onConfirming?.call();
       // Persist first, then verify with timeout and bounded retries. An
       // unresolved payment stays pending and is recovered later; it is
       // never reported as success without backend confirmation.
@@ -566,7 +588,8 @@ class RazorpayPaymentService {
         ));
       } catch (error) {
         if (kDebugMode) {
-          debugPrint('[WALLET_RECHARGE] VERIFY_FLOW_ERROR ${error.runtimeType}');
+          debugPrint(
+              '[WALLET_RECHARGE] VERIFY_FLOW_ERROR ${error.runtimeType}');
         }
         if (!completer.isCompleted) {
           completer.complete(PaymentResult(
@@ -629,6 +652,7 @@ class RazorpayPaymentService {
                 ? PaymentResult.defaultCancelledMessage
                 : appL10n().sysPaymentCancelledOrFailed),
         errorCode: response.code,
+        orderId: _activeOrder?.orderId,
         gateway: PaymentGatewayType.razorpay,
       ),
     );
@@ -646,6 +670,9 @@ class RazorpayPaymentService {
         message: appL10n().sysPaymentExternalWalletPending(
           response.walletName ?? appL10n().sysPaymentUnknownWallet,
         ),
+        orderId: _activeOrder?.orderId,
+        // The wallet app may still complete the payment.
+        pendingVerification: true,
         gateway: PaymentGatewayType.razorpay,
       ),
     );
