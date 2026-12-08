@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:ott/l10n/app_localizations.dart';
+import 'package:ott/app/core/network/api_error.dart';
+import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:ott/app/widgets/content_type_chip.dart';
 import 'package:ott/app/pages/bookmarks page/component/bookmark_card.dart';
 import 'package:ott/app/provider/bookmarkProvider.dart';
@@ -41,21 +43,59 @@ class _BookmarkPageState extends State<BookmarkPage> {
       appBar: FilmytellAppBar.main(title: lang.bookmarkMyBookmarks),
       body: Consumer<BookmarkProvider>(
         builder: (context, provider, _) {
-          if (provider.isLoading) {
-            return Center(
-                child: CircularProgressIndicator(
-              color: theme.primaryColor,
-            ));
-          }
-
           final allBookmarks = provider.bookmarksList;
           final allShortBookmarks = provider.shortBookmarksList;
           final bool hasAnyBookmarks =
               allBookmarks.isNotEmpty || allShortBookmarks.isNotEmpty;
 
           if (!hasAnyBookmarks) {
+            // "No bookmarks" only once both lists were fetched successfully.
+            final failure = provider.moviesFailure ?? provider.shortsFailure;
+            if (provider.isLoading ||
+                (failure == null &&
+                    (!provider.hasLoadedMovies || !provider.hasLoadedShorts))) {
+              return _loader(theme);
+            }
+            if (failure != null) {
+              return ApiErrorView(failure: failure, onRetry: _retryFailed);
+            }
             return _emptyState(theme, message: lang.bookmarkNoBookmarksAdded);
           }
+
+          final bool isShorts = selectedFilter == BookmarkFilter.shorts;
+          final ApiFailure? sectionFailure =
+              isShorts ? provider.shortsFailure : provider.moviesFailure;
+          final bool sectionLoading =
+              isShorts ? provider.isShortsLoading : provider.isMoviesLoading;
+          final bool sectionLoaded =
+              isShorts ? provider.hasLoadedShorts : provider.hasLoadedMovies;
+          final bool sectionEmpty = isShorts
+              ? allShortBookmarks.isEmpty
+              : _filterBookmarks(allBookmarks).isEmpty;
+          if (sectionEmpty &&
+              (sectionLoading || !sectionLoaded || sectionFailure != null)) {
+            return Column(
+              children: [
+                _segmentedToggle(theme),
+                Expanded(
+                  child: sectionFailure != null && !sectionLoading
+                      ? ApiErrorView(
+                          failure: sectionFailure,
+                          onRetry: () => _retrySection(isShorts),
+                        )
+                      : _loader(theme),
+                ),
+              ],
+            );
+          }
+          // Loaded data stays visible; a failed refresh is a compact notice.
+          final Widget? refreshError = sectionFailure == null || sectionEmpty
+              ? null
+              : ApiErrorView(
+                  failure: sectionFailure,
+                  compact: true,
+                  onRetry: () => _retrySection(isShorts),
+                );
 
           if (selectedFilter == BookmarkFilter.shorts) {
             if (allShortBookmarks.isEmpty) {
@@ -68,6 +108,7 @@ class _BookmarkPageState extends State<BookmarkPage> {
             return Column(
               children: [
                 _segmentedToggle(theme),
+                if (refreshError != null) refreshError,
                 Expanded(
                   child: LayoutBuilder(
                     builder: (context, constraints) {
@@ -117,6 +158,7 @@ class _BookmarkPageState extends State<BookmarkPage> {
           return Column(
             children: [
               _segmentedToggle(theme),
+              if (refreshError != null) refreshError,
               Expanded(
                 child: LayoutBuilder(
                   builder: (context, constraints) {
@@ -156,6 +198,22 @@ class _BookmarkPageState extends State<BookmarkPage> {
         },
       ),
     );
+  }
+
+  Widget _loader(ThemeData theme) => Center(
+        child: CircularProgressIndicator(color: theme.primaryColor),
+      );
+
+  /// Repeats only the list request(s) that failed.
+  void _retryFailed() {
+    final provider = context.read<BookmarkProvider>();
+    if (provider.moviesFailure != null) provider.getUserBookmarks();
+    if (provider.shortsFailure != null) provider.getUserBookmarkShort();
+  }
+
+  void _retrySection(bool shorts) {
+    final provider = context.read<BookmarkProvider>();
+    shorts ? provider.getUserBookmarkShort() : provider.getUserBookmarks();
   }
 
   List<Content> _filterBookmarks(List<Content> bookmarks) {

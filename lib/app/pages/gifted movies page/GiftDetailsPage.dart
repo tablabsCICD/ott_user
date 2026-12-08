@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:ott/app/core/services/DeepLinkService.dart';
 import 'package:ott/app/provider/giftProvider.dart';
+import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:ott/app/widgets/show_toast.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
 import 'package:ott/l10n/app_localizations.dart';
@@ -72,25 +73,18 @@ class _GiftDetailsPageState extends State<GiftDetailsPage> {
       ),
       body: Consumer<GiftProvider>(
         builder: (context, provider, child) {
-          if (provider.isLoading) {
-            return const Center(child: CircularProgressIndicator());
-          }
-
-          if (provider.errorMessage != null) {
-            return Center(child: Text(provider.errorMessage!));
-          }
-
-          final giftMaster = provider.giftMaster;
-          if (giftMaster == null) {
-            return Center(
-              child: Text(
-                lang.giftNoDetailsFound,
-                style: TextStyle(
-                  color: theme.canvasColor,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
+          // Only this gift's own response is shown: never the previously
+          // opened gift, and no "not found" before the request finished.
+          final failure = provider.detailsFailureFor(widget.giftMasterId);
+          final giftMaster = provider.giftMasterFor(widget.giftMasterId);
+          if (failure != null && !provider.isDetailsLoading) {
+            return ApiErrorView(
+              failure: failure,
+              onRetry: () => provider.getByMasterId(widget.giftMasterId),
             );
+          }
+          if (giftMaster == null) {
+            return const Center(child: CircularProgressIndicator());
           }
 
           final total = giftMaster.totalGiftCount ?? 0;

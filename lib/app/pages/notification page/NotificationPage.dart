@@ -3,10 +3,13 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:ott/app/core/constant/api_constant.dart';
+import 'package:ott/app/core/network/api_error.dart';
 import 'package:ott/app/core/network/api_helper.dart';
+import 'package:ott/app/core/utils/app_l10n.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/app/pages/notification%20page/NotificationDetailPage.dart';
 import 'package:ott/app/provider/themeProvider.dart';
+import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
 import 'package:ott/data/models/response/push_notification_response.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
@@ -27,7 +30,16 @@ class _NotificationPageState extends State<NotificationPage> {
   final List<PushNotificationItem> _notifications = [];
   bool _isLoading = true;
   bool _isLoadingMore = false;
-  String? _errorMessage;
+  bool _isRefreshing = false;
+
+  /// First load failed (nothing to show): full-screen error with retry.
+  ApiFailure? _failure;
+
+  /// A refresh failed while notifications are shown: compact notice on top.
+  ApiFailure? _refreshFailure;
+
+  /// Loading the next page failed: compact notice in the list footer.
+  ApiFailure? _loadMoreFailure;
   int _pageNo = 0;
   bool _hasMore = false;
 
@@ -38,16 +50,19 @@ class _NotificationPageState extends State<NotificationPage> {
   }
 
   Future<void> _loadNotifications({bool loadMore = false}) async {
-    if (loadMore && (_isLoadingMore || !_hasMore)) return;
+    if (loadMore && (_isLoadingMore || _isRefreshing || !_hasMore)) return;
+    if (!loadMore && _isRefreshing) return;
 
+    // Existing notifications stay on screen until a successful response
+    // replaces them.
     setState(() {
       if (loadMore) {
         _isLoadingMore = true;
+        _loadMoreFailure = null;
       } else {
-        _isLoading = true;
-        _errorMessage = null;
-        _pageNo = 0;
-        _notifications.clear();
+        _isRefreshing = true;
+        _isLoading = _notifications.isEmpty;
+        _failure = null;
       }
     });
 
@@ -55,7 +70,10 @@ class _NotificationPageState extends State<NotificationPage> {
       final user = await LocalSharePreferences.localSharePreferences.getUser();
       final userId = user?.id;
       if (userId == null) {
-        throw Exception(AppLocalizations.of(context)!.notifLoginAgain);
+        throw ApiException(ApiFailure(
+          kind: ApiErrorKind.unauthorized,
+          backendMessage: appL10n().notifLoginAgain,
+        ));
       }
 
       final response = await ApiHelper().getApi(
@@ -66,45 +84,69 @@ class _NotificationPageState extends State<NotificationPage> {
         ),
       );
 
-      final responseBody = _decodeBody(response.body);
-      final apiMessage = responseBody['message']?.toString().trim() ??
-          AppLocalizations.of(context)!.notifRequestFailed;
-
-      if (response.statusCode != 200) {
-        throw Exception(apiMessage);
+      final httpFailure =
+          ApiErrors.fromResponse(response, source: 'notifications');
+      if (httpFailure != null || response.statusCode != 200) {
+        throw ApiException(httpFailure ??
+            ApiFailure(
+              kind: ApiErrorKind.otherHttp,
+              statusCode: response.statusCode,
+              backendMessage: ApiErrors.extractMessage(response.body),
+            ));
       }
 
+      final responseBody = _decodeBody(response.body);
       final parsed = PushNotificationResponse.fromJson(responseBody);
       if (parsed.success != true) {
-        throw Exception(parsed.message ?? apiMessage);
+        throw ApiException(ApiFailure(
+          kind: ApiErrorKind.businessFailure,
+          statusCode: response.statusCode,
+          backendMessage: ApiErrors.safeMessage(parsed.message),
+        ));
       }
 
       final pageData = parsed.data;
       if (pageData == null) {
-        throw Exception(parsed.message ??
-            AppLocalizations.of(context)!.notifNoDataReturned);
+        throw ApiException(ApiFailure(
+          kind: ApiErrorKind.invalidResponse,
+          backendMessage: ApiErrors.safeMessage(parsed.message),
+        ));
       }
 
       if (!mounted) return;
       setState(() {
         if (loadMore) {
           _pageNo = _pageNo + 1;
+        } else {
+          _pageNo = 0;
+          _notifications.clear();
+          _refreshFailure = null;
+          _loadMoreFailure = null;
         }
         _notifications.addAll(pageData.content);
         _hasMore = pageData.last == false;
-        _errorMessage = null;
+        _failure = null;
       });
     } catch (error) {
       if (!mounted) return;
+      final failure = ApiException.failureOf(error, source: 'notifications');
       setState(() {
-        _errorMessage = _cleanError(error);
+        if (loadMore) {
+          _loadMoreFailure = failure;
+        } else if (_notifications.isEmpty) {
+          _failure = failure;
+        } else {
+          _refreshFailure = failure;
+        }
       });
     } finally {
-      if (!mounted) return;
-      setState(() {
-        _isLoading = false;
+      if (loadMore) {
         _isLoadingMore = false;
-      });
+      } else {
+        _isRefreshing = false;
+        _isLoading = false;
+      }
+      if (mounted) setState(() {});
     }
   }
 
@@ -113,17 +155,8 @@ class _NotificationPageState extends State<NotificationPage> {
       final decoded = json.decode(body);
       return decoded is Map<String, dynamic> ? decoded : <String, dynamic>{};
     } catch (_) {
-      return <String, dynamic>{
-        'message': AppLocalizations.of(context)!.notifInvalidServerResponse,
-      };
+      return <String, dynamic>{};
     }
-  }
-
-  String _cleanError(Object error) {
-    final message = error.toString().replaceFirst('Exception: ', '').trim();
-    return message.isEmpty
-        ? AppLocalizations.of(context)!.notifUnableToFetch
-        : message;
   }
 
   void _openNotification(PushNotificationItem item) {
@@ -158,29 +191,22 @@ class _NotificationPageState extends State<NotificationPage> {
       );
     }
 
-    if (_errorMessage != null) {
-      return ListView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        children: [
-          SizedBox(height: MediaQuery.of(context).size.height * 0.28),
-          Icon(Icons.error_outline, size: 72, color: theme.primaryColor),
-          const SizedBox(height: 14),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: Text(
-              _errorMessage!,
-              textAlign: TextAlign.center,
-              style: TextStyle(color: theme.canvasColor, fontSize: 15),
+    final failure = _failure;
+    if (failure != null && _notifications.isEmpty) {
+      // Scrollable so pull-to-refresh still works.
+      return LayoutBuilder(
+        builder: (context, constraints) => ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: [
+            SizedBox(
+              height: constraints.maxHeight,
+              child: ApiErrorView(
+                failure: failure,
+                onRetry: () => _loadNotifications(),
+              ),
             ),
-          ),
-          const SizedBox(height: 18),
-          Center(
-            child: ElevatedButton(
-              onPressed: () => _loadNotifications(),
-              child: Text(AppLocalizations.of(context)!.retry),
-            ),
-          ),
-        ],
+          ],
+        ),
       );
     }
 
@@ -201,12 +227,23 @@ class _NotificationPageState extends State<NotificationPage> {
       );
     }
 
-    return ListView.separated(
+    final refreshFailure = _refreshFailure;
+    final list = ListView.separated(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.all(12),
       itemCount: _notifications.length + (_hasMore ? 1 : 0),
       separatorBuilder: (_, __) => const SizedBox(height: 10),
       itemBuilder: (context, index) {
         if (index == _notifications.length) {
+          final loadMoreFailure = _loadMoreFailure;
+          if (loadMoreFailure != null && !_isLoadingMore) {
+            // Only the next page failed; loaded notifications stay.
+            return ApiErrorView(
+              failure: loadMoreFailure,
+              compact: true,
+              onRetry: () => _loadNotifications(loadMore: true),
+            );
+          }
           return Center(
             child: TextButton(
               onPressed: _isLoadingMore
@@ -273,6 +310,18 @@ class _NotificationPageState extends State<NotificationPage> {
           child: card,
         );
       },
+    );
+    if (refreshFailure == null) return list;
+    // Failed refresh: the loaded notifications stay; non-blocking notice.
+    return Column(
+      children: [
+        ApiErrorView(
+          failure: refreshFailure,
+          compact: true,
+          onRetry: () => _loadNotifications(),
+        ),
+        Expanded(child: list),
+      ],
     );
   }
 }

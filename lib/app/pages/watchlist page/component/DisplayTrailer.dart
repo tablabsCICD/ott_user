@@ -86,7 +86,9 @@ class _TrailerPageState extends State<TrailerPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(AppOrientation.lockLandscape());
+    // Dedicated trailer player: opens in landscape as before; rotation is
+    // allowed on this page only.
+    unawaited(AppOrientation.enterPlayer(this, landscapeFirst: true));
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     if (_hasUrl) _initPlayer();
   }
@@ -405,8 +407,8 @@ class _TrailerPageState extends State<TrailerPage> with WidgetsBindingObserver {
     WakelockPlus.disable();
 
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    // Portrait on exit; manual rotation is re-enabled afterwards.
-    unawaited(AppOrientation.restoreDefault());
+    // Portrait-only again once no other player page is open.
+    unawaited(AppOrientation.exitPlayer(this));
     if (kDebugMode) {
       debugPrint('TRAILER_FLOW: Trailer player disposed');
     }

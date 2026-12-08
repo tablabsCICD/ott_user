@@ -3,6 +3,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:ott/app/core/network/api_error.dart';
+import 'package:ott/app/core/utils/app_l10n.dart';
 import 'package:ott/app/core/utils/content_type.dart';
 import 'package:ott/app/pages/movie%20details%20page/MovieDetailsPage.dart';
 import 'package:ott/app/pages/series%20details%20page/seriesdetailspage.dart';
@@ -11,6 +13,7 @@ import 'package:ott/app/provider/dashboardProvider.dart';
 import 'package:ott/app/provider/offline_download_provider.dart';
 import 'package:ott/app/provider/playMediaProvider.dart';
 import 'package:ott/app/provider/purchaseContentProvider.dart';
+import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
 import 'package:ott/app/widgets/responsive_poster_image.dart';
 import 'package:ott/app/widgets/show_toast.dart';
@@ -49,9 +52,13 @@ class _WatchlistPageState extends State<WatchlistPage> {
   bool isLoading = true;
   bool isOffline = false;
   late WatchlistFilter selectedFilter;
+
   /// Gifted To You only: message of the last failed fetch (null = no error).
   String? _giftedLoadError;
   Future<void>? _giftedLoad;
+
+  /// Watchlist tabs: the last fetch for [selectedFilter] failed (null = ok).
+  ApiFailure? _loadFailure;
 
   /// Gifted To You only: a card was tapped and its screen is opening / open.
   /// Ignores repeat taps so the player is not pushed twice.
@@ -80,39 +87,44 @@ class _WatchlistPageState extends State<WatchlistPage> {
     if (!widget.giftedOnly) return _loadWatchlist();
     // Gifted To You: never run two fetches at once (connectivity change,
     // retry and pull-to-refresh can overlap).
-    return _giftedLoad ??=
-        _loadGifted().whenComplete(() => _giftedLoad = null);
+    return _giftedLoad ??= _loadGifted().whenComplete(() => _giftedLoad = null);
   }
 
   Future<void> _loadGifted() async {
     final purchaseProvider = context.read<PurchaseContentProvider>();
     final offlineProvider = context.read<OfflineDownloadProvider>();
-    await context.read<PlayMediaProvider>().loadLocalResumes();
-    await _updateConnectionStatus();
-    // Keeps the "Offline" badge on gifted cards that are also downloaded.
-    await offlineProvider.loadDownloadedContents();
+    // No context lookups here: this also runs from initState.
+    final lang = appL10n();
     String? error;
-    if (isOffline) {
-      if (!mounted) return;
-      error = AppLocalizations.of(context)!.msgNoInternetConnection;
-    } else {
-      final result = await _fetchWatchlistContent(
-        purchaseProvider,
-        WatchlistFilter.gifted,
-      );
-      if (result['success'] != true) {
-        error = result['message']?.toString();
-        if (error == null || error.trim().isEmpty) {
-          if (!mounted) return;
-          error = AppLocalizations.of(context)!.msgSomethingWentWrongTryAgain;
+    try {
+      await context.read<PlayMediaProvider>().loadLocalResumes();
+      await _updateConnectionStatus();
+      // Keeps the "Offline" badge on gifted cards that are also downloaded.
+      await offlineProvider.loadDownloadedContents();
+      if (isOffline) {
+        error = lang.msgNoInternetConnection;
+      } else {
+        final result = await _fetchWatchlistContent(
+          purchaseProvider,
+          WatchlistFilter.gifted,
+        );
+        if (result['success'] != true) {
+          error = result['message']?.toString();
+          if (error == null || error.trim().isEmpty) {
+            error = lang.msgSomethingWentWrongTryAgain;
+          }
         }
       }
-    }
-    if (mounted) {
-      setState(() {
-        _giftedLoadError = error;
-        isLoading = false;
-      });
+    } catch (e) {
+      error =
+          ApiErrors.fromException(e, source: 'watchlistGifted').message(lang);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _giftedLoadError = error;
+          isLoading = false;
+        });
+      }
     }
   }
 
@@ -129,14 +141,69 @@ class _WatchlistPageState extends State<WatchlistPage> {
         Provider.of<PurchaseContentProvider>(context, listen: false);
     final offlineProvider =
         Provider.of<OfflineDownloadProvider>(context, listen: false);
-    await context.read<PlayMediaProvider>().loadLocalResumes();
-    await _updateConnectionStatus();
-    await offlineProvider.loadDownloadedContents();
-    if (!isOffline) {
-      await _fetchWatchlistContent(purchaseProvider, selectedFilter);
+    final filter = selectedFilter;
+    try {
+      await context.read<PlayMediaProvider>().loadLocalResumes();
+      await _updateConnectionStatus();
+      await offlineProvider.loadDownloadedContents();
+      _applyFetchResult(
+        filter,
+        isOffline
+            ? null
+            : await _fetchWatchlistContent(purchaseProvider, filter),
+      );
+    } catch (e) {
+      _applyFetchResult(filter, _exceptionResult(e));
+    } finally {
+      if (mounted && selectedFilter == filter) {
+        setState(() => isLoading = false);
+      }
     }
-    if (mounted) {
-      setState(() => isLoading = false);
+  }
+
+  Map<String, Object> _exceptionResult(Object e) => {
+        'success': false,
+        'failure': ApiErrors.fromException(e, source: 'watchlist'),
+      };
+
+  /// Records the outcome of a fetch for [filter] — ignored when the user has
+  /// already switched to another tab. A null [result] means no request was
+  /// made (offline: downloads only).
+  void _applyFetchResult(WatchlistFilter filter, Map<String, Object>? result) {
+    if (!mounted || selectedFilter != filter) return;
+    ApiFailure? failure;
+    if (result != null && result['success'] != true) {
+      final carried = result['failure'];
+      failure = carried is ApiFailure
+          ? carried
+          : ApiFailure(
+              kind: ApiErrorKind.unexpected,
+              backendMessage:
+                  ApiErrors.safeMessage(result['message']?.toString()),
+            );
+    }
+    setState(() => _loadFailure = failure);
+  }
+
+  /// Try Again: repeats only the list request for the visible tab.
+  Future<void> _retryWatchlist() async {
+    final filter = selectedFilter;
+    final purchaseProvider = context.read<PurchaseContentProvider>();
+    setState(() {
+      _loadFailure = null;
+      isLoading = true;
+    });
+    try {
+      _applyFetchResult(
+        filter,
+        await _fetchWatchlistContent(purchaseProvider, filter),
+      );
+    } catch (e) {
+      _applyFetchResult(filter, _exceptionResult(e));
+    } finally {
+      if (mounted && selectedFilter == filter) {
+        setState(() => isLoading = false);
+      }
     }
   }
 
@@ -170,20 +237,30 @@ class _WatchlistPageState extends State<WatchlistPage> {
     setState(() {
       selectedFilter = filter;
       isLoading = true;
+      _loadFailure = null;
     });
 
     final purchaseProvider =
         Provider.of<PurchaseContentProvider>(context, listen: false);
     final offlineProvider =
         Provider.of<OfflineDownloadProvider>(context, listen: false);
-    await _updateConnectionStatus();
-    await offlineProvider.loadDownloadedContents();
-    if (!isOffline) {
-      await _fetchWatchlistContent(purchaseProvider, filter);
+    try {
+      await _updateConnectionStatus();
+      await offlineProvider.loadDownloadedContents();
+      _applyFetchResult(
+        filter,
+        isOffline
+            ? null
+            : await _fetchWatchlistContent(purchaseProvider, filter),
+      );
+    } catch (e) {
+      _applyFetchResult(filter, _exceptionResult(e));
+    } finally {
+      // A newer tab selection owns the loading flag.
+      if (mounted && selectedFilter == filter) {
+        setState(() => isLoading = false);
+      }
     }
-
-    if (!mounted) return;
-    setState(() => isLoading = false);
   }
 
   Future<Map<String, Object>> _fetchWatchlistContent(
@@ -413,11 +490,19 @@ class _WatchlistPageState extends State<WatchlistPage> {
                         offlineProvider: offlineProvider,
                       );
 
+                      final failure = _loadFailure;
                       if (items.isEmpty) {
+                        // Empty only after a successful fetch.
+                        if (failure != null) {
+                          return ApiErrorView(
+                            failure: failure,
+                            onRetry: _retryWatchlist,
+                          );
+                        }
                         return _emptyState(theme, showSegmentedToggle: false);
                       }
 
-                      return GridView.builder(
+                      final grid = GridView.builder(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 16, vertical: 8),
                         itemCount: items.length,
@@ -429,6 +514,18 @@ class _WatchlistPageState extends State<WatchlistPage> {
                           childAspectRatio: 16 / 9,
                         ),
                         itemBuilder: (_, i) => _netflixCard(context, items[i]),
+                      );
+                      if (failure == null) return grid;
+                      // Failed refresh: keep this tab's data, compact notice.
+                      return Column(
+                        children: [
+                          ApiErrorView(
+                            failure: failure,
+                            compact: true,
+                            onRetry: _retryWatchlist,
+                          ),
+                          Expanded(child: grid),
+                        ],
                       );
                     },
                   ),
@@ -717,7 +814,14 @@ class _WatchlistPageState extends State<WatchlistPage> {
   }) {
     final entriesById = <int, _WatchlistEntry>{};
 
-    for (final userContent in purchaseProvider.userContentList) {
+    // Never show a list that was loaded for a different tab.
+    final bool listMatchesTab = purchaseProvider.hasListFor(
+      isGifted: selectedFilter == WatchlistFilter.gifted,
+      isExpired: selectedFilter == WatchlistFilter.expired,
+    );
+    for (final userContent in (listMatchesTab || isOffline)
+        ? purchaseProvider.userContentList
+        : const <Never>[]) {
       final movie = userContent.movie;
       final movieId = movie?.id;
       if (movie == null || movieId == null) continue;

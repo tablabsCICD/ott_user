@@ -12,6 +12,7 @@ import 'package:ott/data/models/user.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../data/models/response/get_dashboard_data.dart';
 import '../core/constant/api_constant.dart';
+import '../core/network/api_error.dart';
 import '../core/network/api_helper.dart';
 import 'baseProvider.dart';
 
@@ -43,19 +44,62 @@ class DashboardProvider extends BaseProvider {
 
   // ==================== DASHBOARD LOAD ====================
 
+  // Dashboard request state. [_dashboardData] is kept until a successful
+  // response replaces it; [_dashboardDataType] is the type it belongs to.
+  ApiFailure? _dashboardError;
+  String? _dashboardDataType;
+  bool _hasLoadedDashboard = false;
+  Future<void> Function()? _lastDashboardRequest;
+
+  /// Why the latest dashboard load failed; null after a success.
+  ApiFailure? get dashboardError => _dashboardError;
+
+  /// True once a dashboard load completed successfully, so empty rows really
+  /// mean "no content" (never shown before the first load or after a failure).
+  bool get hasLoadedDashboard => _hasLoadedDashboard;
+
+  /// The content type the current [dashboardData] was loaded for.
+  String? get dashboardDataType => _dashboardDataType;
+
+  /// Marks the dashboard as loading for [type] before slower preliminary
+  /// work (e.g. continue watching) runs, so stale or empty rows of another
+  /// tab are never shown. Call from event handlers / async code, not build.
+  void beginDashboardLoad(String type) {
+    _activeDashboardRequestId++; // an older in-flight load must not apply
+    _activeDashboardType = type;
+    _isLoadingDashboard = true;
+    notifyListeners();
+  }
+
+  /// Ends a load started by [beginDashboardLoad] that never reached
+  /// [getDashboardData] (e.g. no signed-in user).
+  void cancelDashboardLoad() {
+    _activeDashboardRequestId++;
+    if (!_isLoadingDashboard) return;
+    _isLoadingDashboard = false;
+    notifyListeners();
+  }
+
+  /// Repeats the last dashboard request with the same parameters.
+  Future<void> retryDashboard() async {
+    final request = _lastDashboardRequest;
+    if (request != null) await request();
+  }
+
   Future<void> getDashboardData(
     String type,
     List<String> languages,
     int userId,
   ) async {
+    _lastDashboardRequest = () => getDashboardData(type, languages, userId);
     final requestId = ++_activeDashboardRequestId;
     _activeDashboardType = type;
 
-    _dashboardData = [];
     _isLoadingDashboard = true;
     notifyListeners();
 
     List<DashboardData> finalDashboardData = [];
+    ApiFailure? failure;
 
     for (final lang in languages) {
       if (requestId != _activeDashboardRequestId) return;
@@ -77,12 +121,29 @@ class DashboardProvider extends BaseProvider {
         finalDashboardData.addAll(latest);
         finalDashboardData.addAll(trending);
         finalDashboardData.addAll(upcoming);
-      } catch (e) {}
+      } catch (e) {
+        failure ??= ApiException.failureOf(e,
+            source: 'DashboardProvider.getDashboardData');
+      }
     }
 
     if (requestId != _activeDashboardRequestId) return;
 
-    _dashboardData = finalDashboardData;
+    final sameType = (_dashboardDataType ?? '').trim().toUpperCase() ==
+        type.trim().toUpperCase();
+    if (failure == null || finalDashboardData.isNotEmpty) {
+      // Success (or a partial success for some languages): replace rows.
+      _dashboardData = finalDashboardData;
+      _dashboardDataType = type;
+      _hasLoadedDashboard = true;
+    } else if (!sameType) {
+      // Rows of another content type must not be shown for this tab.
+      _dashboardData = [];
+      _dashboardDataType = type;
+      _hasLoadedDashboard = false;
+    }
+    // On failure keep the existing rows of the same type.
+    _dashboardError = failure;
     _isLoadingDashboard = false;
     notifyListeners();
   }
@@ -210,7 +271,12 @@ class DashboardProvider extends BaseProvider {
       final responseBody = json.decode(response.body);
       return DashboardResponse.fromJson(responseBody).data ?? [];
     } else {
-      throw Exception('$endpoint paged API Failed');
+      throw ApiException(
+        ApiErrors.fromResponse(response,
+                source: 'DashboardProvider.$endpoint') ??
+            ApiFailure(
+                kind: ApiErrorKind.otherHttp, statusCode: response.statusCode),
+      );
     }
   }
 
@@ -238,6 +304,7 @@ class DashboardProvider extends BaseProvider {
     String apiUrl = ApiConstant.getVideoById(id, user?.id ?? 1);
     ApiHelper apiHelper = ApiHelper();
 
+    const source = 'DashboardProvider.getContentById';
     try {
       var response = await apiHelper.getApi(apiUrl);
       if (response.statusCode == 200) {
@@ -247,14 +314,38 @@ class DashboardProvider extends BaseProvider {
 
         if (addUserResponse.success == true &&
             addUserResponse.data?.contentList != null) {
+          _contentErrors.remove(id);
           _content = addUserResponse.data!.contentList!;
           notifyListeners();
           return _content;
         }
+        if (addUserResponse.success == true) {
+          // Request succeeded but the title does not exist: not an error.
+          _contentErrors.remove(id);
+          return null;
+        }
+        _contentErrors[id] = ApiErrors.fromResponse(response, source: source) ??
+            ApiFailure(
+              kind: ApiErrorKind.invalidResponse,
+              statusCode: response.statusCode,
+              backendMessage: ApiErrors.extractMessage(responseBody),
+            );
+      } else {
+        _contentErrors[id] = ApiErrors.fromResponse(response, source: source) ??
+            ApiFailure(
+                kind: ApiErrorKind.otherHttp, statusCode: response.statusCode);
       }
-    } catch (error) {}
+    } catch (error) {
+      _contentErrors[id] = ApiErrors.fromException(error, source: source);
+    }
     return null;
   }
+
+  final Map<int, ApiFailure> _contentErrors = {};
+
+  /// Why the latest [getContentById] for [id] failed; null when it succeeded
+  /// (including "succeeded, but no such title").
+  ApiFailure? contentErrorFor(int id) => _contentErrors[id];
 
   Future<void> getCastByContentId(int contentId) async {
     _isLoadingCast = true;
@@ -303,7 +394,8 @@ class DashboardProvider extends BaseProvider {
     ApiHelper apiHelper = ApiHelper();
 
     try {
-      var response = await apiHelper.getApi1(apiUrl);
+      // Bounded (10s) so pages awaiting this never keep a loader up forever.
+      var response = await apiHelper.getApi(apiUrl);
 
       if (cwRequestId != _activeContinueWatchRequestId ||
           type.trim().toUpperCase() !=
@@ -473,6 +565,11 @@ class DashboardProvider extends BaseProvider {
     _activeDashboardType = null;
     _activeContinueWatchType = null;
     _isLoadingDashboard = false;
+    _dashboardError = null;
+    _dashboardDataType = null;
+    _hasLoadedDashboard = false;
+    _lastDashboardRequest = null;
+    _contentErrors.clear();
     _dashboardData.clear();
     _continueWatchedMovies.clear();
     _castList.clear();

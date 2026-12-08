@@ -488,6 +488,12 @@ enum RechargeCreditStatus {
 /// payment the backend reports as authorized/captured (money taken).
 const paymentReceivedAwaitingCredit = 'payment_received_awaiting_credit';
 
+/// `lastOutcome` of an order whose Razorpay Checkout reported cancellation
+/// or an error. Not a financial outcome: the customer may already have paid
+/// (closed Checkout before verification), so it stays Processing until the
+/// backend answers.
+const checkoutClosedOutcome = 'checkout_closed';
+
 /// `lastOutcome` of an attempt whose order creation timed out or lost the
 /// connection: the order may exist, but checkout never opened.
 const orderInterruptedOutcome = 'order_interrupted';
@@ -750,6 +756,11 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
       return true; // unknown: let the request decide
     }
   }
+
+  /// Device connectivity through the same bounded check used for status
+  /// checks (unknown counts as online). Used only to word a message after a
+  /// request already failed; it is never an extra request before an API call.
+  Future<bool> isDeviceOnline() => _isOnline();
 
   bool isBusy(String localId) => _busy.contains(localId);
 
@@ -1029,6 +1040,12 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
         if (record.lastOutcome == paymentReceivedAwaitingCredit) {
           return RechargeUiStatus.confirmationPending;
         }
+        if (record.lastOutcome == checkoutClosedOutcome) {
+          // Checkout closed: unknown until the backend answers.
+          return busy
+              ? RechargeUiStatus.processing
+              : RechargeUiStatus.confirmationPending;
+        }
         return busy ? RechargeUiStatus.pending : RechargeUiStatus.interrupted;
       case PendingVerificationState.pending:
         return busy
@@ -1185,10 +1202,12 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
         'amountPaise=$amountPaise');
   }
 
-  /// Razorpay reported failure or cancellation for the order. The attempt
-  /// is kept in history as Payment Unsuccessful / Cancelled; records that
-  /// already hold a payment are not touched. Recovery checks a closed order
-  /// once more later, in case the backend still captured it.
+  /// Razorpay reported cancellation or an error for the order. This is NOT
+  /// a financial outcome (the customer may have paid and closed Checkout
+  /// before verification), so the attempt stays open as Processing; only
+  /// [resolveClosedCheckout], recovery or a status check decides it from the
+  /// backend. Records past Checkout (payment persisted, credited, closed) are
+  /// never touched, so a late callback cannot overwrite them.
   Future<void> recordCheckoutClosed(
     String? orderId, {
     String? reason,
@@ -1196,17 +1215,122 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
   }) async {
     if (!isSupportedPlatform || orderId == null || orderId.isEmpty) return;
     final existing = await _store.find(orderId);
-    if (existing != null) _setBusy(existing.localId, false);
-    if (existing?.state == PendingVerificationState.awaitingCallback) {
-      await _store.upsert(existing!.copyWith(
-        state: cancelled
-            ? PendingVerificationState.cancelled
-            : PendingVerificationState.failed,
-        lastOutcome: reason ?? (cancelled ? 'cancelled' : 'failed'),
-      ));
+    if (existing?.state == PendingVerificationState.awaitingCallback &&
+        existing!.lastOutcome != paymentReceivedAwaitingCredit) {
+      await _store.upsert(existing.copyWith(lastOutcome: checkoutClosedOutcome));
     }
     _log('CHECKOUT_CLOSED order=${maskRazorpayId(orderId)} '
-        'reason=${reason ?? 'failed'}');
+        'sdk=${reason ?? (cancelled ? 'cancelled' : 'failed')} state=processing');
+  }
+
+  /// Decides a Checkout that Razorpay reported as cancelled/failed from the
+  /// backend's answer for the original order (GET recharge-status, then the
+  /// POST reconciliation when Razorpay has the money):
+  /// - CREDITED → success (credited amount from the backend);
+  /// - payment authorized/captured → Processing (reconciled automatically);
+  /// - backend CANCELLED / FAILED / REFUNDED without a payment → that
+  ///   terminal status;
+  /// - unpaid, pending, unknown or no answer → stays Processing. An unpaid
+  ///   order right after Checkout closed is not proof that no payment can
+  ///   still arrive; recovery closes it with the existing rules
+  ///   ([abandonedCheckoutAfter]).
+  /// Never creates an order, never opens Checkout, never credits locally.
+  Future<PaymentResult> resolveClosedCheckout(
+    String orderId, {
+    bool cancelled = false,
+  }) async {
+    final record =
+        isSupportedPlatform && orderId.isNotEmpty ? await _store.find(orderId) : null;
+    if (record == null) {
+      // Nothing recoverable was recorded: report the SDK outcome as before.
+      return PaymentResult(
+        success: false,
+        cancelled: cancelled,
+        message: cancelled
+            ? PaymentResult.defaultCancelledMessage
+            : appL10n().sysPaymentCancelledOrFailed,
+        orderId: orderId.isEmpty ? null : orderId,
+        gateway: PaymentGatewayType.razorpay,
+      );
+    }
+    _setBusy(record.localId, true);
+    try {
+      var snapshot = await fetchRechargeSnapshot(orderId);
+      var current = await _store.find(orderId) ?? record;
+      if (current.state != PendingVerificationState.awaitingCallback) {
+        // A success callback, webhook recovery or a check already moved it
+        // on: that newer, backend-backed state wins.
+        return _resultForRecord(current);
+      }
+      if (!_creditedFor(snapshot, current.paymentId) &&
+          snapshot.paymentReceived) {
+        snapshot = await reconcileOrder(orderId);
+        current = await _store.find(orderId) ?? current;
+        if (current.state != PendingVerificationState.awaitingCallback) {
+          return _resultForRecord(current);
+        }
+      }
+      final now = _now().toUtc();
+      final answered = snapshot.failure == null && snapshot.httpStatus != null;
+      _log('CLOSED_CHECKOUT_STATUS order=${maskRazorpayId(orderId)} '
+          'http=${snapshot.httpStatus ?? '-'} '
+          'payment=${snapshot.paymentStatus ?? '-'} '
+          'credit=${snapshot.walletCreditStatus ?? '-'}');
+      if (_creditedFor(snapshot, current.paymentId)) {
+        await _markCredited(orderId, snapshot);
+        return _resultForRecord(await _store.find(orderId) ?? current);
+      }
+      if (snapshot.paymentReceived) {
+        await _store.upsert(current.copyWith(
+          lastOutcome: paymentReceivedAwaitingCredit,
+          lastCheckedAt: now,
+        ));
+        _scheduleFollowUps();
+        return _pendingResult(orderId, snapshot.paymentId ?? current.paymentId,
+            localId: current.localId);
+      }
+      final payment = snapshot.paymentStatus?.toUpperCase();
+      if (snapshot.status == RechargeCreditStatus.failed) {
+        // The backend itself reports the order's final, unpaid outcome.
+        final state = payment == 'REFUNDED'
+            ? PendingVerificationState.refunded
+            : payment == 'CANCELLED'
+                ? PendingVerificationState.cancelled
+                : PendingVerificationState.failed;
+        await _store.upsert(current.copyWith(
+          state: state,
+          lastOutcome: 'status_${(payment ?? 'failed').toLowerCase()}',
+          lastCheckedAt: now,
+        ));
+        return state == PendingVerificationState.cancelled
+            ? PaymentResult(
+                success: false,
+                cancelled: true,
+                message: PaymentResult.defaultCancelledMessage,
+                orderId: orderId,
+                localId: current.localId,
+                gateway: PaymentGatewayType.razorpay,
+              )
+            : PaymentResult(
+                success: false,
+                message: appL10n().sysPaymentCancelledOrFailed,
+                orderId: orderId,
+                localId: current.localId,
+                gateway: PaymentGatewayType.razorpay,
+              );
+      }
+      // Unpaid / pending / unknown / no answer: keep it Processing.
+      await _store.upsert(current.copyWith(
+        lastOutcome: checkoutClosedOutcome,
+        lastCheckedAt: answered ? now : current.lastCheckedAt,
+      ));
+      _scheduleFollowUps();
+      return _pendingResult(orderId, current.paymentId,
+          localId: current.localId,
+          notice: snapshot.failure == 'timeout' ? 'timeout' : null);
+    } finally {
+      _setBusy(record.localId, false);
+    }
   }
 
   /// Handles the Razorpay success callback: persists the payment, then
@@ -1417,12 +1541,13 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
       return _pendingResult(orderId, record?.paymentId, localId: localId);
     }
     if (orderId.isEmpty) {
-      // No order was created: nothing to look up, nothing was paid.
+      // No order was created: nothing to look up, nothing was paid. Never
+      // reported as Interrupted (that would repeat the same pop-up forever).
+      _log('STATUS_CHECK_SKIPPED local=${localId ?? '-'} reason=no_order_id');
       return PaymentResult(
         success: false,
-        interrupted: true,
         notice: 'not_started',
-        message: appL10n().payStatusInterruptedMessage,
+        message: appL10n().payStatusNotStartedMessage,
         localId: localId,
         gateway: PaymentGatewayType.razorpay,
       );
@@ -1625,8 +1750,17 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
           gateway: PaymentGatewayType.razorpay,
         );
       case RechargeUiStatus.interrupted:
-        if (record.state == PendingVerificationState.awaitingCallback ||
-            !record.hasOrder) {
+        if (!record.hasOrder) {
+          // Checkout never opened for this attempt: nothing was paid.
+          return PaymentResult(
+            success: false,
+            notice: 'not_started',
+            message: appL10n().payStatusNotStartedMessage,
+            localId: record.localId,
+            gateway: PaymentGatewayType.razorpay,
+          );
+        }
+        if (record.state == PendingVerificationState.awaitingCallback) {
           return PaymentResult(
             success: false,
             interrupted: true,

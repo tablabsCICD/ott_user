@@ -22,12 +22,12 @@ class MainActivity : FlutterActivity() {
     private var uprightListener: OrientationEventListener? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // Phones open in portrait (never sideways at launch); rotation is
-        // handed back to the system once the phone is held upright. TV and
-        // large screens keep their default orientation.
-        if (savedInstanceState == null && isPhoneSized()) {
+        // Phones: portrait for the whole app, whatever the auto-rotate
+        // setting. Only media player pages widen it (see
+        // allowPlayerRotationWhenSideways); leaving them locks portrait
+        // again. TV and large screens keep their default orientation.
+        if (isPhoneSized()) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            releasePortraitWhenUpright()
         }
         super.onCreate(savedInstanceState)
 
@@ -50,37 +50,57 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
-     * Keeps the current portrait request until the device is physically
-     * upright, then returns rotation to the system (auto-rotate setting).
-     * Does nothing if something else (e.g. the full-screen player) changed
-     * the requested orientation meanwhile. Non-phones are released at once.
+     * Leaving a player. Phones stay portrait-only (regular screens never
+     * rotate); non-phones (TV, tablets) return to the system orientation as
+     * before.
      */
     private fun releasePortraitWhenUpright() {
-        uprightListener?.disable()
-        uprightListener = null
+        cancelOrientationListener()
         if (!isPhoneSized()) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             return
         }
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    }
+
+    /**
+     * A full-screen player opened in landscape (its existing start). Once
+     * the phone is physically held sideways, also allow rotating back to
+     * portrait (and between landscapes) for the rest of playback, honouring
+     * the system auto-rotate lock (FULL_USER). Ignored if the app has left
+     * the landscape request meanwhile (player closed). Phones only.
+     */
+    private fun allowPlayerRotationWhenSideways() {
+        cancelOrientationListener()
+        if (!isPhoneSized()) return
         val listener = object : OrientationEventListener(this) {
             override fun onOrientationChanged(degrees: Int) {
                 if (degrees == ORIENTATION_UNKNOWN) return
-                if (degrees <= 30 || degrees >= 330) {
-                    disable()
-                    if (uprightListener === this) uprightListener = null
-                    if (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
-                        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                    }
+                val sideways = degrees in 60..120 || degrees in 240..300
+                if (!sideways) return
+                disable()
+                if (uprightListener === this) uprightListener = null
+                if (requestedOrientation in landscapeRequests) {
+                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER
                 }
             }
         }
         if (listener.canDetectOrientation()) {
             uprightListener = listener
             listener.enable()
-        } else if (requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_PORTRAIT) {
-            // No sensor: nothing to wait for.
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
+    }
+
+    private val landscapeRequests = setOf(
+        ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE,
+        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+        ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
+        ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE,
+    )
+
+    private fun cancelOrientationListener() {
+        uprightListener?.disable()
+        uprightListener = null
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -93,6 +113,10 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "releasePortraitWhenUpright" -> {
                     releasePortraitWhenUpright()
+                    result.success(null)
+                }
+                "allowPlayerRotationWhenSideways" -> {
+                    allowPlayerRotationWhenSideways()
                     result.success(null)
                 }
                 else -> result.notImplemented()

@@ -1,3 +1,4 @@
+import 'package:ott/app/core/network/api_error.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:ott/app/core/constant/app_constant.dart';
@@ -390,11 +391,18 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
         isSuccess: true,
       );
       pushPostLogoutReplacement(context);
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
+      // Not deleted (incl. HTTP 200 with success:false): stay signed in and
+      // show the backend's reason when it gave one.
+      final lang = AppLocalizations.of(context)!;
+      final failure = ApiException.failureOf(error, source: 'deleteAccount');
       CustomToast.show(
         context,
-        AppLocalizations.of(context)!.profileUnableDeleteAccount,
+        failure.backendMessage ??
+            (failure.isConnectivity
+                ? failure.message(lang)
+                : lang.profileUnableDeleteAccount),
         isSuccess: false,
       );
     } finally {

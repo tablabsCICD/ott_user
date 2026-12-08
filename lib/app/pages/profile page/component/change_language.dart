@@ -2,6 +2,8 @@ import 'dart:developer';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:ott/app/core/network/api_error.dart';
+import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:ott/app/pages/NavigationPage.dart';
 import 'package:ott/app/provider/language_provider.dart';
 import 'package:ott/app/provider/userProvider.dart';
@@ -25,22 +27,27 @@ class _ChangeLanguageState extends State<ChangeLanguage> {
   void initState() {
     super.initState();
 
-    Future.microtask(() async {
-      final languageProvider = context.read<LanguageProvider>();
-      final userProvider = context.read<UserProvider>();
+    Future.microtask(_loadLanguages);
+  }
 
-      // 1️⃣ NEW grouped API
-      await languageProvider.fetchGroupedLanguages();
+  /// Loads the language list (also the Try Again action after a failure).
+  Future<void> _loadLanguages() async {
+    if (!mounted) return;
+    final languageProvider = context.read<LanguageProvider>();
+    final userProvider = context.read<UserProvider>();
 
-      // 2️⃣ KEEP OLD FLOW (IMPORTANT)
-      final userSelected = userProvider.userObject.selectedLanguages ?? [];
+    // 1️⃣ NEW grouped API
+    await languageProvider.fetchGroupedLanguages();
+    if (!mounted) return;
 
-      if (userSelected.isNotEmpty) {
-        languageProvider.updateLanguages(
-          List<String>.from(userSelected),
-        );
-      }
-    });
+    // 2️⃣ KEEP OLD FLOW (IMPORTANT)
+    final userSelected = userProvider.userObject.selectedLanguages ?? [];
+
+    if (userSelected.isNotEmpty) {
+      languageProvider.updateLanguages(
+        List<String>.from(userSelected),
+      );
+    }
   }
 
   Future<void> _saveLanguages(
@@ -62,6 +69,7 @@ class _ChangeLanguageState extends State<ChangeLanguage> {
     final result =
         await userProvider.updateUserLang(provider.selectedLanguages);
 
+    if (!mounted) return;
     setState(() => _saving = false);
 
     if (result['success'] == true) {
@@ -216,13 +224,12 @@ class _ChangeLanguageState extends State<ChangeLanguage> {
             }
 
             if (provider.error != null) {
-              return Center(
-                child: Text(
-                  lang.langFailedToLoad,
-                  style: TextStyle(
-                    color: theme.canvasColor,
-                  ),
+              return ApiErrorView(
+                failure: ApiFailure(
+                  kind: ApiErrorKind.unexpected,
+                  backendMessage: lang.langFailedToLoad,
                 ),
+                onRetry: _loadLanguages,
               );
             }
 

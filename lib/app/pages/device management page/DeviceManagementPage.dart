@@ -2,7 +2,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'package:ott/app/core/network/api_error.dart';
 import 'package:ott/app/provider/session_device_provider.dart';
+import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
 import 'package:ott/app/widgets/show_toast.dart';
 import 'package:ott/data/models/anti_piracy_models.dart';
@@ -38,7 +40,9 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
       appBar: FilmytellAppBar(title: lang.deviceManagement),
       body: Consumer<SessionDeviceProvider>(
         builder: (context, provider, child) {
-          if (provider.isLoading && provider.devices.isEmpty) {
+          if (provider.devices.isEmpty &&
+              (provider.isLoading ||
+                  (!provider.hasLoaded && provider.errorMessage == null))) {
             return const Center(child: CircularProgressIndicator());
           }
 
@@ -60,7 +64,7 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
             );
           }
 
-          return RefreshIndicator(
+          final list = RefreshIndicator(
             onRefresh: provider.fetchDevices,
             child: ListView.separated(
               padding: EdgeInsets.symmetric(
@@ -74,6 +78,22 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
                 return _DeviceCard(device: device);
               },
             ),
+          );
+          final refreshError = provider.errorMessage;
+          if (refreshError == null) return list;
+          // Failed refresh: the loaded devices stay; non-blocking notice.
+          return Column(
+            children: [
+              ApiErrorView(
+                failure: ApiFailure(
+                  kind: ApiErrorKind.unexpected,
+                  backendMessage: refreshError,
+                ),
+                compact: true,
+                onRetry: provider.fetchDevices,
+              ),
+              Expanded(child: list),
+            ],
           );
         },
       ),
@@ -226,7 +246,8 @@ class _DeviceCard extends StatelessWidget {
       context,
       success
           ? AppLocalizations.of(context)!.deviceRemovedSuccessfully
-          : provider.errorMessage ?? '',
+          : provider.removeErrorMessage ??
+              AppLocalizations.of(context)!.msgUnableToRemoveDevice,
       isSuccess: success,
     );
   }

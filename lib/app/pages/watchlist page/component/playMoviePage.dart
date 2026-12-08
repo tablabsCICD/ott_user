@@ -236,15 +236,15 @@ class _PlayMediaPageState extends State<PlayMediaPage>
   }
 
   Future<void> _enterLandscapePlayback() async {
-    await AppOrientation.lockLandscape();
+    // Opens in landscape as before; rotation is allowed on this page only.
+    await AppOrientation.enterPlayer(this, landscapeFirst: true);
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   }
 
   Future<void> _restorePortraitPlayback() async {
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    // Portrait on exit; manual rotation is re-enabled afterwards (iOS, and
-    // Android phones once held upright).
-    await AppOrientation.restoreDefault();
+    // Portrait-only again once no other player page is open.
+    await AppOrientation.exitPlayer(this);
     await AntiPiracyService.instance.disableScreenProtection();
   }
 

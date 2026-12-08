@@ -412,23 +412,32 @@ class _ProfilePageState extends State<ProfilePage> {
     final theme = Theme.of(context);
     final lang = AppLocalizations.of(context)!;
 
+    // Captured from the page before the dialog is popped: the dialog's own
+    // context is unmounted once it closes.
+    final navigator = Navigator.of(context);
+    final dashboardProvider =
+        Provider.of<DashboardProvider>(context, listen: false);
+    final bookmarkProvider =
+        Provider.of<BookmarkProvider>(context, listen: false);
+    final userProvider = Provider.of<UserProvider>(context, listen: false);
+
     showCupertinoDialog(
       context: context,
-      builder: (context) => CupertinoAlertDialog(
+      builder: (dialogContext) => CupertinoAlertDialog(
         title: Text(lang.navLogoutConfirm),
         actions: [
           CupertinoDialogAction(
             textStyle: TextStyle(color: theme.canvasColor),
             child: Text(lang.cancel),
             onPressed: () {
-              Navigator.of(context).pop();
+              Navigator.of(dialogContext).pop();
             },
           ),
           CupertinoDialogAction(
             textStyle: TextStyle(color: theme.primaryColor),
             child: Text(lang.logout),
             onPressed: () async {
-              Navigator.of(context).pop(); // Close the dialog
+              Navigator.of(dialogContext).pop(); // Close the dialog
 
               await SessionManager.instance.logoutFromServer();
               final prefs = await SharedPreferences.getInstance();
@@ -438,11 +447,12 @@ class _ProfilePageState extends State<ProfilePage> {
               await localSharePreferences.clearSession();
 
               // clear all the APIs used for the user
-              Provider.of<DashboardProvider>(context, listen: false).clear();
-              Provider.of<BookmarkProvider>(context, listen: false).clear();
-              Provider.of<UserProvider>(context, listen: false).clear();
-              Provider.of<UserProvider>(context, listen: false).disposeData();
-              pushPostLogoutReplacement(context);
+              dashboardProvider.clear();
+              bookmarkProvider.clear();
+              userProvider.clear();
+              userProvider.disposeData();
+              if (!navigator.mounted) return;
+              navigator.pushReplacement(buildPostLogoutRoute());
             },
           ),
         ],
@@ -498,9 +508,8 @@ class _ProfilePageState extends State<ProfilePage> {
     // On mobile the red header panel spans the full width behind the toolbar,
     // so its icons are white in both themes. On wider screens the panel is a
     // centred card and the toolbar icons sit on the page background.
-    final toolbarForeground = ResponsiveWidget.isMobile(context)
-        ? Colors.white
-        : theme.canvasColor;
+    final toolbarForeground =
+        ResponsiveWidget.isMobile(context) ? Colors.white : theme.canvasColor;
 
     return SliverAppBar(
       automaticallyImplyLeading: false,

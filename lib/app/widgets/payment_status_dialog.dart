@@ -13,8 +13,19 @@ enum PaymentStatusKind {
   /// Money may have been taken; the credit is not confirmed yet.
   pending,
 
-  /// The flow was interrupted (connection / app); recoverable.
+  /// An active payment (checkout opened) was interrupted; recoverable.
   interrupted,
+
+  /// The device was offline before any payment was started.
+  noInternet,
+
+  /// The payment service did not answer (5xx, timeout, unreachable server)
+  /// before any payment was started. Never a connectivity claim.
+  serviceUnavailable,
+
+  /// The recharge never reached checkout (rejected request, expired
+  /// session, invalid order, app error): nothing was paid.
+  notStarted,
 
   /// Payment definitively failed.
   unsuccessful,
@@ -37,9 +48,24 @@ PaymentStatusKind? paymentStatusKindFor(Object? result) {
   if (result['success'] == true) return PaymentStatusKind.success;
   if (result['underReview'] == true) return PaymentStatusKind.underReview;
   if (result['interrupted'] == true) return PaymentStatusKind.interrupted;
+  switch (result['notice']) {
+    case PaymentNotice.offlineBeforePayment:
+      return PaymentStatusKind.noInternet;
+    case PaymentNotice.serviceUnavailable:
+      return PaymentStatusKind.serviceUnavailable;
+    case PaymentNotice.notStarted:
+      return PaymentStatusKind.notStarted;
+  }
   if (result['pendingVerification'] == true) return PaymentStatusKind.pending;
   if (result['cancelled'] == true) return PaymentStatusKind.cancelled;
   return PaymentStatusKind.unsuccessful;
+}
+
+/// [PaymentResult.notice] values for a recharge that never reached checkout.
+abstract final class PaymentNotice {
+  static const offlineBeforePayment = 'offline_before_payment';
+  static const serviceUnavailable = 'service_unavailable';
+  static const notStarted = 'not_started';
 }
 
 PaymentStatusKind? paymentStatusKindForResult(PaymentResult result) =>
@@ -96,6 +122,7 @@ Future<void> showPaymentStatusDialog(
   required Object? result,
   Future<PaymentResult> Function(String id)? checkStatus,
   VoidCallback? onCredited,
+  VoidCallback? onRechargeWallet,
   bool userInitiated = false,
 }) async {
   final kind = paymentStatusKindFor(result);
@@ -112,8 +139,12 @@ Future<void> showPaymentStatusDialog(
       localId: localId,
       paymentId: result['paymentId']?.toString(),
       notice: result['notice']?.toString(),
+      message: kind == PaymentStatusKind.notStarted
+          ? result['message']?.toString()
+          : null,
       checkStatus: checkStatus,
       onCredited: onCredited,
+      onRechargeWallet: onRechargeWallet,
     ),
     // A check the user asked for is always answered; automatic events for
     // the same transaction and state are shown once.
@@ -132,8 +163,10 @@ class PaymentStatusDialog extends StatefulWidget {
     this.localId,
     this.paymentId,
     this.notice,
+    this.message,
     this.checkStatus,
     this.onCredited,
+    this.onRechargeWallet,
     this.cooldown = const Duration(seconds: 10),
   });
 
@@ -147,8 +180,14 @@ class PaymentStatusDialog extends StatefulWidget {
 
   /// `no_internet` / `timeout` note from the last check.
   final String? notice;
+
+  /// Specific reason, shown only for [PaymentStatusKind.notStarted].
+  final String? message;
   final Future<PaymentResult> Function(String id)? checkStatus;
   final VoidCallback? onCredited;
+
+  /// Shown as "Recharge Wallet" on a confirmed cancellation only.
+  final VoidCallback? onRechargeWallet;
 
   /// Check is disabled this long after a still-pending answer.
   final Duration cooldown;
@@ -201,6 +240,10 @@ class _PaymentStatusDialogState extends State<PaymentStatusDialog> {
       case PaymentStatusKind.cancelled:
       case PaymentStatusKind.success:
       case PaymentStatusKind.confirming:
+      // Nothing was paid: there is no payment status to check.
+      case PaymentStatusKind.noInternet:
+      case PaymentStatusKind.serviceUnavailable:
+      case PaymentStatusKind.notStarted:
         return false;
     }
   }
@@ -218,7 +261,11 @@ class _PaymentStatusDialogState extends State<PaymentStatusDialog> {
       if (!mounted) return;
       final next = paymentStatusKindForResult(result);
       setState(() {
-        _notice = result.notice;
+        // A manual check that is still unresolved says so explicitly.
+        _notice = next == PaymentStatusKind.pending &&
+                (result.notice == null || result.notice == 'cooldown')
+            ? 'still_processing'
+            : result.notice;
         if (next != null &&
             result.notice != 'timeout' &&
             result.notice != 'no_internet') {
@@ -278,6 +325,24 @@ class _PaymentStatusDialogState extends State<PaymentStatusDialog> {
           lang.payStatusInterruptedTitle,
           lang.payStatusInterruptedMessage,
         ),
+      PaymentStatusKind.noInternet => (
+          Icons.wifi_off_rounded,
+          Colors.orange.shade700,
+          lang.payStatusNoInternetTitle,
+          lang.payStatusNoInternetBeforePaymentMessage,
+        ),
+      PaymentStatusKind.serviceUnavailable => (
+          Icons.cloud_off_rounded,
+          Colors.orange.shade700,
+          lang.payStatusServiceUnavailableTitle,
+          lang.payStatusServiceUnavailableMessage,
+        ),
+      PaymentStatusKind.notStarted => (
+          Icons.info_outline_rounded,
+          scheme.onSurfaceVariant,
+          lang.payStatusNotStartedTitle,
+          widget.message ?? lang.payStatusNotStartedMessage,
+        ),
       PaymentStatusKind.unsuccessful => (
           Icons.error_outline_rounded,
           scheme.error,
@@ -309,6 +374,7 @@ class _PaymentStatusDialogState extends State<PaymentStatusDialog> {
     final noticeText = switch (_notice) {
       'no_internet' => lang.payStatusNoInternetMessage,
       'timeout' => lang.payStatusTimeoutMessage,
+      'still_processing' => lang.payStatusStillProcessing,
       _ => null,
     };
     final showReference = _reference != null &&
@@ -348,6 +414,19 @@ class _PaymentStatusDialogState extends State<PaymentStatusDialog> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : Text(lang.payStatusCheckButton),
+        ),
+      if (_kind == PaymentStatusKind.cancelled && widget.onRechargeWallet != null)
+        FilledButton(
+          key: const ValueKey('payment-status-recharge'),
+          autofocus: true,
+          style: brandButton,
+          // Closes this dialog, then lets the screen start a NEW recharge
+          // (never reopens the old Checkout).
+          onPressed: () {
+            Navigator.of(context).pop();
+            widget.onRechargeWallet!();
+          },
+          child: Text(lang.rechargeWallet),
         ),
       if (isSuccess)
         FilledButton(

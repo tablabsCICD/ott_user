@@ -2,9 +2,11 @@ import 'package:ott/app/pages/profile%20page/purchase_invoice_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
+import 'package:ott/app/core/network/api_error.dart';
 import 'package:ott/app/core/utils/content_type.dart';
 import 'package:ott/app/provider/purchase_history_provider.dart';
 import 'package:ott/app/provider/themeProvider.dart';
+import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:ott/app/widgets/content_type_chip.dart';
 import 'package:ott/app/widgets/responsive_poster_image.dart';
 import 'package:ott/app/widgets/show_toast.dart';
@@ -158,7 +160,7 @@ class _PurchaseHistoryPageState extends State<PurchaseHistoryPage> {
     AppLocalizations l10n,
     PurchaseHistoryProvider provider,
   ) {
-    if (provider.isLoading) {
+    if (provider.isLoading || !provider.hasLoaded) {
       return const Center(child: CircularProgressIndicator());
     }
 
@@ -180,7 +182,7 @@ class _PurchaseHistoryPageState extends State<PurchaseHistoryPage> {
       );
     }
 
-    return RefreshIndicator(
+    final list = RefreshIndicator(
       onRefresh: provider.fetchPurchaseHistory,
       child: ListView.separated(
         physics: const AlwaysScrollableScrollPhysics(),
@@ -190,6 +192,22 @@ class _PurchaseHistoryPageState extends State<PurchaseHistoryPage> {
         itemBuilder: (context, index) =>
             _PurchaseHistoryCard(item: provider.items[index]),
       ),
+    );
+    final refreshError = provider.error;
+    if (refreshError == null) return list;
+    // Failed refresh: the loaded history stays; non-blocking notice.
+    return Column(
+      children: [
+        ApiErrorView(
+          failure: ApiFailure(
+            kind: ApiErrorKind.unexpected,
+            backendMessage: refreshError,
+          ),
+          compact: true,
+          onRetry: provider.fetchPurchaseHistory,
+        ),
+        Expanded(child: list),
+      ],
     );
   }
 

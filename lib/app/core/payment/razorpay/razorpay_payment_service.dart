@@ -24,6 +24,7 @@ class RazorpayPaymentService {
     LocalSharePreferences? preferences,
     RazorpayWalletVerificationService? walletVerification,
     this.orderRequestTimeout = const Duration(seconds: 15),
+    this.closedCheckoutCheckTimeout = const Duration(seconds: 35),
   })  : _apiHelper = apiHelper ?? ApiHelper(),
         _preferences =
             preferences ?? LocalSharePreferences.localSharePreferences,
@@ -35,6 +36,10 @@ class RazorpayPaymentService {
 
   /// Timeout for each wallet order-creation request.
   final Duration orderRequestTimeout;
+
+  /// Longest wait for the backend after Checkout reports cancel/error
+  /// (GET status plus, if Razorpay has the money, one reconciliation).
+  final Duration closedCheckoutCheckTimeout;
 
   /// Android only: persisted, retried and recoverable verification.
   final RazorpayWalletVerificationService _walletVerification;
@@ -417,6 +422,15 @@ class RazorpayPaymentService {
 
       final rawWebMessage = webResult['message']?.toString();
       final webCancelled = PaymentResult.looksCancelled(rawWebMessage);
+      if (RazorpayWalletVerificationService.isSupportedPlatform) {
+        // Same rule as Android: a dismissed Checkout is decided from the
+        // backend, never assumed cancelled.
+        onConfirming?.call();
+        final closed = Completer<PaymentResult>();
+        await _resolveClosedCheckout(closed, order.orderId, webCancelled,
+            reason: webCancelled ? 'cancelled' : 'failed');
+        return closed.future;
+      }
       unawaited(_walletVerification.recordCheckoutClosed(
         order.orderId,
         reason: webCancelled ? 'cancelled' : 'failed',
@@ -555,6 +569,25 @@ class RazorpayPaymentService {
     final user = await _getUser();
 
     if (completer == null || completer.isCompleted) {
+      // A success callback after the screen already got an outcome (e.g. a
+      // cancel callback first): the payment must still be persisted and
+      // verified, never dropped.
+      if (RazorpayWalletVerificationService.isSupportedPlatform &&
+          order != null &&
+          user?.id != null &&
+          (response.paymentId?.isNotEmpty ?? false)) {
+        unawaited(_walletVerification
+            .verifyCheckoutSuccess(
+              callbackOrderId: response.orderId,
+              paymentId: response.paymentId,
+              signature: response.signature,
+              expectedOrderId: order.orderId,
+              amountPaise: _activeAmountPaise,
+              userId: user!.id!,
+              plan: _activePlan,
+            )
+            .then((_) {}, onError: (_) {}));
+      }
       return;
     }
 
@@ -646,8 +679,21 @@ class RazorpayPaymentService {
 
     final cancelled = response.code == Razorpay.PAYMENT_CANCELLED ||
         PaymentResult.looksCancelled(response.message);
+    final order = _activeOrder;
+    if (RazorpayWalletVerificationService.isSupportedPlatform &&
+        order != null) {
+      // A cancel/error callback is not the financial outcome: the customer
+      // may have paid and closed Checkout before verification. Keep the
+      // attempt open (Processing) and decide it from the backend's answer
+      // for this order. A success callback arriving meanwhile still wins
+      // (it completes first; this result is then dropped).
+      _onConfirming?.call();
+      unawaited(_resolveClosedCheckout(completer, order.orderId, cancelled,
+          reason: cancelled ? 'cancelled' : 'failed'));
+      return;
+    }
     unawaited(_walletVerification.recordCheckoutClosed(
-      _activeOrder?.orderId,
+      order?.orderId,
       reason: cancelled ? 'cancelled' : 'failed',
       cancelled: cancelled,
     ));
@@ -666,6 +712,66 @@ class RazorpayPaymentService {
       ),
     );
   }
+
+  /// Records the closed Checkout (kept Processing), checks the backend once
+  /// for the original order, and completes [completer] with that outcome.
+  /// Bounded: without an answer in time the attempt stays Processing and
+  /// recovery continues in the background.
+  Future<void> _resolveClosedCheckout(
+    Completer<PaymentResult> completer,
+    String orderId,
+    bool cancelled, {
+    required String reason,
+  }) async {
+    PaymentResult result;
+    try {
+      await _walletVerification.recordCheckoutClosed(orderId,
+          reason: reason, cancelled: cancelled);
+      result = await _walletVerification
+          .resolveClosedCheckout(orderId, cancelled: cancelled)
+          .timeout(closedCheckoutCheckTimeout);
+    } catch (error) {
+      if (kDebugMode) {
+        debugPrint('[WALLET_RECHARGE] CLOSED_CHECKOUT_CHECK_UNRESOLVED '
+            '${error.runtimeType}; kept processing');
+      }
+      result = PaymentResult(
+        success: false,
+        pendingVerification: true,
+        message: appL10n().walletPaymentVerificationPending,
+        orderId: orderId,
+        gateway: PaymentGatewayType.razorpay,
+      );
+    }
+    if (!completer.isCompleted) completer.complete(result);
+  }
+
+  /// Tests only: an open Checkout for [order] (what [openCheckout] sets up
+  /// before handing over to the Razorpay SDK). Returns the screen's result.
+  @visibleForTesting
+  Future<PaymentResult> debugBeginCheckout(
+    PaymentOrder order, {
+    required double amount,
+    int amountPaise = 0,
+    VoidCallback? onConfirming,
+  }) {
+    _activeOrder = order;
+    _activeAmount = amount;
+    _activeAmountPaise = amountPaise > 0 ? amountPaise : order.amount;
+    _activePlan = 0;
+    _onConfirming = onConfirming;
+    _paymentCompleter = Completer<PaymentResult>();
+    return _paymentCompleter!.future;
+  }
+
+  /// Tests only: the Razorpay SDK callbacks.
+  @visibleForTesting
+  void debugCheckoutError(PaymentFailureResponse response) =>
+      _handleError(response);
+
+  @visibleForTesting
+  Future<void> debugCheckoutSuccess(PaymentSuccessResponse response) =>
+      _handleSuccess(response);
 
   void _handleExternalWallet(ExternalWalletResponse response) {
     final completer = _paymentCompleter;

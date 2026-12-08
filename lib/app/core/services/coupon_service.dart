@@ -4,7 +4,9 @@ import 'dart:developer';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:ott/app/core/constant/api_constant.dart';
+import 'package:ott/app/core/network/api_error.dart';
 import 'package:ott/app/core/network/api_helper.dart';
+import 'package:ott/app/core/utils/app_l10n.dart';
 import 'package:ott/data/models/coupon/coupon_models.dart';
 import 'package:uuid/uuid.dart';
 
@@ -87,9 +89,9 @@ class CouponService {
     } catch (error, st) {
       log('Coupon validation network error: $error', stackTrace: st, name: 'CouponService');
       return CouponValidationResponse.failure(
-        message: resolveCouponErrorMessage(
-          fallbackMessage: error.toString(),
-        ),
+        // Network/parse failure: a classified message, never exception text.
+        message: ApiErrors.fromException(error, source: 'coupon_validate')
+            .message(appL10n()),
       );
     }
   }

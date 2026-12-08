@@ -16,6 +16,7 @@ import '../core/network/api_helper.dart';
 import '../core/utils/sharepreferences.dart';
 import 'baseProvider.dart';
 import 'package:ott/app/core/utils/app_l10n.dart';
+import 'package:ott/app/core/network/api_error.dart';
 
 class VideoProvider extends BaseProvider {
   VideoProvider() : super('Ideal') {
@@ -58,81 +59,110 @@ class VideoProvider extends BaseProvider {
   String? selectedLanguage;
   double? selectedRating;
 
+  // ---- Search / filter request state ----
+  // Search and filter both write [_filteredContentList]; a shared sequence
+  // number makes sure only the latest request's result or error is applied.
+  int _searchSeq = 0;
+  bool _isSearching = false;
+  bool _hasSearchResult = false;
+  ApiFailure? _searchError;
+  Future<void> Function()? _lastSearchRequest;
+
+  /// A search/filter request is in flight.
+  bool get isSearching => _isSearching;
+
+  /// At least one search/filter request completed successfully, so an empty
+  /// [filteredContentList] really means "no results".
+  bool get hasSearchResult => _hasSearchResult;
+
+  /// The latest search/filter request failed (results are kept as they were).
+  ApiFailure? get searchError => _searchError;
+
+  /// Repeats the last search/filter request with the same parameters.
+  Future<void> retrySearch() => (_lastSearchRequest ?? searchContent)();
+
   // Search all content
-  Future<void> searchContent() async {
-    User? user = await LocalSharePreferences.localSharePreferences.getUser();
-    String apiUrl =
-        ApiConstant.searchContent(user!.id!, searchContentController.text);
-    ApiHelper apiHelper = ApiHelper();
-    try {
-      var response = await apiHelper.getApi(apiUrl);
-      if (response.statusCode == 200) {
-        Map<String, dynamic> responseBody = json.decode(response.body);
-        GetAllVideoResponse searchResponse =
-            GetAllVideoResponse.fromJson(responseBody);
-        if (searchResponse.success == true) {
-          if (searchResponse.data!.contentList != null) {
-            _filteredContentList.clear();
-            _filteredContentList =
-                sortContentNewestFirst(searchResponse.data!.contentList!);
-            notifyListeners();
-          } else {}
-        } else {}
-      } else if (response.statusCode == 404) {
-        Map<String, dynamic> responseBody = json.decode(response.body);
-        GetAllVideoResponse searchResponse =
-            GetAllVideoResponse.fromJson(responseBody);
-        if (searchResponse.success == false) {
-          _filteredContentList.clear();
-          notifyListeners();
-        }
-      } else {
-        throw Exception(
-            'Failed to fetch content. Status code: ${response.statusCode}');
-      }
-    } catch (error) {}
+  Future<void> searchContent() {
+    final query = searchContentController.text;
+    Future<void> request() => _runSearch(
+          (userId) => ApiConstant.searchContent(userId, query),
+          source: 'VideoProvider.searchContent',
+        );
+    _lastSearchRequest = request;
+    return request();
   }
 
   // Search all content
-  Future<void> filterAndSortContent(
-      String lang, String genre, double rating) async {
-    User? user = await LocalSharePreferences.localSharePreferences.getUser();
-    String apiUrl =
-        ApiConstant.filterAndSortContent(user!.id, lang, genre, rating);
-    ApiHelper apiHelper = ApiHelper();
+  Future<void> filterAndSortContent(String lang, String genre, double rating) {
+    Future<void> request() => _runSearch(
+          (userId) =>
+              ApiConstant.filterAndSortContent(userId, lang, genre, rating),
+          source: 'VideoProvider.filterAndSortContent',
+        );
+    _lastSearchRequest = request;
+    return request();
+  }
+
+  Future<void> _runSearch(
+    String Function(int userId) buildUrl, {
+    required String source,
+  }) async {
+    final seq = ++_searchSeq;
+    _isSearching = true;
+    _searchError = null;
     try {
-      var response = await apiHelper.getApi(apiUrl);
-      if (response.statusCode == 200) {
-        Map<String, dynamic> responseBody = json.decode(response.body);
-        GetAllVideoResponse searchResponse =
-            GetAllVideoResponse.fromJson(responseBody);
-        if (searchResponse.success == true) {
-          if (searchResponse.data != null) {
-            _filteredContentList.clear();
-            _filteredContentList =
-                sortContentNewestFirst(searchResponse.data!.contentList!);
-            notifyListeners();
-          } else {
-            _filteredContentList.clear();
-          }
-          notifyListeners();
-        } else {
-          _filteredContentList.clear();
-        }
-        notifyListeners();
-      } else if (response.statusCode == 404) {
-        Map<String, dynamic> responseBody = json.decode(response.body);
-        GetAllVideoResponse searchResponse =
-            GetAllVideoResponse.fromJson(responseBody);
-        if (searchResponse.success == false) {
-          _filteredContentList.clear();
-          notifyListeners();
-        }
-      } else {
-        throw Exception(
-            'Failed to fetch content. Status code: ${response.statusCode}');
+      final User? user =
+          await LocalSharePreferences.localSharePreferences.getUser();
+      if (seq != _searchSeq) return;
+      final userId = user?.id;
+      if (userId == null) {
+        _searchError = const ApiFailure(kind: ApiErrorKind.unauthorized);
+        return;
       }
-    } catch (error) {}
+      notifyListeners(); // show loading (never synchronous: after an await)
+      final response = await ApiHelper().getApi(buildUrl(userId));
+      if (seq != _searchSeq) return;
+      if (response.statusCode == 404) {
+        // Existing contract: 404 + success:false means "no results".
+        final decoded = json.decode(response.body);
+        if (decoded is Map<String, dynamic> &&
+            GetAllVideoResponse.fromJson(decoded).success == false) {
+          _filteredContentList = [];
+          _hasSearchResult = true;
+          return;
+        }
+      }
+      final failure = ApiErrors.fromResponse(response, source: source);
+      if (failure != null) {
+        _searchError = failure;
+        return;
+      }
+      final decoded = json.decode(response.body);
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Unexpected search response');
+      }
+      final searchResponse = GetAllVideoResponse.fromJson(decoded);
+      if (searchResponse.success != true) {
+        _searchError = ApiFailure(
+          kind: ApiErrorKind.invalidResponse,
+          statusCode: response.statusCode,
+          backendMessage: ApiErrors.extractMessage(decoded),
+        );
+        return;
+      }
+      _filteredContentList = sortContentNewestFirst(
+          searchResponse.data?.contentList ?? <Content>[]);
+      _hasSearchResult = true;
+    } catch (error) {
+      if (seq == _searchSeq) {
+        _searchError = ApiErrors.fromException(error, source: source);
+      }
+    } finally {
+      if (seq == _searchSeq) {
+        _isSearching = false;
+        notifyListeners();
+      }
+    }
   }
 
   @override
@@ -143,29 +173,45 @@ class VideoProvider extends BaseProvider {
     super.dispose();
   }
 
+  ApiFailure? _upcomingError;
+
+  /// Why the last [upcomingContent] call failed; null after a success.
+  /// [upcomingContentList] keeps the previously loaded items on failure.
+  ApiFailure? get upcomingError => _upcomingError;
+
+  /// Loads upcoming content. Never throws: failures are exposed through
+  /// [upcomingError] so the page can show an error with retry.
   Future<void> upcomingContent() async {
     String apiUrl = ApiConstant.getUpcomingVideo;
     ApiHelper apiHelper = ApiHelper();
+    const source = 'VideoProvider.upcomingContent';
     try {
       var response = await apiHelper.getApi(apiUrl);
-      if (response.statusCode == 200) {
-        Map<String, dynamic> responseBody = json.decode(response.body);
-        GetAllVideoResponse searchResponse =
-            GetAllVideoResponse.fromJson(responseBody);
-        if (searchResponse.success == true) {
-          if (searchResponse.data != null) {
-            _upcomingContentList.clear();
-            _upcomingContentList = searchResponse.data!.contentList!;
-
-            notifyListeners();
-          } else {}
-        } else {}
-      } else {
-        throw Exception(
-            'Failed to fetch content. Status code: ${response.statusCode}');
+      final failure = ApiErrors.fromResponse(response, source: source);
+      if (failure != null) {
+        _upcomingError = failure;
+        return;
       }
+      final decoded = json.decode(response.body);
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Unexpected upcoming response');
+      }
+      GetAllVideoResponse searchResponse = GetAllVideoResponse.fromJson(decoded);
+      if (searchResponse.success != true) {
+        _upcomingError = ApiFailure(
+          kind: ApiErrorKind.invalidResponse,
+          statusCode: response.statusCode,
+          backendMessage: ApiErrors.extractMessage(decoded),
+        );
+        return;
+      }
+      _upcomingContentList =
+          List<Content>.of(searchResponse.data?.contentList ?? const []);
+      _upcomingError = null;
     } catch (error) {
-      throw Exception('An error occurred while fetching content.');
+      _upcomingError = ApiErrors.fromException(error, source: source);
+    } finally {
+      notifyListeners();
     }
   }
 
@@ -239,22 +285,32 @@ class VideoProvider extends BaseProvider {
   List<Review> get reviewList => _reviewList;
 
   Future<Map<String, Object>> saveRatingReview(int contentId) async {
-    User? user = await LocalSharePreferences.localSharePreferences.getUser();
+    const source = 'VideoProvider.saveRatingReview';
     DateTime now = DateTime.now().toUtc(); // Get current time in UTC
     String formattedDate = now.toIso8601String();
     String apiUrl = ApiConstant.saveRatingAndReview;
-    SaveRatingsAndReview saveRatingsAndReview = SaveRatingsAndReview();
-    saveRatingsAndReview.title = reviewController.text;
-    saveRatingsAndReview.rating = rating;
-    saveRatingsAndReview.userId = user!.id!;
-    saveRatingsAndReview.comment = reviewController.text;
-    saveRatingsAndReview.contentId = contentId;
-    saveRatingsAndReview.reviewId = 0;
-    saveRatingsAndReview.createdAt = formattedDate;
 
     ApiHelper apiHelper = ApiHelper();
 
     try {
+      User? user = await LocalSharePreferences.localSharePreferences.getUser();
+      final userId = user?.id;
+      if (userId == null) {
+        return {
+          'success': false,
+          'message': ApiErrors.fallbackMessage(
+              ApiErrorKind.unauthorized, appL10n())
+        };
+      }
+      SaveRatingsAndReview saveRatingsAndReview = SaveRatingsAndReview();
+      saveRatingsAndReview.title = reviewController.text;
+      saveRatingsAndReview.rating = rating;
+      saveRatingsAndReview.userId = userId;
+      saveRatingsAndReview.comment = reviewController.text;
+      saveRatingsAndReview.contentId = contentId;
+      saveRatingsAndReview.reviewId = 0;
+      saveRatingsAndReview.createdAt = formattedDate;
+
       var response = await apiHelper.postApiWithBody(
           apiUrl, saveRatingsAndReview.toJson());
       if (response.statusCode == 200) {
@@ -263,13 +319,15 @@ class VideoProvider extends BaseProvider {
             SaveRatingsAndReviewResponse.fromJson(responseBody);
         if (saveRatingsAndReviewResponse.success == true) {
           if (saveRatingsAndReviewResponse.data != null) {
-            _reviewList.add(saveRatingsAndReviewResponse.data!.user!);
+            final savedReview = saveRatingsAndReviewResponse.data!.user;
+            if (savedReview != null) _reviewList.add(savedReview);
             reviewController.clear();
             rating = 0;
             notifyListeners();
+            // The page falls back to its own "submitted" text when empty.
             return {
               'success': true,
-              'message': saveRatingsAndReviewResponse.message!
+              'message': saveRatingsAndReviewResponse.message ?? ''
             };
           } else {
             return {
@@ -294,7 +352,11 @@ class VideoProvider extends BaseProvider {
         // throw Exception('Failed to add user. Status code: ${response.statusCode}');
       }
     } catch (error) {
-      return {'success': false, 'message': appL10n().msgErrorAddingUser};
+      return {
+        'success': false,
+        'message':
+            ApiErrors.fromException(error, source: source).message(appL10n())
+      };
     }
   }
 
@@ -311,13 +373,27 @@ class VideoProvider extends BaseProvider {
     return null;
   }
 
+  int _reviewContentId = 0;
+  int _reviewSeq = 0;
+
   Future<Map<String, Object>> getRatingReview(int contentId) async {
     String apiUrl = ApiConstant.getRatingAndReviewByContentId(contentId);
+    const source = 'VideoProvider.getRatingReview';
+    final seq = ++_reviewSeq;
+    // Never show the previous title's reviews under a different title.
+    // (Cleared without notifying: callers may run during initState.)
+    if (_reviewContentId != contentId) {
+      _reviewContentId = contentId;
+      _reviewList.clear();
+    }
 
     ApiHelper apiHelper = ApiHelper();
 
     try {
       var response = await apiHelper.getApi(apiUrl);
+      if (seq != _reviewSeq) {
+        return {'success': false, 'message': ''};
+      }
       if (response.statusCode == 200) {
         Map<String, dynamic> responseBody = json.decode(response.body);
         GetRatingsAndReview getRatingsAndReview =
@@ -325,10 +401,13 @@ class VideoProvider extends BaseProvider {
         if (getRatingsAndReview.success == true) {
           if (getRatingsAndReview.data != null) {
             _reviewList.clear();
-            _reviewList
-                .addAll(getRatingsAndReview.data!.reviewRating!.reviews!);
+            _reviewList.addAll(
+                getRatingsAndReview.data?.reviewRating?.reviews ?? const []);
             notifyListeners();
-            return {'success': true, 'message': getRatingsAndReview.message!};
+            return {
+              'success': true,
+              'message': getRatingsAndReview.message ?? ''
+            };
           } else {
             return {
               'success': false,
@@ -345,13 +424,12 @@ class VideoProvider extends BaseProvider {
         }
       } else if (response.statusCode == 500) {
         _reviewList.clear();
-        Map<String, dynamic> responseBody = json.decode(response.body);
-        GetRatingsAndReview getRatingsAndReview =
-            GetRatingsAndReview.fromJson(responseBody);
-        //CustomToast.show("Error: ${getRatingsAndReview.message}",isSuccess:false);
+        notifyListeners();
         return {
           'success': false,
-          'message': getRatingsAndReview.message ?? appL10n().msgErrorInResponse
+          'message': ApiErrors.fromResponse(response, source: source)
+                  ?.message(appL10n()) ??
+              appL10n().msgErrorInResponse
         };
       } else {
         return {
@@ -360,7 +438,11 @@ class VideoProvider extends BaseProvider {
         };
       }
     } catch (error) {
-      return {'success': false, 'message': appL10n().msgErrorAddingUser};
+      return {
+        'success': false,
+        'message':
+            ApiErrors.fromException(error, source: source).message(appL10n())
+      };
     }
   }
 }

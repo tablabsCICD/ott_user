@@ -9,6 +9,7 @@ import 'package:ott/app/pages/movie%20details%20page/MovieDetailsPage.dart';
 import 'package:ott/app/pages/series%20details%20page/seriesdetailspage.dart';
 import 'package:ott/app/provider/themeProvider.dart';
 import 'package:ott/app/provider/videoProvider.dart';
+import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
 import 'package:ott/app/widgets/responsive_poster_image.dart';
 import 'package:ott/app/widgets/shimmer%20loader/search_shimmer.dart';
@@ -51,12 +52,20 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void initState() {
     super.initState();
-    Future.delayed(const Duration(milliseconds: 500), () {
+    Future.delayed(const Duration(milliseconds: 500), () async {
       if (!mounted) return;
-      Provider.of<VideoProvider>(context, listen: false).searchContent();
-      setState(() {
-        isLoading = false;
-      });
+      try {
+        // Keep the shimmer until the first response (or failure) arrives so
+        // "No content found" never shows before the search has run.
+        await Provider.of<VideoProvider>(context, listen: false)
+            .searchContent();
+      } finally {
+        if (mounted) {
+          setState(() {
+            isLoading = false;
+          });
+        }
+      }
     });
   }
 
@@ -114,16 +123,45 @@ class _SearchPageState extends State<SearchPage> {
               ),
             ),
           ),
-          body: isLoading
-              ? const SearchShimmer()
-              : results.isEmpty
-                  ? _SearchEmptyState(
-                      title: lang.noContentFound,
-                      subtitle: lang.searchNoResultsHint,
-                    )
-                  : _buildResults(context, theme, lang, results),
+          body: _buildBody(context, theme, lang, provider, results),
         );
       },
+    );
+  }
+
+  Widget _buildBody(
+    BuildContext context,
+    ThemeData theme,
+    AppLocalizations lang,
+    VideoProvider provider,
+    List<Content> results,
+  ) {
+    final failure = provider.searchError;
+    if (results.isEmpty) {
+      if (isLoading || provider.isSearching) return const SearchShimmer();
+      if (failure != null) {
+        return ApiErrorView(failure: failure, onRetry: provider.retrySearch);
+      }
+      // Empty state only after a request completed successfully.
+      if (!provider.hasSearchResult) return const SearchShimmer();
+      return _SearchEmptyState(
+        title: lang.noContentFound,
+        subtitle: lang.searchNoResultsHint,
+      );
+    }
+    if (isLoading) return const SearchShimmer();
+    final resultsView = _buildResults(context, theme, lang, results);
+    if (failure == null) return resultsView;
+    // A failed refresh keeps the previous results with a retry row.
+    return Column(
+      children: [
+        ApiErrorView(
+          failure: failure,
+          onRetry: provider.retrySearch,
+          compact: true,
+        ),
+        Expanded(child: resultsView),
+      ],
     );
   }
 
@@ -608,10 +646,13 @@ class _SearchMovieCardState extends State<SearchMovieCard> {
       _apiCastAndCrew = [];
     });
 
+    // A late response for a previous movie must not overwrite this one.
+    bool isStale() => !mounted || widget.movie.id != contentId;
+
     try {
       final response =
           await ApiHelper().getApi(ApiConstant.getCastByContentId(contentId));
-      if (!mounted) return;
+      if (isStale()) return;
 
       if (response.statusCode == 200) {
         final responseBody = json.decode(response.body);
@@ -631,7 +672,7 @@ class _SearchMovieCardState extends State<SearchMovieCard> {
       }
     } catch (error) {
     } finally {
-      if (mounted) {
+      if (!isStale()) {
         setState(() => _isLoadingCast = false);
       }
     }

@@ -21,6 +21,7 @@ import '../../data/models/request/user_request.dart';
 import '../../data/models/response/addUserResponse.dart';
 import '../../data/models/user.dart';
 import '../core/constant/api_constant.dart';
+import '../core/network/api_error.dart';
 import '../core/network/api_helper.dart';
 import '../core/repositories/secure_playback_repository.dart';
 import '../core/services/device_type_helper.dart';
@@ -335,9 +336,15 @@ class UserProvider extends BaseProvider {
           'message': addUserResponse.message ?? appL10n().msgErrorInResponse
         };
       } else {
+        // 400 / 409 / 422 etc.: the backend's own reason (e.g. email already
+        // in use), else a localized message for the status.
         return {
           'failure': true,
-          'message': appL10n().msgSomethingWentWrongExclaim
+          'message': (ApiErrors.fromResponse(response, source: 'updateUser') ??
+                  ApiFailure(
+                      kind: ApiErrors.kindForStatus(response.statusCode),
+                      statusCode: response.statusCode))
+              .message(appL10n())
         };
       }
     } catch (error) {
@@ -454,9 +461,15 @@ class UserProvider extends BaseProvider {
           'message': addUserResponse.message ?? appL10n().msgErrorInResponse
         };
       } else {
+        // 400 / 409 / 422 etc.: the backend's own reason (e.g. email already
+        // in use), else a localized message for the status.
         return {
           'failure': true,
-          'message': appL10n().msgSomethingWentWrongExclaim
+          'message': (ApiErrors.fromResponse(response, source: 'updateUser') ??
+                  ApiFailure(
+                      kind: ApiErrors.kindForStatus(response.statusCode),
+                      statusCode: response.statusCode))
+              .message(appL10n())
         };
         // throw Exception('Failed to add user. Status code: ${response.statusCode}');
       }
@@ -546,9 +559,15 @@ class UserProvider extends BaseProvider {
           'message': addUserResponse.message ?? appL10n().msgErrorInResponse
         };
       } else {
+        // 400 / 409 / 422 etc.: the backend's own reason (e.g. email already
+        // in use), else a localized message for the status.
         return {
           'failure': true,
-          'message': appL10n().msgSomethingWentWrongExclaim
+          'message': (ApiErrors.fromResponse(response, source: 'updateUser') ??
+                  ApiFailure(
+                      kind: ApiErrors.kindForStatus(response.statusCode),
+                      statusCode: response.statusCode))
+              .message(appL10n())
         };
         // throw Exception('Failed to add user. Status code: ${response.statusCode}');
       }
@@ -1039,9 +1058,15 @@ class UserProvider extends BaseProvider {
           'message': addUserResponse.message ?? appL10n().msgErrorInResponse
         };
       } else {
+        // 400 / 409 / 422 etc.: the backend's own reason (e.g. email already
+        // in use), else a localized message for the status.
         return {
           'failure': true,
-          'message': appL10n().msgSomethingWentWrongExclaim
+          'message': (ApiErrors.fromResponse(response, source: 'updateUser') ??
+                  ApiFailure(
+                      kind: ApiErrors.kindForStatus(response.statusCode),
+                      statusCode: response.statusCode))
+              .message(appL10n())
         };
         // throw Exception('Failed to add user. Status code: ${response.statusCode}');
       }
@@ -1248,24 +1273,38 @@ class UserProvider extends BaseProvider {
   }
 
   // Delete a user
+  /// Completes only when the backend confirmed the deletion; otherwise throws
+  /// an [ApiException] carrying the backend's reason (HTTP 200 with
+  /// `success: false` is a failure too).
   Future<void> deleteUser(int id) async {
     String apiUrl = ApiConstant.deleteUserById(id);
     ApiHelper apiHelper = ApiHelper();
     try {
       var response = await apiHelper.deleteApi(apiUrl);
+      final httpFailure =
+          ApiErrors.fromResponse(response, source: 'deleteUser');
+      if (httpFailure != null) throw ApiException(httpFailure);
       if (response.statusCode == 200) {
         Map<String, dynamic> responseBody = json.decode(response.body);
         AddUserResponse deleteUserResponse =
             AddUserResponse.fromJson(responseBody);
         if (deleteUserResponse.success == true) {
           notifyListeners();
-        } else {}
+        } else {
+          throw ApiException(ApiFailure(
+            kind: ApiErrorKind.businessFailure,
+            statusCode: response.statusCode,
+            backendMessage: ApiErrors.safeMessage(deleteUserResponse.message),
+          ));
+        }
       } else {
-        throw Exception(
-            'Failed to delete user. Status code: ${response.statusCode}');
+        throw ApiException(ApiFailure(
+          kind: ApiErrors.kindForStatus(response.statusCode),
+          statusCode: response.statusCode,
+        ));
       }
     } catch (error) {
-      throw Exception('An error occurred while delete user.');
+      throw ApiException(ApiException.failureOf(error, source: 'deleteUser'));
     }
   }
 
@@ -1334,40 +1373,63 @@ class UserProvider extends BaseProvider {
   bool get isUploading => _isUploading;
 
   // Pick Image
-  Future<void> pickImage() async {
+  /// Picks and uploads a photo. Completes with the upload failure (null when
+  /// nothing was picked or the upload succeeded). On web it completes when the
+  /// picked file has been uploaded.
+  Future<ApiFailure?> pickImage() async {
     try {
       if (kIsWeb) {
         final uploadInput = html.FileUploadInputElement();
         uploadInput.accept = 'image/*';
         uploadInput.click();
 
+        final completer = Completer<ApiFailure?>();
         uploadInput.onChange.listen((event) async {
           if (uploadInput.files != null && uploadInput.files!.isNotEmpty) {
+            final previous = _webFile;
             _webFile = uploadInput.files!.first;
             notifyListeners();
-            await uploadImage();
+            final failure = await uploadImage();
+            // Do not keep showing a photo that was not saved.
+            if (failure != null) {
+              _webFile = previous;
+              notifyListeners();
+            }
+            if (!completer.isCompleted) completer.complete(failure);
+          } else if (!completer.isCompleted) {
+            completer.complete(null);
           }
         });
+        return await completer.future;
       } else {
         final picker = ImagePicker();
         final pickedFile = await picker.pickImage(source: ImageSource.gallery);
 
         if (pickedFile != null) {
+          final previous = _imageFile;
           _imageFile = io.File(pickedFile.path);
           notifyListeners();
-          await uploadImage();
+          final failure = await uploadImage();
+          if (failure != null) {
+            _imageFile = previous;
+            notifyListeners();
+          }
+          return failure;
         }
       }
     } catch (e) {
       log('Error picking image: $e');
     }
+    return null;
   }
 
   // Upload Image
-  Future<void> uploadImage() async {
+  /// Returns the failure, or null when the photo was uploaded.
+  Future<ApiFailure?> uploadImage() async {
     if ((!kIsWeb && _imageFile == null) || (kIsWeb && _webFile == null)) {
-      return;
+      return null;
     }
+    ApiFailure? failure;
 
     _isUploading = true;
     notifyListeners();
@@ -1419,18 +1481,31 @@ class UserProvider extends BaseProvider {
           log('Image uploaded: $_uploadedImageUrl');
         } else {
           log('Upload success but fileUrl missing');
+          failure = ApiFailure(
+            kind: ApiErrorKind.invalidResponse,
+            statusCode: streamedResponse.statusCode,
+            backendMessage: ApiErrors.extractMessage(responseBody),
+          );
         }
       } else {
         log(
           'Upload failed: ${streamedResponse.statusCode} -> $responseBody',
         );
+        // Built from the body text (http.Response() would reject non-Latin-1).
+        failure = ApiFailure(
+          kind: ApiErrors.kindForStatus(streamedResponse.statusCode),
+          statusCode: streamedResponse.statusCode,
+          backendMessage: ApiErrors.extractMessage(responseBody),
+        );
       }
     } catch (e) {
       log('Error uploading image: $e');
+      failure = ApiErrors.fromException(e, source: 'uploadProfilePhoto');
     } finally {
       _isUploading = false;
       notifyListeners();
     }
+    return failure;
   }
 
   void clear() {

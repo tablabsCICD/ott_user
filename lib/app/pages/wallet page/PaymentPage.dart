@@ -10,6 +10,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:ott/app/core/services/PaymentService.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
+import 'package:ott/app/widgets/payment_status_dialog.dart' show PaymentNotice;
 import 'package:ott/device/utils/ResponsiveWidget.dart';
 import 'package:ott/l10n/app_localizations.dart';
 
@@ -190,41 +191,97 @@ class _PaymentPageState extends State<PaymentPage> {
         final report = await _buildDebugReport(error);
         if (report != null) WalletApiDebugLog.block(report);
       }
-      // Timeout / no connection / 5xx: the order may exist but checkout
-      // never opened, so nothing was paid. Kept as Interrupted.
+      // Timeout / no connection / 5xx: the order may exist, so the local
+      // attempt is kept unresolved. Checkout never opened, so nothing was
+      // paid: this is never reported as an interrupted payment.
       final ambiguous = error.kind == WalletOrderFailureKind.network ||
           error.kind == WalletOrderFailureKind.backendError ||
           error.kind == WalletOrderFailureKind.upstreamOrGateway;
-      final attempt = await _attempt;
+      final attempt = await _attemptOrNull();
       if (attempt != null) {
         await _verification.markOrderFailed(attempt.localId,
             ambiguous: ambiguous);
       }
+      // Only a request that got no HTTP response can be a connectivity
+      // problem, and only when the device itself reports no connection.
+      final offline = error.kind == WalletOrderFailureKind.network &&
+          !await _verification.isDeviceOnline();
+      final notice = offline
+          ? PaymentNotice.offlineBeforePayment
+          : ambiguous
+              ? PaymentNotice.serviceUnavailable
+              : PaymentNotice.notStarted;
+      _logDialogTrigger(
+        notice: notice,
+        localId: attempt?.localId,
+        kind: error.kind.name,
+        httpStatus: error.httpStatus,
+        exceptionType: error.last?.exceptionType,
+        online: !offline,
+        elapsed: error.last?.duration,
+      );
       _finish(
         PaymentResult(
           success: false,
-          interrupted: ambiguous,
+          notice: notice,
           message: _orderFailureMessage(lang, error),
           errorCode: error.httpStatus,
           localId: attempt?.localId,
         ),
       );
     } catch (error) {
-      final attempt = await _attempt;
+      final attempt = await _attemptOrNull();
       if (attempt != null && !_checkoutOpened) {
         await _verification.markOrderFailed(attempt.localId, ambiguous: true);
       }
+      _logDialogTrigger(
+        notice: _checkoutOpened ? 'unexpected_after_checkout' : 'not_started',
+        localId: attempt?.localId,
+        kind: 'unexpected',
+        exceptionType: error.runtimeType.toString(),
+      );
       _finish(
         PaymentResult(
           success: false,
-          interrupted: !_checkoutOpened,
-          message: error.toString(),
+          // An app error before checkout is not a connection problem.
+          notice: _checkoutOpened ? null : PaymentNotice.notStarted,
+          message: _checkoutOpened
+              ? error.toString()
+              : lang.payStatusNotStartedMessage,
           localId: attempt?.localId,
         ),
       );
     } finally {
       _checkoutStarted = false;
     }
+  }
+
+  /// The local attempt, or null when creating it failed.
+  Future<PendingRazorpayVerification?> _attemptOrNull() async {
+    try {
+      return await _attempt;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Debug builds only; never logs tokens, signatures or payment details.
+  static void _logDialogTrigger({
+    required String notice,
+    required String? localId,
+    required String kind,
+    int? httpStatus,
+    String? exceptionType,
+    bool? online,
+    Duration? elapsed,
+  }) {
+    if (!kDebugMode) return;
+    debugPrint('[WALLET_RECHARGE] DIALOG_TRIGGER source=create_order '
+        'stage=before_checkout local=${localId ?? '-'} result=$notice '
+        'failure=$kind http=${httpStatus ?? '-'} '
+        'exception=${exceptionType ?? '-'} online=${online ?? '-'} '
+        'elapsedMs=${elapsed?.inMilliseconds ?? '-'} '
+        'endpoint=POST api/razorpay/create-order');
   }
 
   String _orderFailureMessage(

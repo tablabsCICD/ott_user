@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:ott/app/core/network/api_error.dart';
 import 'package:ott/app/core/services/coupon_service.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/app/provider/themeProvider.dart';
 import 'package:ott/data/models/coupon/coupon_models.dart';
+import 'package:ott/l10n/app_localizations.dart';
 import 'package:provider/provider.dart';
 
 class CouponSectionWidget extends StatefulWidget {
@@ -120,7 +122,8 @@ class _CouponSectionWidgetState extends State<CouponSectionWidget> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _errorMessage = resolveCouponErrorMessage(fallbackMessage: e.toString());
+        _errorMessage = ApiErrors.fromException(e, source: 'coupon_apply')
+            .message(AppLocalizations.of(context)!);
         _isValidating = false;
       });
     }

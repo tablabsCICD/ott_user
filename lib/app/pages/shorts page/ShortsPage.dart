@@ -17,10 +17,19 @@ class ShortsPage extends StatefulWidget {
 
 class _ShortsPageState extends State<ShortsPage> {
   @override
+  void initState() {
+    super.initState();
+    // Once per visit. Requesting it from build() repeated the request on
+    // every rebuild (each answer notifies listeners and rebuilds the page).
+    Future.microtask(() {
+      if (mounted) context.read<WalletProvider>().getBalance();
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     var theme = Theme.of(context);
     var balanceProvider = Provider.of<WalletProvider>(context);
-    balanceProvider.getBalance();
     var coinsBalance = balanceProvider.walletBalance;
 
     return Scaffold(

@@ -7,6 +7,7 @@ import 'package:ott/app/core/services/DeepLinkService.dart';
 import 'package:ott/app/pages/gifted%20movies%20page/GiftDetailsPage.dart';
 import 'package:ott/app/pages/movie%20details%20page/MovieDetailsPage.dart';
 import 'package:ott/app/provider/giftProvider.dart';
+import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:ott/app/widgets/show_toast.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
 import 'package:ott/l10n/app_localizations.dart';
@@ -72,11 +73,19 @@ class _GiftedMoviesPageState extends State<GiftedMoviesPage> {
       appBar: FilmytellAppBar(title: lang.giftedMovies),
       body: Consumer<GiftProvider>(
         builder: (context, provider, child) {
-          if (provider.isLoading) {
+          final failure = provider.historyFailure;
+          final hasRecords = provider.giftRecords.isNotEmpty;
+          // Loading until the first successful response (or a failure).
+          if (!hasRecords &&
+              (provider.isLoading ||
+                  (!provider.hasLoadedHistory && failure == null))) {
             return const Center(child: CircularProgressIndicator());
           }
-          if (provider.errorMessage != null) {
-            return Center(child: Text(lang.giftNoHistoryAvailable));
+          if (failure != null && !hasRecords) {
+            return ApiErrorView(
+              failure: failure,
+              onRetry: provider.fetchGiftHistory,
+            );
           }
           if (provider.giftRecords.isEmpty) {
             return Center(
@@ -97,7 +106,7 @@ class _GiftedMoviesPageState extends State<GiftedMoviesPage> {
               ),
             );
           }
-          return ListView.separated(
+          final list = ListView.separated(
             padding: const EdgeInsets.all(20),
             itemCount: provider.giftRecords.length,
             separatorBuilder: (_, __) => const SizedBox(height: 16),
@@ -145,6 +154,18 @@ class _GiftedMoviesPageState extends State<GiftedMoviesPage> {
                       },
               );
             },
+          );
+          if (failure == null) return list;
+          // Failed refresh: keep the loaded gifts; non-blocking notice.
+          return Column(
+            children: [
+              ApiErrorView(
+                failure: failure,
+                compact: true,
+                onRetry: provider.fetchGiftHistory,
+              ),
+              Expanded(child: list),
+            ],
           );
         },
       ),

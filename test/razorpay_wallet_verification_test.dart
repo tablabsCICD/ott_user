@@ -396,12 +396,27 @@ void main() {
   });
 
   group('E. checkout interruption', () {
-    test('failure/cancel removes only an awaiting record', () async {
-      final service = _service(_Transport([() => _ok()]));
+    test('a cancel callback keeps the attempt open (Processing), never '
+        'Cancelled', () async {
+      // Backend: order still unpaid (no payment evidence).
+      final service = _service(_Transport([() => _ok()]),
+          status: _Status((id) => _statusBody({
+                'orderId': id,
+                'paymentStatus': 'CREATED',
+                'walletCreditStatus': 'PENDING',
+              })));
       await service.recordCheckoutOpened(
           orderId: _order, amountPaise: 10000, userId: _user, plan: 0);
-      await service.recordCheckoutClosed(_order, reason: 'cancelled');
-      expect(await _unresolved(service), isEmpty);
+      await service.recordCheckoutClosed(_order,
+          reason: 'cancelled', cancelled: true);
+      final open = await _unresolved(service);
+      expect(open, hasLength(1));
+      expect(open.single.state, PendingVerificationState.awaitingCallback);
+      expect(open.single.lastOutcome, checkoutClosedOutcome);
+      expect(service.uiStatusOf(open.single),
+          RechargeUiStatus.confirmationPending);
+      expect(await service.unresolvedPaymentFor(_user), isNull,
+          reason: 'no payment evidence: a new recharge stays allowed');
 
       await PendingRazorpayVerificationStore().upsert(_pending());
       await service.recordCheckoutClosed(_order);
@@ -1557,7 +1572,11 @@ void main() {
       expect(item.canCheckStatus, isFalse);
       expect(item.canDismiss, isTrue);
       final result = await service.checkRechargeStatus(attempt.localId);
-      expect(result.interrupted, isTrue);
+      // Nothing was paid: reported as not started, never as Interrupted
+      // (otherwise Check Payment Status would show the same pop-up again).
+      expect(result.interrupted, isFalse);
+      expect(result.success, isFalse);
+      expect(result.pendingVerification, isFalse);
       expect(result.notice, 'not_started');
       expect(status.orderIds, isEmpty, reason: 'no order -> no status call');
       await service.recoverPending();
@@ -1746,6 +1765,148 @@ void main() {
       }
     });
   });
+
+  group('K. closed Checkout (cancel/error callback) is decided by the backend',
+      () {
+    Future<RazorpayWalletVerificationService> opened(_Status status,
+        {_Status? reconcile}) async {
+      final service = _service(_Transport([() => _ok()]),
+          status: status, reconcile: reconcile);
+      await service.recordCheckoutOpened(
+          orderId: _order, amountPaise: 10000, userId: _user, plan: 0);
+      await service.recordCheckoutClosed(_order,
+          reason: 'cancelled', cancelled: true);
+      return service;
+    }
+
+    _Status answer(String payment, String credit, {double? amount}) =>
+        _Status((id) => _statusBody({
+              'orderId': id,
+              'paymentStatus': payment,
+              'walletCreditStatus': credit,
+              if (amount != null) 'creditedAmount': amount,
+              if (payment == 'CAPTURED') 'razorpayPaymentId': _payment,
+            }));
+
+    test('paid then closed, backend CREDITED: Successful with its amount',
+        () async {
+      final service = await opened(answer('CAPTURED', 'CREDITED', amount: 1));
+      final r = await service.resolveClosedCheckout(_order, cancelled: true);
+      expect(r.success, isTrue);
+      expect(r.cancelled, isFalse);
+      expect(r.creditedAmount, 1);
+      expect((await service.store.find(_order))!.state,
+          PendingVerificationState.credited);
+    });
+
+    test('paid then closed, captured but not credited: Processing, '
+        'reconciled, duplicate payment blocked', () async {
+      final reconcile = answer('CAPTURED', 'PENDING');
+      final service =
+          await opened(answer('CAPTURED', 'PENDING'), reconcile: reconcile);
+      final r = await service.resolveClosedCheckout(_order, cancelled: true);
+      expect(r.cancelled, isFalse);
+      expect(r.pendingVerification, isTrue);
+      expect(reconcile.orderIds, [_order], reason: 'active reconciliation');
+      final record = (await service.store.find(_order))!;
+      expect(record.lastOutcome, paymentReceivedAwaitingCredit);
+      expect(await service.unresolvedPaymentFor(_user), isNotNull);
+    });
+
+    test('unpaid right after closing: stays Processing (not proof)',
+        () async {
+      final service = await opened(answer('CREATED', 'PENDING'));
+      final r = await service.resolveClosedCheckout(_order, cancelled: true);
+      expect(r.cancelled, isFalse);
+      expect(r.pendingVerification, isTrue);
+      final record = (await service.store.find(_order))!;
+      expect(record.state, PendingVerificationState.awaitingCallback);
+      expect(record.lastOutcome, checkoutClosedOutcome);
+      expect(record.lastCheckedAt, isNotNull);
+    });
+
+    test('backend confirms CANCELLED: Cancelled', () async {
+      final service = await opened(answer('CANCELLED', 'NOT_CREDITED'));
+      final r = await service.resolveClosedCheckout(_order, cancelled: true);
+      expect(r.cancelled, isTrue);
+      expect((await service.store.find(_order))!.state,
+          PendingVerificationState.cancelled);
+    });
+
+    test('backend confirms FAILED: Failed (not Cancelled)', () async {
+      final service = await opened(answer('FAILED', 'NOT_CREDITED'));
+      final r = await service.resolveClosedCheckout(_order);
+      expect(r.cancelled, isFalse);
+      expect(r.pendingVerification, isFalse);
+      expect(r.success, isFalse);
+      expect((await service.store.find(_order))!.state,
+          PendingVerificationState.failed);
+    });
+
+    for (final code in [502, 503, 504]) {
+      test('status API HTTP $code: kept Processing', () async {
+        final service =
+            await opened(_Status((_) => http.Response('<html/>', code)));
+        final r = await service.resolveClosedCheckout(_order, cancelled: true);
+        expect(r.cancelled, isFalse);
+        expect(r.pendingVerification, isTrue);
+        expect((await service.store.find(_order))!.isClosed, isFalse);
+      });
+    }
+
+    test('status API timeout: kept Processing with a timeout notice',
+        () async {
+      final service = await opened(_Status(
+          (_) => Completer<http.Response>().future)); // never answers
+      final r = await service.resolveClosedCheckout(_order, cancelled: true);
+      expect(r.pendingVerification, isTrue);
+      expect(r.notice, 'timeout');
+      expect((await service.store.find(_order))!.isClosed, isFalse);
+    }, timeout: const Timeout(Duration(seconds: 30)));
+
+    test('success callback after the cancel callback wins', () async {
+      final service = await opened(answer('CREATED', 'PENDING'));
+      await _success(service);
+      final record = (await service.store.find(_order))!;
+      expect(record.paymentId, _payment);
+      expect(record.state, isNot(PendingVerificationState.cancelled));
+      // A further (late) cancel callback cannot touch it.
+      await service.recordCheckoutClosed(_order, cancelled: true);
+      expect((await service.store.find(_order))!.state, record.state);
+      final r = await service.resolveClosedCheckout(_order, cancelled: true);
+      expect(r.cancelled, isFalse);
+    });
+
+    test('a late cancel callback never overwrites CREDITED', () async {
+      final service = await opened(answer('CAPTURED', 'CREDITED', amount: 1));
+      await service.resolveClosedCheckout(_order, cancelled: true);
+      await service.recordCheckoutClosed(_order, cancelled: true);
+      final r = await service.resolveClosedCheckout(_order, cancelled: true);
+      expect(r.success, isTrue);
+      expect((await service.store.find(_order))!.state,
+          PendingVerificationState.credited);
+    });
+
+    test('still unpaid after the abandonment window: recovery cancels it '
+        '(existing rule)', () async {
+      final service = _service(_Transport([() => _ok()]),
+          status: answer('CREATED', 'PENDING'));
+      await service.store.upsert(PendingRazorpayVerification(
+        orderId: _order,
+        amountPaise: 10000,
+        userId: _user,
+        plan: 0,
+        createdAt: DateTime.now().toUtc().subtract(const Duration(hours: 1)),
+        state: PendingVerificationState.awaitingCallback,
+        lastOutcome: checkoutClosedOutcome,
+      ));
+      await service.recoverPending();
+      final record = (await service.store.find(_order))!;
+      expect(record.state, PendingVerificationState.cancelled);
+      expect(record.lastOutcome, 'abandoned');
+    });
+  });
+
 }
 
 /// Returns scripted balances on each refresh (last value repeats).

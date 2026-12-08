@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:developer';
 import 'package:flutter/material.dart';
 import 'package:ott/app/core/constant/api_constant.dart';
+import 'package:ott/app/core/network/api_error.dart';
 import 'package:ott/app/core/network/api_helper.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/data/models/content.dart';
@@ -13,8 +14,32 @@ import 'baseProvider.dart';
 import 'package:ott/app/core/utils/app_l10n.dart';
 
 class GiftProvider extends BaseProvider {
+  /// Gift history (list) request state. The details screen has its own
+  /// state below so the two never overwrite each other.
   bool _isLoading = false;
   bool get isLoading => _isLoading;
+  bool _historyLoaded = false;
+
+  /// True once the gift history was fetched successfully.
+  bool get hasLoadedHistory => _historyLoaded;
+  ApiFailure? _historyFailure;
+  ApiFailure? get historyFailure => _historyFailure;
+
+  // Gift details request state.
+  bool _isDetailsLoading = false;
+  bool get isDetailsLoading => _isDetailsLoading;
+  int? _detailsRequestId;
+  int? _detailsId;
+  ApiFailure? _detailsFailure;
+
+  /// The failure of the latest details request for [giftMasterId].
+  ApiFailure? detailsFailureFor(int giftMasterId) =>
+      _detailsRequestId == giftMasterId ? _detailsFailure : null;
+
+  /// [giftMaster] only when it was loaded for [giftMasterId] (never the
+  /// previously opened gift).
+  GiftMasterModel? giftMasterFor(int giftMasterId) =>
+      _detailsId == giftMasterId ? giftMaster : null;
 
   bool _isSavingGift = false;
   bool get isSavingGift => _isSavingGift;
@@ -83,7 +108,8 @@ class GiftProvider extends BaseProvider {
       } else {
         return {
           "success": false,
-          "message": appL10n().msgServerErrorCode(response.statusCode)
+          "message": ApiErrors.extractMessage(response.body) ??
+              appL10n().msgServerErrorCode(response.statusCode)
         };
       }
     } catch (error, stack) {
@@ -99,14 +125,16 @@ class GiftProvider extends BaseProvider {
   Future<void> fetchGiftHistory() async {
     _isLoading = true;
     _errorMessage = null;
+    _historyFailure = null;
     notifyListeners();
 
     try {
       User? user = await LocalSharePreferences.localSharePreferences.getUser();
       if (user == null) {
-        _errorMessage = appL10n().msgUserNotLoggedIn;
-        _isLoading = false;
-        notifyListeners();
+        _setHistoryFailure(ApiFailure(
+          kind: ApiErrorKind.unauthorized,
+          backendMessage: appL10n().msgUserNotLoggedIn,
+        ));
         return;
       }
 
@@ -141,28 +169,45 @@ class GiftProvider extends BaseProvider {
 
           _giftRecords =
               records.map((e) => GiftRecordModel.fromJson(e)).toList();
+          _historyLoaded = true;
         } else {
-          _errorMessage =
-              responseBody["message"] ?? appL10n().msgFailedToLoadGiftHistory;
+          _setHistoryFailure(ApiFailure(
+            kind: ApiErrorKind.businessFailure,
+            statusCode: response.statusCode,
+            backendMessage: ApiErrors.extractMessage(responseBody),
+          ));
         }
       } else {
-        _errorMessage = appL10n().msgServerErrorCode(response.statusCode);
+        _setHistoryFailure(
+            ApiErrors.fromResponse(response, source: 'giftHistory') ??
+                ApiFailure(
+                  kind: ApiErrors.kindForStatus(response.statusCode),
+                  statusCode: response.statusCode,
+                ));
       }
     } catch (e, stack) {
       log("Error in fetchGiftHistory => $e", stackTrace: stack);
-      _errorMessage = appL10n().msgSomethingWentWrongTryAgain;
+      _setHistoryFailure(ApiErrors.fromException(e, source: 'giftHistory'));
+    } finally {
+      _isLoading = false;
+      notifyListeners();
     }
+  }
 
-    _isLoading = false;
-    notifyListeners();
+  void _setHistoryFailure(ApiFailure failure) {
+    _historyFailure = failure;
+    _errorMessage = failure.message(appL10n());
   }
 
   /// Fetch gift master by ID (parse inline instead of using GiftUsageResponse)
   Future<void> getByMasterId(int giftMasterId) async {
-    _isLoading = true;
-    _errorMessage = null;
+    _detailsRequestId = giftMasterId;
+    _isDetailsLoading = true;
+    _detailsFailure = null;
     notifyListeners();
 
+    GiftMasterModel? loaded;
+    ApiFailure? failure;
     try {
       final String apiUrl = ApiConstant.getByGiftMasterId(giftMasterId);
       log("Fetching Gift Usage from => $apiUrl");
@@ -175,22 +220,37 @@ class GiftProvider extends BaseProvider {
         final Map<String, dynamic> responseBody = json.decode(response.body);
 
         if (responseBody["data"]?["giftUsage"] != null) {
-          giftMaster =
-              GiftMasterModel.fromJson(responseBody["data"]["giftUsage"]);
+          loaded = GiftMasterModel.fromJson(responseBody["data"]["giftUsage"]);
         } else {
-          _errorMessage =
-              responseBody["message"] ?? appL10n().msgGiftDetailsNotFound;
+          failure = ApiFailure(
+            kind: ApiErrorKind.notFound,
+            statusCode: response.statusCode,
+            backendMessage: ApiErrors.extractMessage(responseBody) ??
+                appL10n().msgGiftDetailsNotFound,
+          );
         }
       } else {
-        _errorMessage = appL10n().msgErrorCode(response.statusCode);
+        failure = ApiErrors.fromResponse(response, source: 'giftDetails') ??
+            ApiFailure(
+              kind: ApiErrors.kindForStatus(response.statusCode),
+              statusCode: response.statusCode,
+            );
       }
     } catch (e, stack) {
       log("Error in getByMasterId => $e", stackTrace: stack);
-      _errorMessage = appL10n().msgSomethingWentWrongTryAgain;
+      failure = ApiErrors.fromException(e, source: 'giftDetails');
+    } finally {
+      // A newer details request (another gift) owns the state.
+      if (_detailsRequestId == giftMasterId) {
+        if (loaded != null) {
+          giftMaster = loaded;
+          _detailsId = giftMasterId;
+        }
+        _detailsFailure = failure;
+        _isDetailsLoading = false;
+        notifyListeners();
+      }
     }
-
-    _isLoading = false;
-    notifyListeners();
   }
 
   /// use gift by coupon

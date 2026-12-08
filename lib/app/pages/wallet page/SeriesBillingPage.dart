@@ -1,3 +1,4 @@
+import 'package:ott/app/widgets/wallet_balance_state.dart';
 import 'dart:async';
 import 'package:ott/app/core/payment/razorpay/razorpay_wallet_verification.dart';
 import 'package:ott/app/widgets/payment_status_dialog.dart';
@@ -118,14 +119,7 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                             color: Colors.white38,
                           ),
                           const SizedBox(height: 10),
-                          Text(
-                            "₹ ${walletProvider.walletBalance.toStringAsFixed(2)}",
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 36,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
+                          WalletBalanceAmount(provider: walletProvider),
                           Text(
                             lang.availableBalance,
                             style: const TextStyle(color: Colors.white70),
@@ -201,7 +195,10 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                           ),
                           const SizedBox(height: 16),
 
-                          // Wallet Status
+                          // Wallet Status (only once the balance is known)
+                          if (!provider.balanceLoaded)
+                            WalletBalancePending(provider: provider)
+                          else ...[
                           Card(
                             color: hasBalance
                                 ? Colors.green.shade50
@@ -275,6 +272,7 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                                   ),
                                   onPressed: () => _showRechargeDialog(context),
                                 ),
+                          ],
                         ],
                       ),
                     ),

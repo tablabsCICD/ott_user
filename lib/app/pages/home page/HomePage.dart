@@ -5,6 +5,8 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:ott/app/widgets/content_type_chip.dart';
+import 'package:ott/app/core/network/api_error.dart';
+import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:ott/app/core/constant/image_constant.dart';
@@ -32,6 +34,7 @@ import 'package:ott/app/widgets/shimmer%20loader/home_shimmer.dart';
 import 'package:ott/app/widgets/shimmer%20loader/shimmer_loader.dart';
 import 'package:ott/app/widgets/show_toast.dart';
 import 'package:ott/data/models/content.dart';
+import 'package:ott/data/models/user.dart';
 import 'package:ott/data/models/response/get_dashboard_data.dart';
 import 'package:ott/l10n/app_localizations.dart';
 import 'package:provider/provider.dart';
@@ -626,13 +629,45 @@ class _HomePageState extends State<HomePage>
                                         crossAxisAlignment:
                                             CrossAxisAlignment.start,
                                         children: [
+                                          if (_dashboardFailure(
+                                                      dashboardProvider) !=
+                                                  null &&
+                                              !_allDashboardRowsEmpty(
+                                                  dashboardProvider))
+                                            // Failed refresh: keep rows.
+                                            ApiErrorView(
+                                              failure: _dashboardFailure(
+                                                  dashboardProvider)!,
+                                              onRetry: dashboardProvider
+                                                  .retryDashboard,
+                                              compact: true,
+                                            ),
                                           selectedType == 'MINI SERIES'
                                               ? ShortsLibraryPage(
                                                   useParentScroll: true)
                                               : selectedType == 'MADIOO'
                                                   ? MadiooPage(
                                                       useParentScroll: true)
-                                                  : _hasNoDashboardContent(
+                                                  : _dashboardFailure(
+                                                                  dashboardProvider) !=
+                                                              null &&
+                                                          _allDashboardRowsEmpty(
+                                                              dashboardProvider)
+                                                      ? Padding(
+                                                          padding:
+                                                              const EdgeInsets
+                                                                  .symmetric(
+                                                                  vertical:
+                                                                      32),
+                                                          child: ApiErrorView(
+                                                            failure: _dashboardFailure(
+                                                                dashboardProvider)!,
+                                                            onRetry:
+                                                                dashboardProvider
+                                                                    .retryDashboard,
+                                                          ),
+                                                        )
+                                                      : _hasNoDashboardContent(
                                                           dashboardProvider)
                                                       ? _buildNoLanguageContent(
                                                           context,
@@ -1462,8 +1497,27 @@ class _HomePageState extends State<HomePage>
         !ContentType.isSeries(selectedType)) {
       return false;
     }
-    return dashboardProvider.dashboardData
-        .every((row) => (row.movies ?? const <Content>[]).isEmpty);
+    // Only after a successful load: never before the first fetch or after
+    // a failure (that shows the error with Try Again instead).
+    if (dashboardProvider.dashboardError != null ||
+        !dashboardProvider.hasLoadedDashboard) {
+      return false;
+    }
+    return _allDashboardRowsEmpty(dashboardProvider);
+  }
+
+  bool _allDashboardRowsEmpty(DashboardProvider dashboardProvider) =>
+      dashboardProvider.dashboardData
+          .every((row) => (row.movies ?? const <Content>[]).isEmpty);
+
+  /// The dashboard failure to show for the Movie / Short Film / Series tabs.
+  ApiFailure? _dashboardFailure(DashboardProvider dashboardProvider) {
+    if (dashboardProvider.isLoading || _isOffline) return null;
+    if (!ContentType.isMovieLike(selectedType) &&
+        !ContentType.isSeries(selectedType)) {
+      return null;
+    }
+    return dashboardProvider.dashboardError;
   }
 
   Widget _buildNoLanguageContent(BuildContext context, ThemeData theme) {
@@ -1686,11 +1740,22 @@ class _HomePageState extends State<HomePage>
   Future<void> getMovieList(DashboardProvider dashBoardProvider,
       String selectedType, List<String> langList) async {
     final localSharePreferences = LocalSharePreferences();
-    final user = await localSharePreferences.getUser();
-    log('User in getMovieList method ${user?.firstName} ');
-    await dashBoardProvider.getContinueWatchedMovieList(selectedType);
+    // Show the section loader (not the previous tab's rows) from the start,
+    // while continue watching is still loading.
+    dashBoardProvider.beginDashboardLoad(selectedType);
+    final User? user;
+    try {
+      user = await localSharePreferences.getUser();
+      log('User in getMovieList method ${user?.firstName} ');
+      await dashBoardProvider.getContinueWatchedMovieList(selectedType);
+    } catch (_) {
+      dashBoardProvider.cancelDashboardLoad();
+      rethrow;
+    }
 
-    if (user?.id != null) {
+    if (user?.id == null) {
+      dashBoardProvider.cancelDashboardLoad();
+    } else {
       await dashBoardProvider.getDashboardData(
           selectedType, langList, user!.id!);
       // Gift dates for the "Gifted To You" row (read-only; only fetched when

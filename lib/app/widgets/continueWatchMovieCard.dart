@@ -1150,14 +1150,17 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
                     final bool wasBookmarked =
                         bookmarkProvider.isBookmarkedLocally(movie.id ?? 0);
 
-                    await bookmarkProvider.toggleBookmark(movie);
-
+                    final failure = await bookmarkProvider.toggleBookmark(movie);
+                    if (!context.mounted) return;
+                    // A failed change is rolled back: say so, not "added".
                     CustomToast.show(
                       context,
-                      wasBookmarked
-                          ? lang.cardRemovedFromBookmarks('${movie.title}')
-                          : lang.cardAddedToBookmarks('${movie.title}'),
-                      isSuccess: true,
+                      failure != null
+                          ? failure.message(lang)
+                          : wasBookmarked
+                              ? lang.cardRemovedFromBookmarks('${movie.title}')
+                              : lang.cardAddedToBookmarks('${movie.title}'),
+                      isSuccess: failure == null,
                     );
 
                     isDialOpen.value = false;

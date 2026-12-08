@@ -23,6 +23,7 @@ import 'package:ott/app/provider/offline_download_provider.dart';
 import 'package:ott/app/provider/series_provider.dart';
 import 'package:ott/app/provider/videoProvider.dart';
 import 'package:ott/app/widgets/StarRatingWidget.dart';
+import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:ott/app/widgets/customtextfield.dart';
 import 'package:ott/app/widgets/review_input_field.dart';
 import 'package:ott/app/widgets/show_toast.dart';
@@ -327,18 +328,32 @@ class _SeriesDetailsPageState extends State<SeriesDetailsPage> {
         },
         child: Consumer<SeriesProvider>(
           builder: (context, provider, _) {
-            if (provider.isLoading) {
+            SeriesEntity? series = provider.series;
+            // A refetch (after a purchase) keeps the loaded page visible;
+            // the spinner / error only replace the page when this series
+            // has not been loaded yet.
+            final hasThisSeries =
+                series != null && series.id == widget.seriesId;
+
+            if (provider.isLoading && !hasThisSeries) {
               return Center(
                 child: CircularProgressIndicator(color: theme.primaryColor),
               );
             }
 
-            if (provider.error != null) {
-              return Center(child: Text(provider.error!));
+            final fetchFailure = provider.fetchFailure;
+            if (fetchFailure != null && !hasThisSeries) {
+              return ApiErrorView(
+                failure: fetchFailure,
+                onRetry: () => provider.fetchSeriesDetails(widget.seriesId),
+              );
             }
 
-            SeriesEntity? series = provider.series;
-            if (series == null) return const SizedBox();
+            if (series == null) {
+              return provider.error != null
+                  ? Center(child: Text(provider.error!))
+                  : const SizedBox();
+            }
 
             List<SeasonEntity> seasons = series.seasons;
             if (!ResponsiveWidget.isMobile(context)) {
@@ -1582,7 +1597,15 @@ class _SeriesDetailsPageState extends State<SeriesDetailsPage> {
       CustomToast.show(
           context, AppLocalizations.of(context)!.detailsEpisodeUnlocked,
           isSuccess: true);
-      await context.read<SeriesProvider>().fetchSeriesDetails(widget.seriesId);
+      final seriesProvider = context.read<SeriesProvider>();
+      await seriesProvider.fetchSeriesDetails(widget.seriesId);
+      // A failed refresh keeps the loaded page; tell the user (non-blocking).
+      final failure = seriesProvider.fetchFailure;
+      if (failure != null && context.mounted) {
+        CustomToast.show(
+            context, failure.message(AppLocalizations.of(context)!),
+            isSuccess: false);
+      }
     }
   }
 
@@ -1615,7 +1638,15 @@ class _SeriesDetailsPageState extends State<SeriesDetailsPage> {
       CustomToast.show(
           context, AppLocalizations.of(context)!.detailsSeasonUnlocked,
           isSuccess: true);
-      await context.read<SeriesProvider>().fetchSeriesDetails(widget.seriesId);
+      final seriesProvider = context.read<SeriesProvider>();
+      await seriesProvider.fetchSeriesDetails(widget.seriesId);
+      // A failed refresh keeps the loaded page; tell the user (non-blocking).
+      final failure = seriesProvider.fetchFailure;
+      if (failure != null && context.mounted) {
+        CustomToast.show(
+            context, failure.message(AppLocalizations.of(context)!),
+            isSuccess: false);
+      }
     }
   }
 

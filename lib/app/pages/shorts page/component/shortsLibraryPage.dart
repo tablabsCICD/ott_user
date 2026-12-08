@@ -7,6 +7,7 @@ import 'package:ott/app/pages/shorts%20page/component/ShortsPlayerPage.dart';
 import 'package:ott/app/provider/bookmarkProvider.dart';
 import 'package:ott/app/provider/shorts_provider.dart';
 import 'package:ott/app/provider/userProvider.dart';
+import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:ott/app/widgets/content_share_sheet.dart';
 import 'package:ott/app/widgets/show_toast.dart';
 import 'package:ott/data/models/shorts.dart';
@@ -31,7 +32,7 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
     // BookmarkProvider listeners synchronously, which is not allowed while
     // the parent Consumer<DashboardProvider> is still building.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _loadShortRows();
+      if (mounted) _initialLoad();
     });
   }
 
@@ -63,10 +64,27 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
     }
 
     if (!mounted) return;
+    _languages = selectedLanguages;
     await context
         .read<ShortProvider>()
         .fetchShortsByLanguages(selectedLanguages);
   }
+
+  /// Until the first load finishes the library is loading, never "empty".
+  bool _initialLoadDone = false;
+  List<String> _languages = const ["English"];
+
+  Future<void> _initialLoad() async {
+    try {
+      await _loadShortRows();
+    } finally {
+      if (mounted) setState(() => _initialLoadDone = true);
+    }
+  }
+
+  /// Retries only the mini series rows request, with the same languages.
+  Future<void> _retryRows() =>
+      context.read<ShortProvider>().fetchShortsByLanguages(_languages);
 
   @override
   Widget build(BuildContext context) {
@@ -75,7 +93,8 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
 
     return Consumer<ShortProvider>(
       builder: (context, provider, _) {
-        if (provider.isLoading && provider.shortSections.isEmpty) {
+        if ((provider.isLoading || !_initialLoadDone) &&
+            provider.shortSections.isEmpty) {
           return Center(
               child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -87,6 +106,16 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
           ));
         }
 
+        final failure = provider.libraryFailure;
+        final hasRows =
+            provider.shortSections.any((section) => section.shorts.isNotEmpty);
+        if (failure != null && !hasRows) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 32),
+            child: ApiErrorView(failure: failure, onRetry: _retryRows),
+          );
+        }
+
         if (provider.shortSections.isEmpty) {
           return Center(
             child: Column(
@@ -95,16 +124,11 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
                   height: 300,
                 ),
                 Text(
-                  provider.errorMessage ?? lang.shortsNoMiniSeriesAvailable,
+                  lang.shortsNoMiniSeriesAvailable,
                   style: TextStyle(
                     color: theme.canvasColor.withOpacity(0.6),
                   ),
                 ),
-                if (provider.errorMessage != null)
-                  TextButton(
-                    onPressed: _loadShortRows,
-                    child: Text(lang.retry),
-                  ),
               ],
             ),
           );
@@ -139,7 +163,7 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
                 ? 185.0
                 : 175.0;
 
-        return Padding(
+        final rowsView = Padding(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           child: ListView.builder(
             shrinkWrap: useParentScroll,
@@ -189,6 +213,16 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
             },
           ),
         );
+        if (failure == null) return rowsView;
+        // A failed reload keeps the loaded rows with a retry row.
+        final errorRow =
+            ApiErrorView(failure: failure, onRetry: _retryRows, compact: true);
+        return useParentScroll
+            ? Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [errorRow, rowsView],
+              )
+            : Column(children: [errorRow, Expanded(child: rowsView)]);
       },
     );
   }
@@ -214,12 +248,23 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
       await context
           .read<ShortProvider>()
           .fetchShortDetail(short.id, user?.id ?? 1);
-      if (!mounted) return;
-      final detail = context.read<ShortProvider>().shortDetail;
+      if (!mounted || !context.mounted) return;
+      final provider = context.read<ShortProvider>();
+      final detail = provider.shortDetail;
       if (detail != null) {
         Navigator.push(
           context,
           MaterialPageRoute(builder: (_) => ShortsPlayerPage(short: detail)),
+        );
+      } else {
+        // The tap must never silently do nothing.
+        final failure = provider.detailFailure;
+        CustomToast.show(
+          context,
+          failure != null
+              ? failure.message(lang)
+              : lang.apiErrUnexpected,
+          isSuccess: false,
         );
       }
     }
@@ -435,14 +480,17 @@ class _ShortsLibraryPageState extends State<ShortsLibraryPage> {
               final bool wasBookmarked =
                   bookmarkProvider.isShortBookmarkedLocally(short.id ?? 0);
 
-              await bookmarkProvider.toggleBookmarkShort(short);
-
+              final failure = await bookmarkProvider.toggleBookmarkShort(short);
+              if (!context.mounted) return;
+              // A failed change is rolled back: say so, not "added".
               CustomToast.show(
                 context,
-                wasBookmarked
-                    ? lang.cardRemovedFromBookmarks(short.title)
-                    : lang.cardAddedToBookmarks(short.title),
-                isSuccess: true,
+                failure != null
+                    ? failure.message(lang)
+                    : wasBookmarked
+                        ? lang.cardRemovedFromBookmarks(short.title)
+                        : lang.cardAddedToBookmarks(short.title),
+                isSuccess: failure == null,
               );
 
               isDialOpen.value = false;

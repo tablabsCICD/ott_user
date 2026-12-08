@@ -21,17 +21,21 @@ const MethodChannel _androidOrientationChannel =
 /// portrait, waits until the view is actually portrait, and only then
 /// unlocks.
 ///
-/// Android phones: the activity opens in portrait (MainActivity) and is
-/// released to the system rotation setting once the phone is held upright,
-/// so it never launches sideways but can still be rotated by hand. Leaving
-/// the full-screen player requests portrait and asks the activity to release
-/// it again the same way. Android TV / tablets are released immediately
-/// (their natural landscape is kept). Other platforms: portrait lock after
-/// the player, no change at startup.
+/// Android phones: every regular screen is portrait-only, whatever the
+/// device's auto-rotate setting (MainActivity locks portrait at launch).
+/// Only media player pages allow rotation ([enterPlayer]); when the last
+/// open player closes, portrait-only is restored ([exitPlayer]). Android TV
+/// / tablets keep the system orientation. Other platforms: portrait lock
+/// after the player, no change at startup.
 class AppOrientation {
   AppOrientation._();
 
   static int _generation = 0;
+
+  /// Open media player pages (owner → opened landscape-first). The last one
+  /// to close restores the app default, so a closing (old) player can never
+  /// override the orientation of the player that replaced it.
+  static final Map<Object, bool> _players = {};
 
   static bool get _isIOS =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
@@ -62,6 +66,8 @@ class AppOrientation {
   /// Also clears a landscape lock that survived a Dart restart (e.g. a hot
   /// restart while the player was open) — that lock is native state.
   static Future<void> applyLaunchDefault() async {
+    // Android phones: portrait-only is applied natively in
+    // MainActivity.onCreate, before any Flutter UI is drawn.
     if (!_isIOS) return;
     if (_isPhone) {
       await restoreDefault();
@@ -70,6 +76,66 @@ class AppOrientation {
       await SystemChrome.setPreferredOrientations(const <DeviceOrientation>[]);
     }
   }
+
+  static bool get _isAndroidPhone => _isAndroid && _isPhone;
+
+  /// A media player page opened ([owner] = its State).
+  ///
+  /// [landscapeFirst]: the existing full-screen players (movie, series
+  /// episode, short film, offline, trailer) keep opening in landscape; on
+  /// Android phones they also follow the device back to portrait once it
+  /// has been held sideways. Otherwise (Mini Series, vertical content) the
+  /// player opens in portrait and may be rotated to landscape.
+  ///
+  /// Orientation only: it never touches the player, its session or URLs.
+  static Future<void> enterPlayer(
+    Object owner, {
+    required bool landscapeFirst,
+  }) async {
+    _players[owner] = landscapeFirst;
+    final generation = ++_generation;
+    if (!_isAndroidPhone) {
+      // iOS / TV / tablets / web: unchanged behaviour.
+      if (landscapeFirst) {
+        await SystemChrome.setPreferredOrientations(const [
+          DeviceOrientation.landscapeLeft,
+          DeviceOrientation.landscapeRight,
+        ]);
+      }
+      return;
+    }
+    if (landscapeFirst) {
+      await SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+      if (generation != _generation) return;
+      await _invokeAndroid('allowPlayerRotationWhenSideways');
+    } else {
+      await SystemChrome.setPreferredOrientations(const [
+        DeviceOrientation.portraitUp,
+        DeviceOrientation.landscapeLeft,
+        DeviceOrientation.landscapeRight,
+      ]);
+    }
+  }
+
+  /// The player page [owner] is closing (back, gesture, close, error, any
+  /// navigation away, dispose). Restores portrait-only once no other player
+  /// page is open. Safe to call more than once.
+  static Future<void> exitPlayer(Object owner) async {
+    final landscapeFirst = _players.remove(owner);
+    if (_players.isNotEmpty) return; // another player owns the orientation
+    if (!_isAndroidPhone && landscapeFirst != true) return; // unchanged
+    await restoreDefault();
+  }
+
+  /// Open player pages (tests / diagnostics).
+  @visibleForTesting
+  static int get activePlayers => _players.length;
+
+  @visibleForTesting
+  static void debugReset() => _players.clear();
 
   /// Full-screen playback: landscape only.
   static Future<void> lockLandscape() {
@@ -89,7 +155,9 @@ class AppOrientation {
       DeviceOrientation.portraitUp,
     ]);
     if (_isAndroid) {
-      await _releaseAndroidPortraitWhenUpright();
+      // Phones: stays portrait-only (native side cancels any pending player
+      // rotation release). TV / tablets: back to the system orientation.
+      await _invokeAndroid('releasePortraitWhenUpright');
       return;
     }
     if (!_isIOS) return; // Other platforms: unchanged portrait lock.
@@ -97,11 +165,10 @@ class AppOrientation {
   }
 
   /// Best-effort: without the native handler (tests, older builds) Android
-  /// simply keeps the previous portrait lock.
-  static Future<void> _releaseAndroidPortraitWhenUpright() async {
+  /// simply keeps the orientation Flutter requested.
+  static Future<void> _invokeAndroid(String method) async {
     try {
-      await _androidOrientationChannel
-          .invokeMethod<void>('releasePortraitWhenUpright');
+      await _androidOrientationChannel.invokeMethod<void>(method);
     } on MissingPluginException {
       // Keep portrait.
     } on PlatformException {

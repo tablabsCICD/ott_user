@@ -3,6 +3,7 @@ import 'package:http/http.dart' as http;
 import 'dart:convert';
 
 import 'package:ott/app/core/constant/api_constant.dart';
+import 'package:ott/app/core/network/api_error.dart';
 import 'package:ott/app/core/network/api_helper.dart';
 import 'package:ott/app/core/payment/razorpay/wallet_api_debug_log.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
@@ -72,12 +73,12 @@ class WalletService {
       'Wallet balance',
       ApiConstant.getWalletBalanceByUserId(user!.id!),
     );
-    if (response.statusCode != 200) {
-      throw Exception('Failed to fetch wallet balance');
-    }
-
-    return GetWalletAmountResponse.fromJson(
-      jsonDecode(response.body) as Map<String, dynamic>,
+    _throwIfHttpError(response, 'wallet_balance');
+    return _parse(
+      () => GetWalletAmountResponse.fromJson(
+        jsonDecode(response.body) as Map<String, dynamic>,
+      ),
+      'wallet_balance',
     );
   }
 
@@ -91,12 +92,12 @@ class WalletService {
       'Transaction history',
       ApiConstant.walletHistory(user!.id!),
     );
-    if (response.statusCode != 200) {
-      throw Exception('Failed to fetch wallet history');
-    }
-
-    return WalletHistory.fromJson(
-      jsonDecode(response.body) as Map<String, dynamic>,
+    _throwIfHttpError(response, 'wallet_history');
+    return _parse(
+      () => WalletHistory.fromJson(
+        jsonDecode(response.body) as Map<String, dynamic>,
+      ),
+      'wallet_history',
     );
   }
 
@@ -137,7 +138,9 @@ class WalletService {
       elapsed: stopwatch.elapsed,
     );
     if (response.statusCode != 200) {
-      throw Exception('Failed to deduct wallet amount');
+      // Keep the backend's own reason (e.g. insufficient balance).
+      throw Exception(ApiErrors.extractMessage(response.body.toString()) ??
+          'Failed to deduct wallet amount');
     }
 
     final parsed = WithdrawAmountresponse.fromJson(
@@ -150,14 +153,49 @@ class WalletService {
     return parsed;
   }
 
+  /// Non-200 (any status) as an [ApiException] with the backend's message.
+  static void _throwIfHttpError(dynamic response, String source) {
+    if (response.statusCode != 200) {
+      throw ApiException(
+        ApiErrors.fromResponse(response as http.Response, source: source) ??
+            ApiFailure(
+                kind: ApiErrors.kindForStatus(response.statusCode),
+                statusCode: response.statusCode),
+      );
+    }
+  }
+
+  /// Malformed or unexpected JSON is an invalid response, not a crash.
+  static T _parse<T>(T Function() parse, String source) {
+    try {
+      return parse();
+    } catch (error) {
+      throw ApiException(ApiErrors.fromException(
+          error is FormatException ? error : FormatException('$error'),
+          source: source));
+    }
+  }
+
   Future<Map<String, Object>> refreshWalletSnapshot() async {
     try {
       final balanceResponse = await getBalance();
+      if (balanceResponse.success != true ||
+          balanceResponse.data?.balance == null) {
+        // Never replace a known balance with 0 from an unusable answer.
+        return {
+          'success': false,
+          'message': balanceResponse.message ??
+              appL10n().apiErrInvalidResponse,
+        };
+      }
       WalletHistory? historyResponse;
       Object? historyError;
 
       try {
         historyResponse = await getTransactionHistory();
+        if (historyResponse.success != true || historyResponse.data == null) {
+          historyError = historyResponse.message ?? 'unusable history';
+        }
       } catch (error) {
         historyError = error;
       }
@@ -175,7 +213,8 @@ class WalletService {
     } catch (error) {
       return {
         'success': false,
-        'message': error.toString(),
+        'message': ApiException.failureOf(error, source: 'wallet_refresh')
+            .message(appL10n()),
       };
     }
   }
