@@ -11,6 +11,7 @@ class _RecordingRazorpay extends RazorpayPaymentService {
   Future<PaymentOrder> createOrder({
     required double amount,
     required int userId,
+    String? idempotencyKey,
   }) async {
     calls.add('createOrder:$amount:$userId');
     return PaymentOrder(
@@ -28,6 +29,7 @@ class _RecordingRazorpay extends RazorpayPaymentService {
     String description = 'Add Money to Wallet',
     int plan = 0,
     VoidCallback? onConfirming,
+    String? localId,
   }) async {
     calls.add('openCheckout:${order.orderId}');
     return PaymentResult(

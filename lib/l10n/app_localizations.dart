@@ -5719,7 +5719,7 @@ abstract class AppLocalizations {
   /// No description provided for @payStatusPendingMessage.
   ///
   /// In en, this message translates to:
-  /// **'If the amount has been deducted from your bank account but is not reflected in your Filmytell wallet, please do not make another payment for the same recharge.\n\nWe are verifying your transaction and aim to resolve your payment issue within 24 hours. Once confirmed, the amount will be automatically credited to your wallet.\n\nThank you for your patience.'**
+  /// **'If the amount has been deducted from your account but is not reflected in your Filmytell wallet, please do not make another payment for the same recharge.\n\nWe are verifying your transaction and aim to resolve your payment issue within 24 hours. Once confirmed, the amount will be automatically credited to your wallet.\n\nThank you for your patience.'**
   String get payStatusPendingMessage;
 
   /// No description provided for @payStatusFailedTitle.
@@ -5731,7 +5731,7 @@ abstract class AppLocalizations {
   /// No description provided for @payStatusFailedMessage.
   ///
   /// In en, this message translates to:
-  /// **'We couldn\'t complete your payment. If any amount has been deducted from your bank account, please check your recharge status before attempting another payment.\n\nOur payment verification system will review your transaction. We aim to resolve the issue within 24 hours.'**
+  /// **'Your payment could not be completed. If any amount has been deducted from your account, please check the payment status before attempting another recharge.'**
   String get payStatusFailedMessage;
 
   /// No description provided for @payStatusCancelledTitle.
@@ -5743,7 +5743,7 @@ abstract class AppLocalizations {
   /// No description provided for @payStatusCancelledMessage.
   ///
   /// In en, this message translates to:
-  /// **'Your payment was cancelled. If any amount has been deducted from your bank account, please check your recharge status before trying again.'**
+  /// **'Your wallet recharge was cancelled.'**
   String get payStatusCancelledMessage;
 
   /// No description provided for @payStatusSuccessTitle.
@@ -5755,13 +5755,13 @@ abstract class AppLocalizations {
   /// No description provided for @payStatusSuccessMessage.
   ///
   /// In en, this message translates to:
-  /// **'Your payment has been successfully verified, and ₹{amount} has been credited to your Filmytell wallet.'**
+  /// **'Your payment has been verified and ₹{amount} has been successfully credited to your Filmytell wallet.'**
   String payStatusSuccessMessage(String amount);
 
   /// No description provided for @payStatusSuccessNoAmountMessage.
   ///
   /// In en, this message translates to:
-  /// **'Your payment has been successfully verified, and the amount has been credited to your Filmytell wallet.'**
+  /// **'Your payment has been verified and the amount has been successfully credited to your Filmytell wallet.'**
   String get payStatusSuccessNoAmountMessage;
 
   /// No description provided for @payStatusReviewTitle.
@@ -5773,7 +5773,7 @@ abstract class AppLocalizations {
   /// No description provided for @payStatusReviewMessage.
   ///
   /// In en, this message translates to:
-  /// **'Your transaction requires additional verification. Please do not make another payment for the same recharge. We aim to resolve your payment issue within 24 hours. You can check your recharge status or contact our support team using the transaction reference below.'**
+  /// **'We are reviewing your payment. Please do not make another payment for the same recharge. You can check the transaction status or contact our support team for assistance.'**
   String get payStatusReviewMessage;
 
   /// No description provided for @payStatusReference.
@@ -5785,13 +5785,13 @@ abstract class AppLocalizations {
   /// No description provided for @payStatusCheckButton.
   ///
   /// In en, this message translates to:
-  /// **'Check Recharge Status'**
+  /// **'Check Payment Status'**
   String get payStatusCheckButton;
 
   /// No description provided for @payStatusChecking.
   ///
   /// In en, this message translates to:
-  /// **'Checking recharge status…'**
+  /// **'Checking payment status...'**
   String get payStatusChecking;
 
   /// No description provided for @payStatusClose.
@@ -5803,7 +5803,7 @@ abstract class AppLocalizations {
   /// No description provided for @payStatusDone.
   ///
   /// In en, this message translates to:
-  /// **'Done'**
+  /// **'OK'**
   String get payStatusDone;
 
   /// No description provided for @payStatusContactSupport.
@@ -5847,6 +5847,114 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'₹{amount}'**
   String walletPendingAmount(String amount);
+
+  /// No description provided for @payStatusInterruptedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Payment Interrupted'**
+  String get payStatusInterruptedTitle;
+
+  /// No description provided for @payStatusInterruptedMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Your recharge was interrupted due to a connection or technical issue. Your transaction has been saved. We will check its status when your internet connection is restored.'**
+  String get payStatusInterruptedMessage;
+
+  /// No description provided for @payStatusNoInternetMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'No internet connection. Your transaction has been saved. We will check the payment status when your connection is restored.'**
+  String get payStatusNoInternetMessage;
+
+  /// No description provided for @payStatusTimeoutMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'We are unable to confirm your payment status at the moment. Your transaction is saved. Please try again shortly.'**
+  String get payStatusTimeoutMessage;
+
+  /// No description provided for @rechargeHistoryTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallet Recharge'**
+  String get rechargeHistoryTitle;
+
+  /// No description provided for @rechargeStatusPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Pending'**
+  String get rechargeStatusPending;
+
+  /// No description provided for @rechargeStatusProcessing.
+  ///
+  /// In en, this message translates to:
+  /// **'Processing'**
+  String get rechargeStatusProcessing;
+
+  /// No description provided for @rechargeStatusInterrupted.
+  ///
+  /// In en, this message translates to:
+  /// **'Interrupted'**
+  String get rechargeStatusInterrupted;
+
+  /// No description provided for @rechargeStatusConfirmationPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Payment Confirmation Pending'**
+  String get rechargeStatusConfirmationPending;
+
+  /// No description provided for @rechargeStatusSuccessful.
+  ///
+  /// In en, this message translates to:
+  /// **'Successful'**
+  String get rechargeStatusSuccessful;
+
+  /// No description provided for @rechargeStatusUnsuccessful.
+  ///
+  /// In en, this message translates to:
+  /// **'Payment Unsuccessful'**
+  String get rechargeStatusUnsuccessful;
+
+  /// No description provided for @rechargeStatusCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancelled'**
+  String get rechargeStatusCancelled;
+
+  /// No description provided for @rechargeStatusUnderReview.
+  ///
+  /// In en, this message translates to:
+  /// **'Under Review'**
+  String get rechargeStatusUnderReview;
+
+  /// No description provided for @rechargeStatusRefunded.
+  ///
+  /// In en, this message translates to:
+  /// **'Refunded'**
+  String get rechargeStatusRefunded;
+
+  /// No description provided for @rechargeAwaitingConfirmation.
+  ///
+  /// In en, this message translates to:
+  /// **'Awaiting payment confirmation'**
+  String get rechargeAwaitingConfirmation;
+
+  /// No description provided for @rechargeNotStarted.
+  ///
+  /// In en, this message translates to:
+  /// **'Payment not started. No amount was charged.'**
+  String get rechargeNotStarted;
+
+  /// No description provided for @rechargeLastChecked.
+  ///
+  /// In en, this message translates to:
+  /// **'Last checked {time}'**
+  String rechargeLastChecked(String time);
+
+  /// No description provided for @rechargeDismiss.
+  ///
+  /// In en, this message translates to:
+  /// **'Dismiss'**
+  String get rechargeDismiss;
 }
 
 class _AppLocalizationsDelegate

@@ -164,19 +164,6 @@ class _WalletPageState extends State<WalletPage> {
             ),
           ),
 
-          /// -------- Pending recharges (unconfirmed payments) --------
-          SliverPadding(
-            padding: EdgeInsets.fromLTRB(horizontal, 16, horizontal, 0),
-            sliver: SliverToBoxAdapter(
-              child: PendingRechargeSection(
-                onCredited: () => unawaited(
-                  Provider.of<WalletProvider>(context, listen: false)
-                      .refreshWalletData(),
-                ),
-              ),
-            ),
-          ),
-
           /// -------- Header + Filter --------
           SliverPadding(
             padding: EdgeInsets.fromLTRB(horizontal, 16, horizontal, 8),
@@ -194,6 +181,22 @@ class _WalletPageState extends State<WalletPage> {
                   ),
                   //_buildFilterBar(context),
                 ],
+              ),
+            ),
+          ),
+
+          /// -------- Local recharge attempts (top of the history) --------
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(horizontal, 0, horizontal, 10),
+            sliver: SliverToBoxAdapter(
+              child: Consumer<WalletProvider>(
+                builder: (context, p, _) => PendingRechargeSection(
+                  backendHistoryIds: {
+                    for (final tx in p.transactionHistory)
+                      if (tx.id != null) tx.id.toString(),
+                  },
+                  onCredited: () => unawaited(p.onPaymentVerified()),
+                ),
               ),
             ),
           ),
@@ -514,7 +517,7 @@ class _WalletPageState extends State<WalletPage> {
       result: paymentResult,
       checkStatus:
           RazorpayWalletVerificationService.instance.checkRechargeStatus,
-      onCredited: () => unawaited(provider.refreshWalletData()),
+      onCredited: () => unawaited(provider.onPaymentVerified()),
     );
   }
 

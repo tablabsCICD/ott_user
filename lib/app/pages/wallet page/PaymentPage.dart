@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
@@ -42,11 +43,36 @@ class _PaymentPageState extends State<PaymentPage> {
   bool _confirming = false;
   bool _checkoutStarted = false;
 
+  /// The local recharge attempt for this screen (created on open, which is
+  /// the moment the user pressed Proceed to Pay).
+  Future<PendingRazorpayVerification?>? _attempt;
+  bool _checkoutOpened = false;
+  bool _finished = false;
+
+  RazorpayWalletVerificationService get _verification =>
+      RazorpayWalletVerificationService.instance;
+
+  Future<PendingRazorpayVerification?> _ensureAttempt() =>
+      _attempt ??= () async {
+        if (!RazorpayWalletVerificationService.isSupportedPlatform) {
+          return null;
+        }
+        final user =
+            await LocalSharePreferences.localSharePreferences.getUser();
+        if (user?.id == null) return null;
+        return _verification.beginAttempt(
+          userId: user!.id!,
+          amountPaise: (widget.amount * 100).round(),
+          plan: widget.plan,
+        );
+      }();
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      unawaited(_ensureAttempt());
       if (ResponsiveWidget.isMobile(context)) {
         _startPaymentFlow();
       } else {
@@ -93,15 +119,20 @@ class _PaymentPageState extends State<PaymentPage> {
         return;
       }
 
+      final attempt = await _ensureAttempt();
+
       // Razorpay is the wallet gateway for every country; the user's
       // country, locale or mobile code never changes the gateway.
       if (RazorpayWalletVerificationService.isSupportedPlatform) {
-        // Android: never ask for a second payment while an earlier one
-        // that Razorpay already took is still being credited.
-        final unresolved = await RazorpayWalletVerificationService.instance
-            .unresolvedPaymentFor(user!.id!);
-        if (!mounted) return;
+        // Never ask for a second payment while an earlier one that
+        // Razorpay already took is still being credited.
+        final unresolved = await _verification.unresolvedPaymentFor(user!.id!);
         if (unresolved != null) {
+          // This attempt never started: remove it and show the earlier one.
+          if (attempt != null) {
+            await _verification.discardUnstartedAttempt(attempt.localId);
+          }
+          if (!mounted) return;
           _finish(
             PaymentResult(
               success: false,
@@ -109,10 +140,12 @@ class _PaymentPageState extends State<PaymentPage> {
               message: lang.walletPreviousPaymentPending,
               orderId: unresolved.orderId,
               paymentId: unresolved.paymentId,
+              localId: unresolved.localId,
             ),
           );
           return;
         }
+        if (!mounted) return;
       }
 
       setState(() {
@@ -122,6 +155,7 @@ class _PaymentPageState extends State<PaymentPage> {
       final order = await _paymentService.createOrder(
         amount: widget.amount,
         userId: user!.id!,
+        idempotencyKey: attempt?.attemptRef,
       );
 
       if (!mounted) {
@@ -132,7 +166,9 @@ class _PaymentPageState extends State<PaymentPage> {
         _status = lang.payOpeningRazorpayCheckout;
       });
 
+      _checkoutOpened = true;
       final result = await _paymentService.openCheckout(
+        localId: attempt?.localId,
         order: order,
         amount: widget.amount,
         description: widget.description,
@@ -154,18 +190,36 @@ class _PaymentPageState extends State<PaymentPage> {
         final report = await _buildDebugReport(error);
         if (report != null) WalletApiDebugLog.block(report);
       }
+      // Timeout / no connection / 5xx: the order may exist but checkout
+      // never opened, so nothing was paid. Kept as Interrupted.
+      final ambiguous = error.kind == WalletOrderFailureKind.network ||
+          error.kind == WalletOrderFailureKind.backendError ||
+          error.kind == WalletOrderFailureKind.upstreamOrGateway;
+      final attempt = await _attempt;
+      if (attempt != null) {
+        await _verification.markOrderFailed(attempt.localId,
+            ambiguous: ambiguous);
+      }
       _finish(
         PaymentResult(
           success: false,
+          interrupted: ambiguous,
           message: _orderFailureMessage(lang, error),
           errorCode: error.httpStatus,
+          localId: attempt?.localId,
         ),
       );
     } catch (error) {
+      final attempt = await _attempt;
+      if (attempt != null && !_checkoutOpened) {
+        await _verification.markOrderFailed(attempt.localId, ambiguous: true);
+      }
       _finish(
         PaymentResult(
           success: false,
+          interrupted: !_checkoutOpened,
           message: error.toString(),
+          localId: attempt?.localId,
         ),
       );
     } finally {
@@ -213,6 +267,7 @@ class _PaymentPageState extends State<PaymentPage> {
   }
 
   void _finish(PaymentResult result) {
+    _finished = true;
     if (!mounted) {
       return;
     }
@@ -228,6 +283,19 @@ class _PaymentPageState extends State<PaymentPage> {
 
   @override
   void dispose() {
+    // Left before checkout opened (back button, Cancel): nothing was paid.
+    // The attempt stays in history as Cancelled; no dialog is shown.
+    if (!_finished && !_checkoutOpened) {
+      final attempt = _attempt;
+      if (attempt != null) {
+        unawaited(attempt.then((a) {
+          if (a != null) {
+            return _verification.cancelAttempt(a.localId,
+                reason: 'left_before_checkout');
+          }
+        }));
+      }
+    }
     _paymentService.dispose();
     super.dispose();
   }

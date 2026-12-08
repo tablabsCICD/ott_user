@@ -125,7 +125,9 @@ class _NavigationPageState extends State<NavigationPage> {
       // backend verification was interrupted (also runs on app resume).
       final walletProvider = context.read<WalletProvider>();
       RazorpayWalletVerificationService.instance.startRecovery(
-        onRecovered: () => unawaited(walletProvider.refreshWalletData()),
+        // Credit confirmed by the backend: reload balance and history, with
+        // bounded retries if the reload fails (the credit stays confirmed).
+        onRecovered: () => unawaited(walletProvider.onPaymentVerified()),
       );
       final tourProvider = context.read<OnboardingTourProvider>();
       if (widget.startAppTourOnHome) {

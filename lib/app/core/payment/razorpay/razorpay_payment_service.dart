@@ -73,6 +73,7 @@ class RazorpayPaymentService {
   Future<PaymentOrder> createOrder({
     required double amount,
     required int userId,
+    String? idempotencyKey,
   }) async {
     // One authenticated request, amount always in rupees. The backend owns
     // the order by the bearer token and returns the amount in paise. Never
@@ -86,6 +87,7 @@ class RazorpayPaymentService {
       amount,
       userId,
       operatingSystem: operatingSystem,
+      idempotencyKey: idempotencyKey,
     );
     final expectedPaise = (amount * 100).round();
     final attempts = <WalletOrderAttempt>[];
@@ -293,6 +295,7 @@ class RazorpayPaymentService {
     String description = 'Add Money to Wallet',
     int plan = 0,
     VoidCallback? onConfirming,
+    String? localId,
   }) async {
     final activeCompleter = _paymentCompleter;
     if (activeCompleter != null && !activeCompleter.isCompleted) {
@@ -369,6 +372,8 @@ class RazorpayPaymentService {
           order.amount > 0 ? order.amount : (amount * 100).round();
       try {
         await _walletVerification.recordCheckoutOpened(
+          localId: localId,
+          currency: order.currency,
           orderId: order.orderId,
           amountPaise: amountPaise,
           userId: user!.id!,
@@ -415,6 +420,7 @@ class RazorpayPaymentService {
       unawaited(_walletVerification.recordCheckoutClosed(
         order.orderId,
         reason: webCancelled ? 'cancelled' : 'failed',
+        cancelled: webCancelled,
       ));
       return PaymentResult(
         success: false,
@@ -447,6 +453,8 @@ class RazorpayPaymentService {
       }
       try {
         await _walletVerification.recordCheckoutOpened(
+          localId: localId,
+          currency: order.currency,
           orderId: order.orderId,
           amountPaise: _activeAmountPaise,
           userId: user!.id!,
@@ -641,6 +649,7 @@ class RazorpayPaymentService {
     unawaited(_walletVerification.recordCheckoutClosed(
       _activeOrder?.orderId,
       reason: cancelled ? 'cancelled' : 'failed',
+      cancelled: cancelled,
     ));
     completer.complete(
       PaymentResult(

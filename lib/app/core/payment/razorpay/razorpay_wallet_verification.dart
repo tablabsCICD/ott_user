@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -48,6 +50,9 @@ String maskRazorpayId(String? id) {
 }
 
 enum PendingVerificationState {
+  /// Proceed to Pay was pressed; no Razorpay order exists yet.
+  initiated,
+
   /// Checkout opened for this order; no SDK result received yet.
   awaitingCallback,
 
@@ -60,11 +65,26 @@ enum PendingVerificationState {
   /// The outcome cannot be resolved by retrying; support/reconciliation
   /// is required. Never retried automatically.
   needsReconciliation,
+
+  /// Definitively failed with no captured payment (kept for history).
+  failed,
+
+  /// Cancelled by the user, or never started (kept for history).
+  cancelled,
+
+  /// The backend confirmed `walletCreditStatus == CREDITED`.
+  credited,
+
+  /// The backend reports the payment as refunded.
+  refunded,
 }
 
+/// One wallet recharge attempt, from Proceed to Pay until it is resolved.
+/// The same record (same [localId]) is used for the whole lifecycle.
 @immutable
 class PendingRazorpayVerification {
-  const PendingRazorpayVerification({
+  PendingRazorpayVerification({
+    String? localId,
     required this.orderId,
     required this.amountPaise,
     required this.userId,
@@ -75,15 +95,27 @@ class PendingRazorpayVerification {
     this.signature,
     this.attempts = 0,
     this.lastOutcome,
-  });
+    this.attemptRef,
+    this.currency = 'INR',
+    DateTime? updatedAt,
+    this.lastCheckedAt,
+    this.walletHistoryId,
+    this.creditedAmount,
+  })  : localId = (localId?.isNotEmpty ?? false) ? localId! : 'order:$orderId',
+        updatedAt = updatedAt ?? createdAt;
 
+  /// Stable local identifier for this attempt.
+  final String localId;
+
+  /// Razorpay order ID; empty until the backend has created the order.
   final String orderId;
   final String? paymentId;
 
-  /// Needed to repeat POST verify-payment exactly; never logged.
+  /// Needed to repeat POST verify-payment exactly; never logged and never
+  /// written to SharedPreferences (kept in secure storage).
   final String? signature;
 
-  /// Amount of the Razorpay order in integer paise (the amount charged).
+  /// Amount of the attempt in integer paise (the order amount once known).
   final int amountPaise;
   final int userId;
   final int plan;
@@ -92,8 +124,30 @@ class PendingRazorpayVerification {
   final int attempts;
   final String? lastOutcome;
 
+  /// Idempotency reference sent with create-order for this attempt.
+  final String? attemptRef;
+  final String currency;
+  final DateTime updatedAt;
+  final DateTime? lastCheckedAt;
+
+  /// Backend wallet history entry for the credit (from recharge-status).
+  final String? walletHistoryId;
+
+  /// Rupees the backend credited (only when [state] is credited).
+  final double? creditedAmount;
+
+  bool get hasOrder => orderId.isNotEmpty;
+
+  /// The attempt is finished (no further automatic checks).
+  bool get isClosed =>
+      state == PendingVerificationState.failed ||
+      state == PendingVerificationState.cancelled ||
+      state == PendingVerificationState.credited ||
+      state == PendingVerificationState.refunded;
+
   bool get canVerify =>
       state == PendingVerificationState.pending &&
+      hasOrder &&
       (paymentId?.isNotEmpty ?? false) &&
       (signature?.isNotEmpty ?? false) &&
       amountPaise > 0;
@@ -110,15 +164,22 @@ class PendingRazorpayVerification {
       };
 
   PendingRazorpayVerification copyWith({
+    String? orderId,
+    int? amountPaise,
     String? paymentId,
     String? signature,
     PendingVerificationState? state,
     int? attempts,
     String? lastOutcome,
+    String? currency,
+    DateTime? lastCheckedAt,
+    String? walletHistoryId,
+    double? creditedAmount,
   }) =>
       PendingRazorpayVerification(
-        orderId: orderId,
-        amountPaise: amountPaise,
+        localId: localId,
+        orderId: orderId ?? this.orderId,
+        amountPaise: amountPaise ?? this.amountPaise,
         userId: userId,
         plan: plan,
         createdAt: createdAt,
@@ -127,12 +188,19 @@ class PendingRazorpayVerification {
         state: state ?? this.state,
         attempts: attempts ?? this.attempts,
         lastOutcome: lastOutcome ?? this.lastOutcome,
+        attemptRef: attemptRef,
+        currency: currency ?? this.currency,
+        updatedAt: DateTime.now().toUtc(),
+        lastCheckedAt: lastCheckedAt ?? this.lastCheckedAt,
+        walletHistoryId: walletHistoryId ?? this.walletHistoryId,
+        creditedAmount: creditedAmount ?? this.creditedAmount,
       );
 
+  /// Persisted form. The signature is deliberately excluded.
   Map<String, dynamic> toJson() => {
+        'localId': localId,
         'orderId': orderId,
         'paymentId': paymentId,
-        'signature': signature,
         'amountPaise': amountPaise,
         'userId': userId,
         'plan': plan,
@@ -140,27 +208,38 @@ class PendingRazorpayVerification {
         'state': state.name,
         'attempts': attempts,
         'lastOutcome': lastOutcome,
+        'attemptRef': attemptRef,
+        'currency': currency,
+        'updatedAt': updatedAt.toUtc().toIso8601String(),
+        'lastCheckedAt': lastCheckedAt?.toUtc().toIso8601String(),
+        'walletHistoryId': walletHistoryId,
+        'creditedAmount': creditedAmount,
       };
 
   static PendingRazorpayVerification? fromJson(Object? raw) {
     if (raw is! Map) return null;
     final orderId = raw['orderId']?.toString() ?? '';
+    final localId = raw['localId']?.toString() ?? '';
     final amount = raw['amountPaise'];
     final userId = raw['userId'];
     final createdAt = DateTime.tryParse(raw['createdAt']?.toString() ?? '');
     final state = PendingVerificationState.values
         .where((value) => value.name == raw['state'])
         .firstOrNull;
-    if (orderId.isEmpty ||
+    if ((orderId.isEmpty && localId.isEmpty) ||
         amount is! int ||
         userId is! int ||
         createdAt == null ||
         state == null) {
       return null;
     }
+    final credited = raw['creditedAmount'];
     return PendingRazorpayVerification(
+      localId: localId,
       orderId: orderId,
       paymentId: raw['paymentId']?.toString(),
+      // Records written by older app versions kept the signature here; it is
+      // moved to secure storage on the next write.
       signature: raw['signature']?.toString(),
       amountPaise: amount,
       userId: userId,
@@ -169,14 +248,64 @@ class PendingRazorpayVerification {
       state: state,
       attempts: raw['attempts'] is int ? raw['attempts'] as int : 0,
       lastOutcome: raw['lastOutcome']?.toString(),
+      attemptRef: raw['attemptRef']?.toString(),
+      currency: raw['currency']?.toString() ?? 'INR',
+      updatedAt: DateTime.tryParse(raw['updatedAt']?.toString() ?? '')?.toUtc(),
+      lastCheckedAt:
+          DateTime.tryParse(raw['lastCheckedAt']?.toString() ?? '')?.toUtc(),
+      walletHistoryId: raw['walletHistoryId']?.toString(),
+      creditedAmount: credited is num ? credited.toDouble() : null,
     );
   }
 }
 
+/// Keeps payment signatures out of SharedPreferences (Android Keystore /
+/// iOS Keychain; WebCrypto-encrypted storage on web). Falls back to memory
+/// for the session if secure storage is unavailable.
+class RazorpaySignatureVault {
+  RazorpaySignatureVault({FlutterSecureStorage? storage})
+      : _storage = storage ?? const FlutterSecureStorage();
+
+  final FlutterSecureStorage _storage;
+  final Map<String, String> _memory = {};
+
+  static String _key(String localId) => 'rzp_wallet_sig_$localId';
+
+  Future<String?> read(String localId) async {
+    final cached = _memory[localId];
+    if (cached != null) return cached;
+    try {
+      return await _storage.read(key: _key(localId));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> write(String localId, String signature) async {
+    _memory[localId] = signature;
+    try {
+      await _storage.write(key: _key(localId), value: signature);
+    } catch (_) {}
+  }
+
+  Future<void> delete(String localId) async {
+    _memory.remove(localId);
+    try {
+      await _storage.delete(key: _key(localId));
+    } catch (_) {}
+  }
+}
+
 /// Local persistence (app-private SharedPreferences, the app's existing
-/// store). Keyed by Razorpay order ID; writes are serialized.
+/// store) of every recharge attempt, keyed by [PendingRazorpayVerification.
+/// localId]; writes are serialized. Signatures live in [RazorpaySignatureVault].
 class PendingRazorpayVerificationStore {
+  PendingRazorpayVerificationStore({RazorpaySignatureVault? vault})
+      : _vault = vault ?? RazorpaySignatureVault();
+
   static const storageKey = 'pending_razorpay_wallet_verifications_v1';
+
+  final RazorpaySignatureVault _vault;
 
   /// Called after every successful write (the wallet page listens).
   VoidCallback? onChanged;
@@ -188,16 +317,29 @@ class PendingRazorpayVerificationStore {
     return _loadUnchained(await SharedPreferences.getInstance());
   }
 
+  /// By Razorpay order ID (records without an order never match).
   Future<PendingRazorpayVerification?> find(String orderId) async =>
-      (await loadAll()).where((r) => r.orderId == orderId).firstOrNull;
+      orderId.isEmpty
+          ? null
+          : (await loadAll()).where((r) => r.orderId == orderId).firstOrNull;
 
+  Future<PendingRazorpayVerification?> findLocal(String localId) async =>
+      (await loadAll()).where((r) => r.localId == localId).firstOrNull;
+
+  /// Inserts or replaces the record with the same local ID (or, for records
+  /// created before local IDs existed, the same order ID).
   Future<void> upsert(PendingRazorpayVerification record) => _mutate((records) {
-        records.removeWhere((r) => r.orderId == record.orderId);
+        records.removeWhere((r) => _same(r, record));
         records.add(record);
       });
 
-  Future<void> remove(String orderId) =>
-      _mutate((records) => records.removeWhere((r) => r.orderId == orderId));
+  /// Removes by local ID or Razorpay order ID.
+  Future<void> remove(String id) => _mutate((records) => records
+      .removeWhere((r) => r.localId == id || (r.hasOrder && r.orderId == id)));
+
+  static bool _same(
+          PendingRazorpayVerification a, PendingRazorpayVerification b) =>
+      a.localId == b.localId || (a.hasOrder && a.orderId == b.orderId);
 
   Future<void> _mutate(
     void Function(List<PendingRazorpayVerification> records) change,
@@ -205,7 +347,18 @@ class PendingRazorpayVerificationStore {
     final next = _writeChain.then((_) async {
       final prefs = await SharedPreferences.getInstance();
       final records = await _loadUnchained(prefs);
+      final before = {for (final r in records) r.localId};
       change(records);
+      final after = {for (final r in records) r.localId};
+      for (final record in records) {
+        final signature = record.signature;
+        if (signature != null && signature.isNotEmpty) {
+          await _vault.write(record.localId, signature);
+        }
+      }
+      for (final removed in before.difference(after)) {
+        await _vault.delete(removed);
+      }
       await prefs.setString(
         storageKey,
         jsonEncode(records.map((r) => r.toJson()).toList()),
@@ -224,10 +377,38 @@ class PendingRazorpayVerificationStore {
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! List) return [];
-      return decoded
+      final records = decoded
           .map(PendingRazorpayVerification.fromJson)
           .whereType<PendingRazorpayVerification>()
           .toList();
+      for (var i = 0; i < records.length; i++) {
+        final record = records[i];
+        if (record.signature == null || record.signature!.isEmpty) {
+          final signature = await _vault.read(record.localId);
+          if (signature != null) {
+            records[i] = PendingRazorpayVerification(
+              localId: record.localId,
+              orderId: record.orderId,
+              paymentId: record.paymentId,
+              signature: signature,
+              amountPaise: record.amountPaise,
+              userId: record.userId,
+              plan: record.plan,
+              createdAt: record.createdAt,
+              state: record.state,
+              attempts: record.attempts,
+              lastOutcome: record.lastOutcome,
+              attemptRef: record.attemptRef,
+              currency: record.currency,
+              updatedAt: record.updatedAt,
+              lastCheckedAt: record.lastCheckedAt,
+              walletHistoryId: record.walletHistoryId,
+              creditedAmount: record.creditedAmount,
+            );
+          }
+        }
+      }
+      return records;
     } catch (_) {
       return [];
     }
@@ -307,6 +488,10 @@ enum RechargeCreditStatus {
 /// payment the backend reports as authorized/captured (money taken).
 const paymentReceivedAwaitingCredit = 'payment_received_awaiting_credit';
 
+/// `lastOutcome` of an attempt whose order creation timed out or lost the
+/// connection: the order may exist, but checkout never opened.
+const orderInterruptedOutcome = 'order_interrupted';
+
 /// One recharge-status answer with the raw values used for diagnostics.
 @immutable
 class RechargeStatusSnapshot {
@@ -320,6 +505,8 @@ class RechargeStatusSnapshot {
     this.creditedAmount,
     this.creditedAt,
     this.walletHistoryId,
+    this.failure,
+    this.retryAfter,
   });
 
   final RechargeCreditStatus status;
@@ -335,6 +522,14 @@ class RechargeStatusSnapshot {
   final double? creditedAmount;
   final String? creditedAt;
   final String? walletHistoryId;
+
+  /// No answer: `timeout` or `network`.
+  final String? failure;
+
+  /// From a 429 response's Retry-After header.
+  final Duration? retryAfter;
+
+  bool get paymentRefunded => paymentStatus?.toUpperCase() == 'REFUNDED';
 
   /// Razorpay has the money (authorized or captured) for this order.
   bool get paymentReceived {
@@ -379,6 +574,54 @@ class PendingRechargeView {
       (paymentId?.isNotEmpty ?? false) ? paymentId! : orderId;
 }
 
+/// Consistent user-facing recharge statuses.
+enum RechargeUiStatus {
+  pending,
+  processing,
+  interrupted,
+  confirmationPending,
+  successful,
+  unsuccessful,
+  cancelled,
+  underReview,
+  refunded,
+}
+
+/// One local attempt as shown in the wallet transaction history.
+@immutable
+class RechargeHistoryItem {
+  const RechargeHistoryItem({
+    required this.record,
+    required this.status,
+    required this.busy,
+    required this.needsSupport,
+  });
+
+  final PendingRazorpayVerification record;
+  final RechargeUiStatus status;
+  final bool busy;
+
+  /// Unresolved for longer than the support window.
+  final bool needsSupport;
+
+  String get localId => record.localId;
+  double get amountRupees => record.amountPaise / 100;
+
+  /// Payment ID, else order ID, else the local attempt ID.
+  String get reference => (record.paymentId?.isNotEmpty ?? false)
+      ? record.paymentId!
+      : record.hasOrder
+          ? record.orderId
+          : record.localId;
+
+  /// A status check makes sense (there is an order to look up).
+  bool get canCheckStatus =>
+      record.hasOrder && status != RechargeUiStatus.successful;
+
+  /// No order was ever created: the attempt can be dismissed safely.
+  bool get canDismiss => !record.hasOrder && !record.isClosed;
+}
+
 class _VerifyAttempt {
   const _VerifyAttempt(this.outcome, this.response);
 
@@ -403,10 +646,13 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
     this.recoveryAttempts = 2,
     this.maxPendingAge = const Duration(days: 7),
     this.followUpDelays = const [
-      Duration(seconds: 30),
-      Duration(minutes: 2),
+      Duration(seconds: 15),
+      Duration(minutes: 1),
       Duration(minutes: 5),
+      Duration(minutes: 15),
     ],
+    this.manualCheckCooldown = const Duration(seconds: 10),
+    Future<bool> Function()? isOnline,
     this.reconcileBackoff = const [
       Duration(minutes: 1),
       Duration(minutes: 5),
@@ -421,6 +667,7 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
         _statusTransport = statusTransport,
         _reconcileTransport = reconcileTransport,
         _now = clock ?? DateTime.now,
+        _isOnline = isOnline ?? _defaultIsOnline,
         _currentUserId = currentUserId ?? _defaultUserId,
         _hasAuthToken = hasAuthToken ?? _defaultHasToken,
         _diagnosticHeaders = diagnosticHeaders ?? _defaultDiagnosticHeaders {
@@ -465,6 +712,75 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
 
   /// After this long unresolved, the customer is offered support.
   final Duration supportAfter;
+
+  /// After a manual check that is still pending, the next manual check of
+  /// the same attempt waits this long.
+  final Duration manualCheckCooldown;
+
+  final Future<bool> Function() _isOnline;
+
+  /// Credited attempts stay in local history this long (the backend wallet
+  /// history is the lasting record).
+  static const closedCreditedRetention = Duration(days: 1);
+
+  /// Failed / cancelled attempts stay in local history this long.
+  static const closedHistoryRetention = Duration(days: 7);
+
+  /// Attempts that never got an order are closed as "not started" after this.
+  static const unstartedAttemptExpiry = Duration(hours: 24);
+
+  /// Checkout expires after 15 minutes; an order still CREATED after this
+  /// was abandoned.
+  static const abandonedCheckoutAfter = Duration(minutes: 30);
+
+  /// Attempts with an operation in progress (order creation, checkout,
+  /// verification or a status check).
+  final Set<String> _busy = {};
+  final Map<String, Future<PaymentResult>> _checksInFlight = {};
+  final Map<String, DateTime> _cooldownUntil = {};
+
+  static Future<bool> _defaultIsOnline() async {
+    try {
+      // Bounded: a stuck connectivity plugin must never freeze a check.
+      final results = await Connectivity()
+          .checkConnectivity()
+          .timeout(const Duration(seconds: 2));
+      return results.any((r) => r != ConnectivityResult.none);
+    } catch (_) {
+      return true; // unknown: let the request decide
+    }
+  }
+
+  bool isBusy(String localId) => _busy.contains(localId);
+
+  void _setBusy(String localId, bool busy) {
+    final changed = busy ? _busy.add(localId) : _busy.remove(localId);
+    if (changed) changes.value++;
+  }
+
+  Future<void> _clearBusyForOrder(String orderId) async {
+    final record = await _store.find(orderId);
+    if (record != null) _setBusy(record.localId, false);
+  }
+
+  /// Records a confirmed credit on the attempt (kept in local history until
+  /// the backend history shows it, then pruned).
+  Future<void> _markCredited(
+    String orderId,
+    RechargeStatusSnapshot snapshot,
+  ) async {
+    _reconcileSchedule.remove(orderId);
+    final record = await _store.find(orderId);
+    if (record == null) return;
+    _setBusy(record.localId, false);
+    await _store.upsert(record.copyWith(
+      state: PendingVerificationState.credited,
+      lastOutcome: 'credited',
+      creditedAmount: snapshot.creditedAmount,
+      walletHistoryId: snapshot.walletHistoryId,
+      lastCheckedAt: _now().toUtc(),
+    ));
+  }
 
   /// Incremented whenever the pending list changes.
   final ValueNotifier<int> changes = ValueNotifier<int>(0);
@@ -595,6 +911,11 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
         creditedAmount: _asDouble(data?['creditedAmount']),
         creditedAt: data?['creditedAt']?.toString(),
         walletHistoryId: data?['walletHistoryId']?.toString(),
+        retryAfter: response.statusCode == 429
+            ? Duration(
+                seconds:
+                    int.tryParse(response.headers['retry-after'] ?? '') ?? 30)
+            : null,
       );
       WalletApiDebugLog.exchange(
         apiName: apiName,
@@ -626,7 +947,10 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
       _log('${reconcile ? 'RECONCILE' : 'STATUS'} '
           'order=${maskRazorpayId(orderId)} '
           'result=unknown error=${error.runtimeType}');
-      return const RechargeStatusSnapshot(RechargeCreditStatus.unknown);
+      return RechargeStatusSnapshot(
+        RechargeCreditStatus.unknown,
+        failure: error is TimeoutException ? 'timeout' : 'network',
+      );
     }
   }
 
@@ -693,36 +1017,193 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
     return RechargeCreditStatus.pending;
   }
 
-  /// Records the order before Razorpay checkout opens, so an order whose
-  /// result never reaches the app is still known locally.
+  /// User-facing status of one attempt (single mapping for the whole app).
+  RechargeUiStatus uiStatusOf(PendingRazorpayVerification record) {
+    final busy = _busy.contains(record.localId);
+    switch (record.state) {
+      case PendingVerificationState.initiated:
+        return busy
+            ? RechargeUiStatus.processing
+            : RechargeUiStatus.interrupted;
+      case PendingVerificationState.awaitingCallback:
+        if (record.lastOutcome == paymentReceivedAwaitingCredit) {
+          return RechargeUiStatus.confirmationPending;
+        }
+        return busy ? RechargeUiStatus.pending : RechargeUiStatus.interrupted;
+      case PendingVerificationState.pending:
+        return busy
+            ? RechargeUiStatus.processing
+            : RechargeUiStatus.confirmationPending;
+      case PendingVerificationState.rejected:
+      case PendingVerificationState.needsReconciliation:
+        return RechargeUiStatus.underReview;
+      case PendingVerificationState.failed:
+        return RechargeUiStatus.unsuccessful;
+      case PendingVerificationState.cancelled:
+        return RechargeUiStatus.cancelled;
+      case PendingVerificationState.credited:
+        return RechargeUiStatus.successful;
+      case PendingVerificationState.refunded:
+        return RechargeUiStatus.refunded;
+    }
+  }
+
+  /// The signed-in user's local recharge attempts, newest first, for the
+  /// wallet transaction history. Never includes another user's attempts.
+  Future<List<RechargeHistoryItem>> historyFor(int userId) async {
+    if (!isSupportedPlatform) return const [];
+    final now = _now().toUtc();
+    final items = [
+      for (final record in await _store.loadAll())
+        if (record.userId == userId)
+          RechargeHistoryItem(
+            record: record,
+            status: uiStatusOf(record),
+            busy: _busy.contains(record.localId),
+            needsSupport: !record.isClosed &&
+                now.difference(record.createdAt) > supportAfter,
+          ),
+    ]..sort((a, b) => b.record.createdAt.compareTo(a.record.createdAt));
+    return items;
+  }
+
+  /// Proceed to Pay: records the attempt immediately, before the order is
+  /// requested, so it is visible (and recoverable) even if the network or
+  /// the app fails next. [attemptRef] is sent as create-order's
+  /// idempotencyKey.
+  Future<PendingRazorpayVerification> beginAttempt({
+    required int userId,
+    required int amountPaise,
+    required int plan,
+  }) async {
+    final now = _now().toUtc();
+    final random = Random.secure();
+    final suffix = List.generate(
+        8, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+    final localId = 'rcg_${now.millisecondsSinceEpoch}_$suffix';
+    final record = PendingRazorpayVerification(
+      localId: localId,
+      orderId: '',
+      amountPaise: amountPaise,
+      userId: userId,
+      plan: plan,
+      createdAt: now,
+      state: PendingVerificationState.initiated,
+      attemptRef: localId,
+      lastOutcome: 'initiated',
+    );
+    if (isSupportedPlatform) await _store.upsert(record);
+    _setBusy(localId, true);
+    _log('ATTEMPT_CREATED local=$localId amountPaise=$amountPaise');
+    return record;
+  }
+
+  /// Order creation for [localId] failed. [ambiguous] (timeout, network,
+  /// 5xx) keeps it as Interrupted: the order may or may not exist, but no
+  /// checkout was opened, so no money can have been taken.
+  Future<void> markOrderFailed(
+    String localId, {
+    required bool ambiguous,
+    String? reason,
+  }) async {
+    _setBusy(localId, false);
+    final record = await _store.findLocal(localId);
+    if (record == null || record.hasOrder) return;
+    await _store.upsert(record.copyWith(
+      state: ambiguous
+          ? PendingVerificationState.initiated
+          : PendingVerificationState.failed,
+      lastOutcome:
+          ambiguous ? orderInterruptedOutcome : (reason ?? 'order_failed'),
+    ));
+    _log('ORDER_FAILED local=$localId ambiguous=$ambiguous');
+  }
+
+  /// The user cancelled an attempt that never reached checkout, or
+  /// dismissed an interrupted attempt that has no order (nothing was paid).
+  Future<void> cancelAttempt(String localId,
+      {String reason = 'cancelled'}) async {
+    _setBusy(localId, false);
+    final record = await _store.findLocal(localId);
+    if (record == null ||
+        record.hasOrder &&
+            !record.isClosed &&
+            record.state != PendingVerificationState.awaitingCallback) {
+      return; // has a payment or is being verified: never cancel locally
+    }
+    if (record.isClosed) return;
+    await _store.upsert(record.copyWith(
+      state: PendingVerificationState.cancelled,
+      lastOutcome: reason,
+    ));
+  }
+
+  /// Removes an attempt that never started (for example blocked because an
+  /// earlier payment is still being confirmed). Only records without an
+  /// order are ever removed this way.
+  Future<void> discardUnstartedAttempt(String localId) async {
+    _setBusy(localId, false);
+    final record = await _store.findLocal(localId);
+    if (record != null && !record.hasOrder) await _store.remove(localId);
+  }
+
+  /// Records the order before Razorpay checkout opens, on the attempt's own
+  /// record ([localId]) when given, so the same transaction is used for the
+  /// whole lifecycle.
   Future<void> recordCheckoutOpened({
     required String orderId,
     required int amountPaise,
     required int userId,
     required int plan,
+    String? localId,
+    String currency = 'INR',
   }) async {
     if (!isSupportedPlatform || orderId.isEmpty) return;
-    final existing = await _store.find(orderId);
-    if (existing != null) return;
-    await _store.upsert(PendingRazorpayVerification(
-      orderId: orderId,
-      amountPaise: amountPaise,
-      userId: userId,
-      plan: plan,
-      createdAt: DateTime.now().toUtc(),
-      state: PendingVerificationState.awaitingCallback,
-    ));
+    final attempt = localId == null ? null : await _store.findLocal(localId);
+    if (attempt != null) {
+      await _store.upsert(attempt.copyWith(
+        orderId: orderId,
+        amountPaise: amountPaise,
+        currency: currency,
+        state: PendingVerificationState.awaitingCallback,
+        lastOutcome: 'order_created',
+      ));
+    } else {
+      final existing = await _store.find(orderId);
+      if (existing != null) return;
+      await _store.upsert(PendingRazorpayVerification(
+        orderId: orderId,
+        amountPaise: amountPaise,
+        userId: userId,
+        plan: plan,
+        createdAt: DateTime.now().toUtc(),
+        state: PendingVerificationState.awaitingCallback,
+        currency: currency,
+      ));
+    }
     _log('CHECKOUT_OPENED order=${maskRazorpayId(orderId)} '
         'amountPaise=$amountPaise');
   }
 
-  /// Razorpay reported failure or cancellation for the order: drop the
-  /// awaiting record. Records that already hold a payment are kept.
-  Future<void> recordCheckoutClosed(String? orderId, {String? reason}) async {
+  /// Razorpay reported failure or cancellation for the order. The attempt
+  /// is kept in history as Payment Unsuccessful / Cancelled; records that
+  /// already hold a payment are not touched. Recovery checks a closed order
+  /// once more later, in case the backend still captured it.
+  Future<void> recordCheckoutClosed(
+    String? orderId, {
+    String? reason,
+    bool cancelled = false,
+  }) async {
     if (!isSupportedPlatform || orderId == null || orderId.isEmpty) return;
     final existing = await _store.find(orderId);
+    if (existing != null) _setBusy(existing.localId, false);
     if (existing?.state == PendingVerificationState.awaitingCallback) {
-      await _store.remove(orderId);
+      await _store.upsert(existing!.copyWith(
+        state: cancelled
+            ? PendingVerificationState.cancelled
+            : PendingVerificationState.failed,
+        lastOutcome: reason ?? (cancelled ? 'cancelled' : 'failed'),
+      ));
     }
     _log('CHECKOUT_CLOSED order=${maskRazorpayId(orderId)} '
         'reason=${reason ?? 'failed'}');
@@ -732,6 +1213,33 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
   /// verifies it with bounded retries. Never reports success without an
   /// authoritative backend confirmation.
   Future<PaymentResult> verifyCheckoutSuccess({
+    required String? callbackOrderId,
+    required String? paymentId,
+    required String? signature,
+    required String expectedOrderId,
+    required int amountPaise,
+    required int userId,
+    required int plan,
+  }) async {
+    try {
+      return await _verifyCheckoutSuccess(
+        callbackOrderId: callbackOrderId,
+        paymentId: paymentId,
+        signature: signature,
+        expectedOrderId: expectedOrderId,
+        amountPaise: amountPaise,
+        userId: userId,
+        plan: plan,
+      );
+    } finally {
+      await _clearBusyForOrder(expectedOrderId);
+      if (callbackOrderId != null && callbackOrderId != expectedOrderId) {
+        await _clearBusyForOrder(callbackOrderId);
+      }
+    }
+  }
+
+  Future<PaymentResult> _verifyCheckoutSuccess({
     required String? callbackOrderId,
     required String? paymentId,
     required String? signature,
@@ -760,7 +1268,9 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
           'hasPayment=${paymentId?.isNotEmpty == true} '
           'hasSignature=${signature?.isNotEmpty == true}');
       if (paymentId != null && paymentId.isNotEmpty) {
+        final opened = await _store.find(expectedOrderId);
         await _store.upsert(PendingRazorpayVerification(
+          localId: opened?.localId,
           orderId: callbackOrderId?.isNotEmpty == true
               ? callbackOrderId!
               : expectedOrderId,
@@ -784,6 +1294,9 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
 
     final previous = await _store.find(callbackOrderId);
     final record = PendingRazorpayVerification(
+      localId: previous?.localId,
+      attemptRef: previous?.attemptRef,
+      currency: previous?.currency ?? 'INR',
       orderId: callbackOrderId,
       paymentId: paymentId,
       signature: signature,
@@ -804,7 +1317,7 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
       if (_creditedFor(snapshot, paymentId)) {
         // The verify response was lost or capture was pending, but the
         // backend (callback, webhook or reconciliation) has credited it.
-        await _store.remove(callbackOrderId);
+        await _markCredited(callbackOrderId, snapshot);
         _log('FINAL credited_by_status '
             'order=${maskRazorpayId(callbackOrderId)}');
         return _resultFor(
@@ -877,86 +1390,277 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
     return views;
   }
 
-  /// "Check Recharge Status" for [orderId] (the original order; a new order
-  /// is never created). Re-verifies a stored payment, then reads and if
-  /// needed reconciles the backend status. Only the owner's records are
-  /// checked. Success only on a confirmed CREDITED for this order.
-  Future<PaymentResult> checkRechargeStatus(String orderId) async {
+  /// "Check Payment Status" for one attempt, by its local ID or Razorpay
+  /// order ID. Never creates an order or a payment. Concurrent calls for the
+  /// same attempt share one check; a still-pending attempt has a short
+  /// cooldown. Success only on a confirmed CREDITED for this order.
+  Future<PaymentResult> checkRechargeStatus(String id) {
+    final running = _checksInFlight[id];
+    if (running != null) return running;
+    // Block body: returning the removed future from whenComplete would make
+    // this check wait for itself.
+    final run = _checkOnce(id).whenComplete(() {
+      _checksInFlight.remove(id);
+    });
+    _checksInFlight[id] = run;
+    return run;
+  }
+
+  Future<PaymentResult> _checkOnce(String id) async {
     final userId = await _currentUserId();
-    final record = await _store.find(orderId);
+    final record = await _store.findLocal(id) ?? await _store.find(id);
+    final orderId = record?.orderId ?? (id.startsWith('rcg_') ? '' : id);
+    final localId = record?.localId;
     if (userId == null ||
         !await _hasAuthToken() ||
         (record != null && record.userId != userId)) {
-      return _pendingResult(orderId, record?.paymentId);
+      return _pendingResult(orderId, record?.paymentId, localId: localId);
     }
-    _log('MANUAL_CHECK order=${maskRazorpayId(orderId)}');
-
-    if (record != null && record.canVerify) {
-      final outcome = await _verifyOnce(record, const []);
-      if (outcome.status == RazorpayVerificationStatus.verified) {
-        _onRecovered?.call();
-        return _resultFor(outcome, orderId, record.paymentId!);
-      }
-    }
-
-    final paymentId = record?.paymentId;
-    var snapshot = await fetchRechargeSnapshot(orderId);
-    if (!_creditedFor(snapshot, paymentId)) {
-      snapshot = await reconcileOrder(orderId);
-    }
-    if (_creditedFor(snapshot, paymentId)) {
-      if (record != null) await _store.remove(orderId);
-      _reconcileSchedule.remove(orderId);
-      _onRecovered?.call();
+    if (orderId.isEmpty) {
+      // No order was created: nothing to look up, nothing was paid.
       return PaymentResult(
-        success: true,
-        message: appL10n().walletRechargedSuccessfully,
-        orderId: orderId,
-        paymentId: paymentId ?? snapshot.paymentId,
+        success: false,
+        interrupted: true,
+        notice: 'not_started',
+        message: appL10n().payStatusInterruptedMessage,
+        localId: localId,
         gateway: PaymentGatewayType.razorpay,
-        creditedAmount: snapshot.creditedAmount,
       );
     }
-    if (snapshot.status == RechargeCreditStatus.legacyReview) {
-      if (record != null) {
-        await _store.upsert(record.copyWith(
+    final until = _cooldownUntil[orderId];
+    if (until != null && _now().isBefore(until) && record != null) {
+      return _resultForRecord(record, notice: 'cooldown');
+    }
+    if (!await _isOnline()) {
+      return PaymentResult(
+        success: false,
+        pendingVerification: true,
+        notice: 'no_internet',
+        message: appL10n().payStatusNoInternetMessage,
+        orderId: orderId,
+        paymentId: record?.paymentId,
+        localId: localId,
+        gateway: PaymentGatewayType.razorpay,
+      );
+    }
+    if (localId != null) _setBusy(localId, true);
+    try {
+      _log('MANUAL_CHECK order=${maskRazorpayId(orderId)}');
+      if (record != null && record.canVerify) {
+        final outcome = await _verifyOnce(record, const []);
+        if (outcome.status == RazorpayVerificationStatus.verified) {
+          _onRecovered?.call();
+          return await _guardAccount(
+              userId, _resultFor(outcome, orderId, record.paymentId!));
+        }
+      }
+
+      final paymentId = record?.paymentId;
+      var snapshot = await fetchRechargeSnapshot(orderId);
+      if (!_creditedFor(snapshot, paymentId) && snapshot.failure == null) {
+        snapshot = await reconcileOrder(orderId);
+      }
+      final now = _now().toUtc();
+      var current = (localId == null ? null : await _store.findLocal(localId));
+      if (current != null) {
+        await _store.upsert(current = current.copyWith(lastCheckedAt: now));
+      }
+      if (snapshot.retryAfter != null) {
+        _cooldownUntil[orderId] = _now().add(snapshot.retryAfter!);
+      }
+
+      if (_creditedFor(snapshot, paymentId)) {
+        await _markCredited(orderId, snapshot);
+        _cooldownUntil.remove(orderId);
+        _onRecovered?.call();
+        return await _guardAccount(
+          userId,
+          PaymentResult(
+            success: true,
+            message: appL10n().walletRechargedSuccessfully,
+            orderId: orderId,
+            paymentId: paymentId ?? snapshot.paymentId,
+            localId: localId,
+            gateway: PaymentGatewayType.razorpay,
+            creditedAmount: snapshot.creditedAmount,
+          ),
+        );
+      }
+      if (snapshot.failure != null) {
+        // Timeout or connection failure: keep everything, say so.
+        return await _guardAccount(
+          userId,
+          PaymentResult(
+            success: false,
+            pendingVerification: true,
+            notice: snapshot.failure == 'timeout' ? 'timeout' : 'no_internet',
+            message: snapshot.failure == 'timeout'
+                ? appL10n().payStatusTimeoutMessage
+                : appL10n().payStatusNoInternetMessage,
+            orderId: orderId,
+            paymentId: paymentId,
+            localId: localId,
+            gateway: PaymentGatewayType.razorpay,
+          ),
+        );
+      }
+      if (snapshot.paymentRefunded && current != null) {
+        await _store.upsert(current = current.copyWith(
+          state: PendingVerificationState.refunded,
+          lastOutcome: 'refunded',
+        ));
+      } else if (snapshot.status == RechargeCreditStatus.legacyReview &&
+          current != null) {
+        await _store.upsert(current = current.copyWith(
           state: PendingVerificationState.needsReconciliation,
           lastOutcome: 'legacy_review',
         ));
+      } else if (snapshot.status == RechargeCreditStatus.failed &&
+          !snapshot.paymentReceived &&
+          current != null &&
+          (current.state == PendingVerificationState.awaitingCallback ||
+              current.isClosed)) {
+        // The backend reports no payment for this order.
+        await _store.upsert(current = current.copyWith(
+          state: current.state == PendingVerificationState.cancelled
+              ? PendingVerificationState.cancelled
+              : PendingVerificationState.failed,
+          lastOutcome: 'status_failed',
+        ));
+      } else if (snapshot.paymentReceived &&
+          current != null &&
+          (current.state == PendingVerificationState.awaitingCallback ||
+              current.state == PendingVerificationState.failed ||
+              current.state == PendingVerificationState.cancelled)) {
+        // Razorpay has the money but the wallet is not credited yet.
+        await _store.upsert(current = current.copyWith(
+          state: PendingVerificationState.awaitingCallback,
+          lastOutcome: paymentReceivedAwaitingCredit,
+        ));
       }
-      return _needsSupportResult(
-        paymentId ?? orderId,
-        orderId,
-        paymentId,
-      );
+      if (current == null) {
+        return await _guardAccount(
+            userId,
+            snapshot.status == RechargeCreditStatus.failed
+                ? PaymentResult(
+                    success: false,
+                    message: appL10n().sysPaymentCancelledOrFailed,
+                    orderId: orderId,
+                    gateway: PaymentGatewayType.razorpay,
+                  )
+                : _pendingResult(orderId, paymentId));
+      }
+      if (!current.isClosed) {
+        _cooldownUntil[orderId] ??= _now().add(manualCheckCooldown);
+        _scheduleFollowUps();
+      }
+      return await _guardAccount(userId, _resultForRecord(current));
+    } finally {
+      if (localId != null) _setBusy(localId, false);
     }
-    if (snapshot.status == RechargeCreditStatus.failed &&
-        (record == null ||
-            record.state == PendingVerificationState.awaitingCallback)) {
-      // No payment was taken for this order: nothing to credit.
-      if (record != null) await _store.remove(orderId);
-      return PaymentResult(
-        success: false,
-        message: appL10n().sysPaymentCancelledOrFailed,
-        orderId: orderId,
-        gateway: PaymentGatewayType.razorpay,
-      );
-    }
-    if (record != null &&
-        (record.state == PendingVerificationState.rejected ||
-            record.state == PendingVerificationState.needsReconciliation)) {
-      return _needsSupportResult(paymentId ?? orderId, orderId, paymentId);
-    }
-    return _pendingResult(orderId, paymentId);
   }
 
-  PaymentResult _pendingResult(String orderId, String? paymentId) =>
+  /// A check that finished after the user signed out or switched accounts
+  /// is not shown to the new account.
+  Future<PaymentResult> _guardAccount(int userId, PaymentResult result) async {
+    if (await _currentUserId() == userId) return result;
+    return PaymentResult(
+      success: false,
+      notice: 'account_changed',
+      message: '',
+      gateway: PaymentGatewayType.razorpay,
+    );
+  }
+
+  /// The current result of an attempt from its stored state.
+  PaymentResult _resultForRecord(
+    PendingRazorpayVerification record, {
+    String? notice,
+  }) {
+    final status = uiStatusOf(record);
+    final reference = record.paymentId ?? record.orderId;
+    switch (status) {
+      case RechargeUiStatus.successful:
+        return PaymentResult(
+          success: true,
+          message: appL10n().walletRechargedSuccessfully,
+          orderId: record.orderId,
+          paymentId: record.paymentId,
+          localId: record.localId,
+          creditedAmount: record.creditedAmount,
+          notice: notice,
+          gateway: PaymentGatewayType.razorpay,
+        );
+      case RechargeUiStatus.underReview:
+        return PaymentResult(
+          success: false,
+          pendingVerification: true,
+          underReview: true,
+          message: appL10n().walletPaymentNeedsSupport(reference),
+          orderId: record.orderId,
+          paymentId: record.paymentId,
+          localId: record.localId,
+          notice: notice,
+          gateway: PaymentGatewayType.razorpay,
+        );
+      case RechargeUiStatus.unsuccessful:
+      case RechargeUiStatus.refunded:
+        return PaymentResult(
+          success: false,
+          message: appL10n().sysPaymentCancelledOrFailed,
+          orderId: record.orderId,
+          paymentId: record.paymentId,
+          localId: record.localId,
+          notice: notice,
+          gateway: PaymentGatewayType.razorpay,
+        );
+      case RechargeUiStatus.cancelled:
+        return PaymentResult(
+          success: false,
+          cancelled: true,
+          message: PaymentResult.defaultCancelledMessage,
+          orderId: record.orderId,
+          localId: record.localId,
+          notice: notice,
+          gateway: PaymentGatewayType.razorpay,
+        );
+      case RechargeUiStatus.interrupted:
+        if (record.state == PendingVerificationState.awaitingCallback ||
+            !record.hasOrder) {
+          return PaymentResult(
+            success: false,
+            interrupted: true,
+            message: appL10n().payStatusInterruptedMessage,
+            orderId: record.hasOrder ? record.orderId : null,
+            localId: record.localId,
+            notice: notice,
+            gateway: PaymentGatewayType.razorpay,
+          );
+        }
+        return _pendingResult(record.orderId, record.paymentId,
+            localId: record.localId, notice: notice);
+      case RechargeUiStatus.pending:
+      case RechargeUiStatus.processing:
+      case RechargeUiStatus.confirmationPending:
+        return _pendingResult(record.orderId, record.paymentId,
+            localId: record.localId, notice: notice);
+    }
+  }
+
+  PaymentResult _pendingResult(
+    String orderId,
+    String? paymentId, {
+    String? localId,
+    String? notice,
+  }) =>
       PaymentResult(
         success: false,
         pendingVerification: true,
         message: appL10n().walletPaymentVerificationPending,
-        orderId: orderId,
+        orderId: orderId.isEmpty ? null : orderId,
         paymentId: paymentId,
+        localId: localId,
+        notice: notice,
         gateway: PaymentGatewayType.razorpay,
       );
 
@@ -975,14 +1679,64 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
     }
     final now = DateTime.now().toUtc();
     var verified = 0;
-    for (final record in await _store.loadAll()) {
+    for (final loaded in await _store.loadAll()) {
+      var record = loaded;
       final age = now.difference(record.createdAt);
-      if (record.state == PendingVerificationState.awaitingCallback &&
-          age > maxPendingAge) {
-        await _store.remove(record.orderId);
+      if (record.userId != userId) continue; // only the signed-in owner
+      if (_busy.contains(record.localId)) continue; // in progress on screen
+
+      // Local history housekeeping.
+      if (record.isClosed) {
+        final keepFor = record.state == PendingVerificationState.credited
+            ? closedCreditedRetention
+            : closedHistoryRetention;
+        if (now.difference(record.updatedAt) > keepFor) {
+          await _store.remove(record.localId);
+          continue;
+        }
+        // A failed/cancelled order is checked once more in case the backend
+        // still captured it (late capture). Never verified or reordered.
+        if (record.hasOrder &&
+            record.lastCheckedAt == null &&
+            record.state != PendingVerificationState.credited &&
+            record.state != PendingVerificationState.refunded) {
+          final snapshot = await fetchRechargeSnapshot(record.orderId);
+          if (_creditedFor(snapshot, record.paymentId)) {
+            await _markCredited(record.orderId, snapshot);
+            verified++;
+          } else if (snapshot.paymentReceived) {
+            await _store.upsert(record.copyWith(
+              state: PendingVerificationState.awaitingCallback,
+              lastOutcome: paymentReceivedAwaitingCredit,
+              lastCheckedAt: now,
+            ));
+          } else {
+            await _store.upsert(record.copyWith(lastCheckedAt: now));
+          }
+        }
         continue;
       }
-      if (record.userId != userId) continue;
+      if (!record.hasOrder) {
+        // Order never created (or its creation was interrupted): no
+        // checkout opened, so nothing can have been paid. There is no
+        // backend lookup by attempt reference; close it after a day.
+        if (age > unstartedAttemptExpiry) {
+          await _store.upsert(record.copyWith(
+            state: PendingVerificationState.cancelled,
+            lastOutcome: 'not_started',
+          ));
+        }
+        continue;
+      }
+      if (record.state == PendingVerificationState.awaitingCallback &&
+          age > maxPendingAge) {
+        // Checkout opened long ago without any sign of payment.
+        await _store.upsert(record.copyWith(
+          state: PendingVerificationState.cancelled,
+          lastOutcome: 'abandoned',
+        ));
+        continue;
+      }
       // A callback verification for this order is already running.
       if (_inFlight.containsKey(record.orderId)) continue;
 
@@ -991,6 +1745,27 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
         // reconciliation, or a verify response the app never received).
         // This also settles orders whose SDK callback never arrived.
         var snapshot = await fetchRechargeSnapshot(record.orderId);
+        record = (await _store.findLocal(record.localId)) ?? record;
+        await _store.upsert(record = record.copyWith(lastCheckedAt: now));
+        if (record.state == PendingVerificationState.awaitingCallback &&
+            !snapshot.paymentReceived &&
+            snapshot.status == RechargeCreditStatus.failed) {
+          await _store.upsert(record.copyWith(
+            state: PendingVerificationState.failed,
+            lastOutcome: 'status_failed',
+          ));
+          continue;
+        }
+        if (record.state == PendingVerificationState.awaitingCallback &&
+            !snapshot.paymentReceived &&
+            (snapshot.paymentStatus?.toUpperCase() == 'CREATED') &&
+            age > abandonedCheckoutAfter) {
+          await _store.upsert(record.copyWith(
+            state: PendingVerificationState.cancelled,
+            lastOutcome: 'abandoned',
+          ));
+          continue;
+        }
         if (!_creditedFor(snapshot, record.paymentId) &&
             _shouldReconcile(record, snapshot)) {
           snapshot = await _reconcileWithBackoff(record.orderId);
@@ -1001,8 +1776,7 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
                 ? RechargeCreditStatus.unknown // credited to another payment
                 : snapshot.status;
         if (status == RechargeCreditStatus.credited) {
-          await _store.remove(record.orderId);
-          _reconcileSchedule.remove(record.orderId);
+          await _markCredited(record.orderId, snapshot);
           _log(
               'FINAL credited_by_status order=${maskRazorpayId(record.orderId)}');
           verified++;
@@ -1238,9 +2012,9 @@ class RazorpayWalletVerificationService with WidgetsBindingObserver {
               message: _verifiedNotCredited,
             );
           }
-          await _store.remove(record.orderId);
+          await _markCredited(record.orderId, confirm);
           _log('FINAL verified order=${maskRazorpayId(record.orderId)} '
-              'creditStatus=${confirm.status.name}; pending record cleared');
+              'creditStatus=${confirm.status.name}; recorded as credited');
           return RazorpayVerificationOutcome(
             RazorpayVerificationStatus.verified,
             httpStatus: outcome.httpStatus,

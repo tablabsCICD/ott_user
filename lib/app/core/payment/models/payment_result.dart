@@ -15,6 +15,9 @@ class PaymentResult {
     this.pendingVerification = false,
     this.underReview = false,
     this.creditedAmount,
+    this.interrupted = false,
+    this.notice,
+    this.localId,
   });
 
   /// Message used for a cancelled payment when the gateway gives no reason.
@@ -46,6 +49,17 @@ class PaymentResult {
   /// only for a backend-confirmed credit; never computed in the app.
   final double? creditedAmount;
 
+  /// The flow was interrupted (connection or app); recoverable, not a
+  /// failure.
+  final bool interrupted;
+
+  /// Why a status check could not give a result: `no_internet`,
+  /// `timeout`, `cooldown`, `not_started` or `account_changed`.
+  final String? notice;
+
+  /// Local recharge attempt this result belongs to.
+  final String? localId;
+
   Map<String, Object?> toMap() {
     return {
       'success': success,
@@ -59,6 +73,9 @@ class PaymentResult {
       if (pendingVerification) 'pendingVerification': true,
       if (underReview) 'underReview': true,
       if (creditedAmount != null) 'creditedAmount': creditedAmount,
+      if (interrupted) 'interrupted': true,
+      if (notice != null) 'notice': notice,
+      if (localId != null) 'localId': localId,
     };
   }
 

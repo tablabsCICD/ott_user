@@ -128,6 +128,7 @@ class ApiConstant {
     double amount,
     int userId, {
     String? operatingSystem,
+    String? idempotencyKey,
   }) {
     final normalizedAmount =
         amount == amount.truncateToDouble() ? amount.toInt() : amount;
@@ -136,6 +137,10 @@ class ApiConstant {
       'purpose': 'WALLET_RECHARGE',
       'customerId': userId.toString(),
       if (operatingSystem != null) 'operatingSystem': operatingSystem,
+      // One reference per recharge attempt, so a retried request after an
+      // ambiguous failure can be deduplicated by the backend.
+      if (idempotencyKey != null && idempotencyKey.isNotEmpty)
+        'idempotencyKey': idempotencyKey,
     };
     return "${baseUrl}api/razorpay/create-order?${Uri(queryParameters: query).query}";
   }

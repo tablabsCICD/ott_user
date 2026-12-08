@@ -47,7 +47,7 @@ void main() {
         ),
       );
       await tester.pump();
-      expect(find.text('Done'), findsOneWidget);
+      expect(find.text('OK'), findsOneWidget);
       final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
       expect(app.theme!.brightness, isDark ? Brightness.dark : Brightness.light);
       expect(app.theme!.colorScheme.primary, const Color(0xFFCD2027));

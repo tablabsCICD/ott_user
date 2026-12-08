@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ott/app/core/payment/razorpay/razorpay_payment_service.dart';
 import 'package:ott/app/core/services/PaymentService.dart';
@@ -17,6 +18,7 @@ class _RecordingRazorpay extends RazorpayPaymentService {
   Future<PaymentOrder> createOrder({
     required double amount,
     required int userId,
+    String? idempotencyKey,
   }) async {
     calls.add('createOrder:$userId');
     return PaymentOrder(
@@ -34,6 +36,7 @@ class _RecordingRazorpay extends RazorpayPaymentService {
     String description = 'Add Money to Wallet',
     int plan = 0,
     VoidCallback? onConfirming,
+    String? localId,
   }) async {
     calls.add('openCheckout:${order.orderId}');
     return PaymentResult(
@@ -144,6 +147,7 @@ Future<Object?> _runPayment(
 }
 
 void main() {
+  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
   // One widget test for all profiles: RazorpayWalletVerificationService is an
   // app-wide singleton whose store keeps futures from the test zone that
   // created it, so it cannot be shared across separate widget tests.

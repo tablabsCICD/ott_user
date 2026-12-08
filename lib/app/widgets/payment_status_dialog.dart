@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:ott/app/core/payment/models/payment_result.dart';
 import 'package:ott/app/pages/help%20support%20page/HelpSupportPage.dart';
@@ -11,51 +13,113 @@ enum PaymentStatusKind {
   /// Money may have been taken; the credit is not confirmed yet.
   pending,
 
-  /// Payment failed, but a bank deduction cannot be ruled out.
+  /// The flow was interrupted (connection / app); recoverable.
+  interrupted,
+
+  /// Payment definitively failed.
   unsuccessful,
   cancelled,
 
-  /// The backend confirmed the wallet credit for this order.
+  /// The backend confirmed the wallet credit for this transaction.
   success,
 
   /// Needs manual verification.
   underReview,
 }
 
-/// Maps the result a payment screen returns ([PaymentResult.toMap]).
-PaymentStatusKind paymentStatusKindFor(Object? result) {
-  if (result is! Map) return PaymentStatusKind.unsuccessful;
+/// Maps a payment result ([PaymentResult.toMap]). Returns null when there is
+/// nothing to report for the user's current action: no result (the payment
+/// screen was left before anything happened) or a check that finished for
+/// a previous account.
+PaymentStatusKind? paymentStatusKindFor(Object? result) {
+  if (result is! Map) return null;
+  if (result['notice'] == 'account_changed') return null;
   if (result['success'] == true) return PaymentStatusKind.success;
   if (result['underReview'] == true) return PaymentStatusKind.underReview;
+  if (result['interrupted'] == true) return PaymentStatusKind.interrupted;
   if (result['pendingVerification'] == true) return PaymentStatusKind.pending;
   if (result['cancelled'] == true) return PaymentStatusKind.cancelled;
   return PaymentStatusKind.unsuccessful;
 }
 
-PaymentStatusKind paymentStatusKindForResult(PaymentResult result) =>
+PaymentStatusKind? paymentStatusKindForResult(PaymentResult result) =>
     paymentStatusKindFor(result.toMap());
 
-/// Shows the status dialog for a payment screen result. [checkStatus]
-/// re-checks the original order (never creates a new one); [onCredited]
-/// runs when a check confirms the credit (refresh wallet balance/history).
+/// Ensures only one payment dialog is visible at a time and that the same
+/// transaction event is never shown twice (duplicate callbacks, rebuilds).
+class PaymentDialogManager {
+  PaymentDialogManager._();
+
+  static final PaymentDialogManager instance = PaymentDialogManager._();
+
+  bool _open = false;
+  final Set<String> _shown = {};
+
+  bool get isOpen => _open;
+
+  /// [eventKey] identifies one transaction event (for example
+  /// `localId:result`); null for user-requested checks, which are always
+  /// shown unless another payment dialog is already open.
+  Future<void> show(
+    BuildContext context,
+    WidgetBuilder builder, {
+    String? eventKey,
+  }) async {
+    if (_open || !context.mounted) return;
+    if (eventKey != null && !_shown.add(eventKey)) return;
+    _open = true;
+    try {
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: builder,
+      );
+    } finally {
+      _open = false;
+    }
+  }
+
+  @visibleForTesting
+  void reset() {
+    _open = false;
+    _shown.clear();
+  }
+}
+
+/// Shows the status dialog for a payment screen result, through
+/// [PaymentDialogManager]. [checkStatus] re-checks the same transaction
+/// (never creates a new one); [onCredited] runs when a check confirms the
+/// credit (refresh wallet balance/history). Nothing is shown when there is
+/// no result to report.
 Future<void> showPaymentStatusDialog(
   BuildContext context, {
   required Object? result,
-  Future<PaymentResult> Function(String orderId)? checkStatus,
+  Future<PaymentResult> Function(String id)? checkStatus,
   VoidCallback? onCredited,
-}) {
-  final map = result is Map ? result : const {};
-  return showDialog<void>(
-    context: context,
-    barrierDismissible: false,
-    builder: (_) => PaymentStatusDialog(
-      kind: paymentStatusKindFor(result),
-      creditedAmount: (map['creditedAmount'] as num?)?.toDouble(),
-      orderId: map['orderId']?.toString(),
-      paymentId: map['paymentId']?.toString(),
+  bool userInitiated = false,
+}) async {
+  final kind = paymentStatusKindFor(result);
+  if (kind == null || result is! Map) return;
+  final localId = result['localId']?.toString();
+  final orderId = result['orderId']?.toString();
+  final reference = localId ?? orderId;
+  await PaymentDialogManager.instance.show(
+    context,
+    (_) => PaymentStatusDialog(
+      kind: kind,
+      creditedAmount: (result['creditedAmount'] as num?)?.toDouble(),
+      orderId: orderId,
+      localId: localId,
+      paymentId: result['paymentId']?.toString(),
+      notice: result['notice']?.toString(),
       checkStatus: checkStatus,
       onCredited: onCredited,
     ),
+    // A check the user asked for is always answered; automatic events for
+    // the same transaction and state are shown once.
+    eventKey: userInitiated || reference == null
+        ? null
+        : '$reference:${kind.name}:${result['notice'] ?? ''}',
   );
 }
 
@@ -65,17 +129,29 @@ class PaymentStatusDialog extends StatefulWidget {
     required this.kind,
     this.creditedAmount,
     this.orderId,
+    this.localId,
     this.paymentId,
+    this.notice,
     this.checkStatus,
     this.onCredited,
+    this.cooldown = const Duration(seconds: 10),
   });
 
   final PaymentStatusKind kind;
   final double? creditedAmount;
   final String? orderId;
+
+  /// Local recharge attempt; checked in preference to [orderId].
+  final String? localId;
   final String? paymentId;
-  final Future<PaymentResult> Function(String orderId)? checkStatus;
+
+  /// `no_internet` / `timeout` note from the last check.
+  final String? notice;
+  final Future<PaymentResult> Function(String id)? checkStatus;
   final VoidCallback? onCredited;
+
+  /// Check is disabled this long after a still-pending answer.
+  final Duration cooldown;
 
   @override
   State<PaymentStatusDialog> createState() => _PaymentStatusDialogState();
@@ -85,7 +161,22 @@ class _PaymentStatusDialogState extends State<PaymentStatusDialog> {
   late PaymentStatusKind _kind = widget.kind;
   late double? _creditedAmount = widget.creditedAmount;
   late String? _paymentId = widget.paymentId;
+  late String? _notice = widget.notice;
   bool _checking = false;
+  Timer? _cooldownTimer;
+
+  @override
+  void dispose() {
+    _cooldownTimer?.cancel();
+    super.dispose();
+  }
+
+  String? get _checkId {
+    final local = widget.localId?.trim() ?? '';
+    if (local.isNotEmpty && !local.startsWith('order:')) return local;
+    final order = widget.orderId?.trim() ?? '';
+    return order.isEmpty ? (local.isEmpty ? null : local) : order;
+  }
 
   String? get _reference {
     final payment = _paymentId?.trim() ?? '';
@@ -94,30 +185,56 @@ class _PaymentStatusDialogState extends State<PaymentStatusDialog> {
     return order.isEmpty ? null : order;
   }
 
-  bool get _canCheck =>
-      widget.checkStatus != null &&
-      (widget.orderId?.isNotEmpty ?? false) &&
-      _kind != PaymentStatusKind.success &&
-      _kind != PaymentStatusKind.confirming;
+  bool get _hasOrderReference => (widget.orderId?.trim() ?? '').isNotEmpty;
+
+  /// Check Payment Status is offered for unresolved states and, for an
+  /// unsuccessful payment, only when a payment reference exists.
+  bool get _canCheck {
+    if (widget.checkStatus == null || _checkId == null) return false;
+    switch (_kind) {
+      case PaymentStatusKind.pending:
+      case PaymentStatusKind.interrupted:
+      case PaymentStatusKind.underReview:
+        return true;
+      case PaymentStatusKind.unsuccessful:
+        return _hasOrderReference;
+      case PaymentStatusKind.cancelled:
+      case PaymentStatusKind.success:
+      case PaymentStatusKind.confirming:
+        return false;
+    }
+  }
+
+  bool get _coolingDown => _cooldownTimer?.isActive ?? false;
 
   Future<void> _check() async {
-    if (_checking || !_canCheck) return;
-    setState(() => _checking = true);
+    if (_checking || _coolingDown || !_canCheck) return;
+    setState(() {
+      _checking = true;
+      _notice = null;
+    });
     try {
-      final result = await widget.checkStatus!(widget.orderId!);
+      final result = await widget.checkStatus!(_checkId!);
       if (!mounted) return;
       final next = paymentStatusKindForResult(result);
       setState(() {
-        // A cancelled/failed check keeps the screen's original wording
-        // unless the backend now reports something more specific.
-        if (next != PaymentStatusKind.unsuccessful ||
-            _kind == PaymentStatusKind.pending) {
+        _notice = result.notice;
+        if (next != null &&
+            result.notice != 'timeout' &&
+            result.notice != 'no_internet') {
           _kind = next;
         }
         _creditedAmount = result.creditedAmount ?? _creditedAmount;
         _paymentId = result.paymentId ?? _paymentId;
       });
-      if (next == PaymentStatusKind.success) widget.onCredited?.call();
+      if (next == PaymentStatusKind.success) {
+        widget.onCredited?.call();
+      } else {
+        _cooldownTimer?.cancel();
+        _cooldownTimer = Timer(widget.cooldown, () {
+          if (mounted) setState(() {});
+        });
+      }
     } finally {
       if (mounted) setState(() => _checking = false);
     }
@@ -155,6 +272,12 @@ class _PaymentStatusDialogState extends State<PaymentStatusDialog> {
           lang.payStatusPendingTitle,
           lang.payStatusPendingMessage,
         ),
+      PaymentStatusKind.interrupted => (
+          Icons.wifi_off_rounded,
+          Colors.orange.shade700,
+          lang.payStatusInterruptedTitle,
+          lang.payStatusInterruptedMessage,
+        ),
       PaymentStatusKind.unsuccessful => (
           Icons.error_outline_rounded,
           scheme.error,
@@ -183,9 +306,15 @@ class _PaymentStatusDialogState extends State<PaymentStatusDialog> {
         ),
     };
 
+    final noticeText = switch (_notice) {
+      'no_internet' => lang.payStatusNoInternetMessage,
+      'timeout' => lang.payStatusTimeoutMessage,
+      _ => null,
+    };
     final showReference = _reference != null &&
         (_kind == PaymentStatusKind.underReview ||
-            _kind == PaymentStatusKind.pending);
+            _kind == PaymentStatusKind.pending ||
+            _kind == PaymentStatusKind.interrupted);
     final isSuccess = _kind == PaymentStatusKind.success;
     final brandButton = FilledButton.styleFrom(
       backgroundColor: scheme.primary,
@@ -202,6 +331,7 @@ class _PaymentStatusDialogState extends State<PaymentStatusDialog> {
       if (!isSuccess)
         TextButton(
           key: const ValueKey('payment-status-close'),
+          autofocus: !_canCheck,
           onPressed: _checking ? null : () => Navigator.of(context).pop(),
           child: Text(lang.payStatusClose),
         ),
@@ -210,7 +340,7 @@ class _PaymentStatusDialogState extends State<PaymentStatusDialog> {
           key: const ValueKey('payment-status-check'),
           autofocus: true,
           style: brandButton,
-          onPressed: _checking ? null : _check,
+          onPressed: _checking || _coolingDown ? null : _check,
           child: _checking
               ? const SizedBox(
                   width: 18,
@@ -258,7 +388,18 @@ class _PaymentStatusDialogState extends State<PaymentStatusDialog> {
               const SizedBox(height: 12),
               Text(
                 lang.payStatusChecking,
+                key: const ValueKey('payment-status-checking'),
                 style: theme.textTheme.bodySmall,
+              ),
+            ] else if (noticeText != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                noticeText,
+                key: const ValueKey('payment-status-notice'),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: Colors.orange.shade800,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ],
           ],

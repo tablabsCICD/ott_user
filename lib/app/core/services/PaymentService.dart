@@ -40,10 +40,12 @@ class PaymentService {
   Future<PaymentOrder> createOrder({
     required double amount,
     required int userId,
+    String? idempotencyKey,
   }) {
     return _razorpayService.createOrder(
       amount: amount,
       userId: userId,
+      idempotencyKey: idempotencyKey,
     );
   }
 
@@ -69,11 +71,13 @@ class PaymentService {
     String description = 'Add Money to Wallet',
     int plan = 0,
     VoidCallback? onConfirming,
+    String? localId,
   }) {
     return _razorpayService.openCheckout(
       order: order,
       amount: amount,
       onConfirming: onConfirming,
+      localId: localId,
       description: description,
       plan: plan,
     );

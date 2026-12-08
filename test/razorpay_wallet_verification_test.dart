@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -131,6 +132,7 @@ RazorpayWalletVerificationService _service(
   Duration timeout = const Duration(seconds: 5),
   _Status? status,
   _Status? reconcile,
+  bool online = true,
 }) =>
     RazorpayWalletVerificationService(
       transport: transport.call,
@@ -144,6 +146,7 @@ RazorpayWalletVerificationService _service(
         'Authorization': 'Bearer $_fakeToken',
       },
       requestTimeout: timeout,
+      isOnline: () async => online,
       retryDelays: const [Duration.zero, Duration.zero],
       followUpDelays: const [],
     );
@@ -181,7 +184,14 @@ PendingRazorpayVerification _pending({
       state: state,
     );
 
+/// Records still awaiting an outcome. Resolved attempts (credited, failed,
+/// cancelled) stay in local history and are not counted.
+Future<List<PendingRazorpayVerification>> _unresolved(
+        RazorpayWalletVerificationService service) async =>
+    (await service.store.loadAll()).where((r) => !r.isClosed).toList();
+
 void main() {
+  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
   setUp(() {
     SharedPreferences.setMockInitialValues({});
     RazorpayWalletVerificationService.debugPlatformOverride = true;
@@ -213,7 +223,7 @@ void main() {
           'userId': _user,
         }
       ]);
-      expect(await service.store.loadAll(), isEmpty);
+      expect(await _unresolved(service), isEmpty);
     });
 
     test('payment details are persisted before the verify request is sent',
@@ -248,7 +258,7 @@ void main() {
       expect(result.success, isTrue);
       expect(transport.bodies.length, 2);
       expect(jsonEncode(transport.bodies[0]), jsonEncode(transport.bodies[1]));
-      expect(await service.store.loadAll(), isEmpty);
+      expect(await _unresolved(service), isEmpty);
     });
 
     test('stays pending (not support) while capture is pending, then recovers',
@@ -268,7 +278,7 @@ void main() {
 
       captured = true;
       expect(await service.recoverPending(), 1);
-      expect(await service.store.loadAll(), isEmpty);
+      expect(await _unresolved(service), isEmpty);
     });
   });
 
@@ -284,7 +294,7 @@ void main() {
       expect(result.success, isTrue);
       expect(transport.bodies.length, 2);
       expect(jsonEncode(transport.bodies[0]), jsonEncode(transport.bodies[1]));
-      expect(await service.store.loadAll(), isEmpty);
+      expect(await _unresolved(service), isEmpty);
     });
 
     test('stays pending (not failed) when retries are exhausted, then recovers',
@@ -306,7 +316,7 @@ void main() {
 
       online = true;
       expect(await service.recoverPending(), 1);
-      expect(await service.store.loadAll(), isEmpty);
+      expect(await _unresolved(service), isEmpty);
       expect(transport.bodies.map(jsonEncode).toSet().length, 1);
     });
   });
@@ -343,7 +353,7 @@ void main() {
       final restarted = _service(transport); // new process: empty memory
       expect(await restarted.recoverPending(), 1);
       expect(transport.bodies.single['transactionId'], _payment);
-      expect(await restarted.store.loadAll(), isEmpty);
+      expect(await _unresolved(restarted), isEmpty);
       expect(await restarted.recoverPending(), 0);
       expect(transport.bodies.length, 1);
     });
@@ -391,7 +401,7 @@ void main() {
       await service.recordCheckoutOpened(
           orderId: _order, amountPaise: 10000, userId: _user, plan: 0);
       await service.recordCheckoutClosed(_order, reason: 'cancelled');
-      expect(await service.store.loadAll(), isEmpty);
+      expect(await _unresolved(service), isEmpty);
 
       await PendingRazorpayVerificationStore().upsert(_pending());
       await service.recordCheckoutClosed(_order);
@@ -418,12 +428,18 @@ void main() {
       expect(
           of(200, {
             'success': true,
-            'data': {'walletCreditStatus': 'CREDITED', 'paymentStatus': 'CAPTURED'}
+            'data': {
+              'walletCreditStatus': 'CREDITED',
+              'paymentStatus': 'CAPTURED'
+            }
           }),
           RechargeCreditStatus.credited);
       expect(
           of(200, {
-            'data': {'walletCreditStatus': 'PENDING', 'paymentStatus': 'CREATED'}
+            'data': {
+              'walletCreditStatus': 'PENDING',
+              'paymentStatus': 'CREATED'
+            }
           }),
           RechargeCreditStatus.pending);
       expect(
@@ -460,7 +476,7 @@ void main() {
 
       credited = true; // webhook / scheduled reconciliation credited it
       expect(await service.recoverPending(), 1);
-      expect(await service.store.loadAll(), isEmpty);
+      expect(await _unresolved(service), isEmpty);
       expect(transport.bodies, isEmpty); // nothing to verify, nothing resent
       expect(status.orderIds, [_order, _order]);
     });
@@ -470,10 +486,11 @@ void main() {
       await PendingRazorpayVerificationStore().upsert(_pending());
       final transport = _Transport([() => _ok()]);
       final service = _service(transport,
-          status: _Status((_) => _statusBody({'walletCreditStatus': 'CREDITED'})));
+          status:
+              _Status((_) => _statusBody({'walletCreditStatus': 'CREDITED'})));
       expect(await service.recoverPending(), 1);
       expect(transport.bodies, isEmpty);
-      expect(await service.store.loadAll(), isEmpty);
+      expect(await _unresolved(service), isEmpty);
     });
 
     test('status unavailable (older backend): verifies, but stays pending',
@@ -496,12 +513,13 @@ void main() {
         () => http.Response(jsonEncode({'message': 'Capture pending'}), 409),
       ]);
       final service = _service(transport,
-          status: _Status((_) => _statusBody({'walletCreditStatus': 'CREDITED'})));
+          status:
+              _Status((_) => _statusBody({'walletCreditStatus': 'CREDITED'})));
       final result = await _success(service);
       expect(result.success, isTrue);
       expect(result.pendingVerification, isFalse);
       expect(transport.bodies.length, 3);
-      expect(await service.store.loadAll(), isEmpty);
+      expect(await _unresolved(service), isEmpty);
     });
 
     test('verify times out and status is still PENDING -> stays pending',
@@ -509,7 +527,8 @@ void main() {
       final transport = _Transport([() => Completer<http.Response>().future]);
       final service = _service(transport,
           timeout: const Duration(milliseconds: 20),
-          status: _Status((_) => _statusBody({'walletCreditStatus': 'PENDING'})));
+          status:
+              _Status((_) => _statusBody({'walletCreditStatus': 'PENDING'})));
       final result = await _success(service);
       expect(result.success, isFalse);
       expect(result.pendingVerification, isTrue);
@@ -522,7 +541,8 @@ void main() {
       await PendingRazorpayVerificationStore().upsert(_pending());
       final transport = _Transport([() => _ok()]);
       final service = _service(transport,
-          status: _Status((_) => _statusBody({'paymentStatus': 'LEGACY_REVIEW'})));
+          status:
+              _Status((_) => _statusBody({'paymentStatus': 'LEGACY_REVIEW'})));
       expect(await service.recoverPending(), 0);
       expect(transport.bodies, isEmpty);
       expect((await service.store.find(_order))?.state,
@@ -531,7 +551,8 @@ void main() {
 
     test("another account's order is never looked up", () async {
       await PendingRazorpayVerificationStore().upsert(_pending(userId: 99));
-      final status = _Status((_) => _statusBody({'walletCreditStatus': 'CREDITED'}));
+      final status =
+          _Status((_) => _statusBody({'walletCreditStatus': 'CREDITED'}));
       final service = _service(_Transport([() => _ok()]), status: status);
       expect(await service.recoverPending(), 0);
       expect(status.orderIds, isEmpty);
@@ -617,7 +638,9 @@ void main() {
             'message': 'Bad Gateway',
             'statusCode': 502,
             'data': null,
-          }, {'x-request-id': 'req-123'})));
+          }, {
+            'x-request-id': 'req-123'
+          })));
       expect(e.isBackendEnvelope, isTrue);
       expect(e.correlationId, 'x-request-id: req-123');
       expect(e.diagnosis, contains('Filmytell backend itself returned 502'));
@@ -667,7 +690,10 @@ void main() {
       final present = await failing(_OrderApi(
           (_, __) => json(401, {'success': false, 'message': 'Unauthorized'})));
       final r = report(present);
-      expect(r, contains('Authorization: Bearer <redacted, ${_fakeToken.length} chars>'));
+      expect(
+          r,
+          contains(
+              'Authorization: Bearer <redacted, ${_fakeToken.length} chars>'));
       expect(r, contains('Authorization: token present'));
       expect(r, isNot(contains(_fakeToken)));
     });
@@ -708,8 +734,8 @@ void main() {
       await svc(api).createOrder(amount: 500, userId: _user);
       expect(api.methods, ['POST', 'GET']);
       expect(api.urls[0], api.urls[1]);
-      expect(api.urls.every((u) => u.queryParameters['amount'] == '500'),
-          isTrue);
+      expect(
+          api.urls.every((u) => u.queryParameters['amount'] == '500'), isTrue);
     });
 
     test('no request ever sends the amount in paise', () async {
@@ -717,8 +743,8 @@ void main() {
       final e = await failing(api);
       expect(e.kind, WalletOrderFailureKind.requestRejected);
       expect(api.methods, ['POST', 'GET']);
-      expect(api.urls.any((u) => u.queryParameters['amount'] == '50000'),
-          isFalse);
+      expect(
+          api.urls.any((u) => u.queryParameters['amount'] == '50000'), isFalse);
       expect(report(e), contains('--- Attempt 2 ---'));
     });
 
@@ -746,7 +772,9 @@ void main() {
             'success': false,
             'message': 'Bad Gateway',
             'statusCode': 502,
-          }, {'set-cookie': 'JSESSIONID=SECRETSESSION'})));
+          }, {
+            'set-cookie': 'JSESSIONID=SECRETSESSION'
+          })));
       final r = report(e);
       for (final section in [
         'FILMYTELL – WALLET RECHARGE API ERROR',
@@ -775,8 +803,7 @@ void main() {
       expect(r, isNot(contains('SECRETSESSION')));
     });
 
-    test('PaymentResult keeps the HTTP status and carries no diagnostics',
-        () {
+    test('PaymentResult keeps the HTTP status and carries no diagnostics', () {
       const result =
           PaymentResult(success: false, message: 'm', errorCode: 502);
       expect(result.toMap()['errorCode'], 502);
@@ -804,7 +831,7 @@ void main() {
       expect(result.success, isTrue);
       expect(transport.bodies.length, 1);
       expect(status.orderIds, [_order]);
-      expect(await service.store.loadAll(), isEmpty);
+      expect(await _unresolved(service), isEmpty);
       expect(out(), isNot(contains('BACKEND ISSUE REPORT')));
     });
 
@@ -843,7 +870,7 @@ void main() {
       final result = await _success(service);
       expect(result.success, isTrue);
       expect(result.creditedAmount, 100);
-      expect(await service.store.loadAll(), isEmpty);
+      expect(await _unresolved(service), isEmpty);
     });
 
     test('internet lost after payment, recovered on the next trigger',
@@ -861,7 +888,7 @@ void main() {
 
       online = true; // connectivity restored -> recovery runs
       expect(await service.recoverPending(), 1);
-      expect(await service.store.loadAll(), isEmpty);
+      expect(await _unresolved(service), isEmpty);
       // Every attempt sent the identical body.
       expect(transport.bodies.map(jsonEncode).toSet().length, 1);
     });
@@ -933,7 +960,7 @@ void main() {
       status.respond = (_) => _statusBody(
           {'walletCreditStatus': 'CREDITED', 'paymentStatus': 'CAPTURED'});
       expect(await service.unresolvedPaymentFor(_user), isNull);
-      expect(await service.store.loadAll(), isEmpty);
+      expect(await _unresolved(service), isEmpty);
     });
 
     test('unpaid checkout (CREATED) or support cases do not block recharge',
@@ -945,8 +972,8 @@ void main() {
           orderId: _order, amountPaise: 10000, userId: _user, plan: 0);
       expect(await service.unresolvedPaymentFor(_user), isNull);
 
-      await PendingRazorpayVerificationStore().upsert(_pending(
-          state: PendingVerificationState.needsReconciliation));
+      await PendingRazorpayVerificationStore().upsert(
+          _pending(state: PendingVerificationState.needsReconciliation));
       expect(await service.unresolvedPaymentFor(_user), isNull);
     });
 
@@ -963,22 +990,49 @@ void main() {
 
       backendUp = true;
       expect(await service.unresolvedPaymentFor(_user), isNull);
-      expect(await service.store.loadAll(), isEmpty);
+      expect(await _unresolved(service), isEmpty);
     });
 
     test('payment failed / cancelled: nothing verified or credited', () async {
       final transport = _Transport([() => _ok()]);
-      final service = _service(transport);
+      final status = _Status((id) => _statusBody({
+            'orderId': id,
+            'paymentStatus': 'FAILED',
+            'walletCreditStatus': 'NOT_CREDITED',
+          }));
+      final service = _service(transport, status: status);
       await service.recordCheckoutOpened(
           orderId: _order, amountPaise: 10000, userId: _user, plan: 0);
       await service.recordCheckoutClosed(_order, reason: 'failed');
       expect(await service.recoverPending(), 0);
       expect(await service.unresolvedPaymentFor(_user), isNull);
       expect(transport.bodies, isEmpty);
+      // Kept in local history as Payment Unsuccessful (not deleted).
+      final kept = await service.store.find(_order);
+      expect(kept?.state, PendingVerificationState.failed);
+      expect(service.uiStatusOf(kept!), RechargeUiStatus.unsuccessful);
+      // The closed order is re-checked once, never again.
+      await service.recoverPending();
+      expect(status.orderIds.length, 1);
     });
 
-    test('duplicate callbacks / recovery never send a second verify',
-        () async {
+    test('a "failed" order the backend later captured blocks repay', () async {
+      final service = _service(_Transport([() => _ok()]),
+          status: _Status((id) => _statusBody({
+                'orderId': id,
+                'paymentStatus': 'CAPTURED',
+                'walletCreditStatus': 'PENDING',
+              })));
+      await service.recordCheckoutOpened(
+          orderId: _order, amountPaise: 10000, userId: _user, plan: 0);
+      await service.recordCheckoutClosed(_order, reason: 'failed');
+      await service.recoverPending();
+      expect((await service.unresolvedPaymentFor(_user))?.orderId, _order);
+      final record = await service.store.find(_order);
+      expect(service.uiStatusOf(record!), RechargeUiStatus.confirmationPending);
+    });
+
+    test('duplicate callbacks / recovery never send a second verify', () async {
       final gate = Completer<http.Response>();
       final transport = _Transport([() => gate.future]);
       final service = _service(transport);
@@ -1111,7 +1165,7 @@ void main() {
       final result = await _success(service, paymentId: null);
       expect(result.success, isFalse);
       expect(result.pendingVerification, isFalse);
-      expect(await service.store.loadAll(), isEmpty);
+      expect(await _unresolved(service), isEmpty);
     });
   });
 
@@ -1135,7 +1189,7 @@ void main() {
       final service = _service(_Transport([() => _ok()]));
       await service.recordCheckoutOpened(
           orderId: _order, amountPaise: 100, userId: _user, plan: 0);
-      expect(await service.store.loadAll(), isEmpty);
+      expect(await _unresolved(service), isEmpty);
       expect(await service.recoverPending(), 0);
     });
 
@@ -1149,8 +1203,7 @@ void main() {
   });
 
   group('M. reconciliation, status checks and pending list', () {
-    http.Response credited(String orderId, {String? paymentId}) =>
-        _statusBody({
+    http.Response credited(String orderId, {String? paymentId}) => _statusBody({
           'orderId': orderId,
           'paymentStatus': 'CAPTURED',
           'walletCreditStatus': 'CREDITED',
@@ -1208,7 +1261,7 @@ void main() {
       expect(await service.recoverPending(), 1);
       expect(reconcile.orderIds, [_order], reason: 'original order only');
       expect(transport.bodies, isEmpty, reason: 'no verify needed');
-      expect(await service.store.loadAll(), isEmpty);
+      expect(await _unresolved(service), isEmpty);
     });
 
     test('POST missing (production today): falls back to GET, asked once',
@@ -1286,7 +1339,7 @@ void main() {
       final result = await service.checkRechargeStatus(_order);
       expect(result.success, isTrue);
       expect(result.creditedAmount, 98.5);
-      expect(await service.store.loadAll(), isEmpty);
+      expect(await _unresolved(service), isEmpty);
     });
 
     test("check status never touches another account's payment", () async {
@@ -1316,7 +1369,7 @@ void main() {
       final result = await service.checkRechargeStatus(_order);
       expect(result.success, isFalse);
       expect(result.pendingVerification, isFalse);
-      expect(await service.store.loadAll(), isEmpty);
+      expect(await _unresolved(service), isEmpty);
     });
 
     test('check status: LEGACY_REVIEW -> under review, record kept', () async {
@@ -1380,8 +1433,8 @@ void main() {
       ));
       final service = _service(_Transport([() => _ok()]));
       final views = await service.pendingFor(_user);
-      expect(views.map((v) => v.orderId),
-          ['order_OLD', _order, 'order_REVIEW']);
+      expect(
+          views.map((v) => v.orderId), ['order_OLD', _order, 'order_REVIEW']);
       expect(views.first.display, PendingRechargeDisplay.needsSupport);
       expect(views.first.amountRupees, 99);
       expect(views.first.reference, 'pay_OLD');
@@ -1397,8 +1450,240 @@ void main() {
     });
   });
 
+  group('N. local recharge attempts (Proceed to Pay -> resolution)', () {
+    http.Response creditedBody(String orderId) => _statusBody({
+          'orderId': orderId,
+          'paymentStatus': 'CAPTURED',
+          'walletCreditStatus': 'CREDITED',
+          'paymentId': _payment,
+          'creditedAmount': 500,
+          'walletHistoryId': '901',
+        });
+
+    test('Proceed to Pay creates one persistent attempt immediately', () async {
+      final service = _service(_Transport([() => _ok()]));
+      final attempt = await service.beginAttempt(
+          userId: _user, amountPaise: 50000, plan: 0);
+      expect(attempt.localId, startsWith('rcg_'));
+      expect(attempt.attemptRef, attempt.localId);
+      expect(attempt.hasOrder, isFalse);
+      // Survives a restart: a new service instance reads it back.
+      final restarted = _service(_Transport([() => _ok()]));
+      final items = await restarted.historyFor(_user);
+      expect(items.single.localId, attempt.localId);
+      expect(items.single.amountRupees, 500);
+      expect(items.single.status, RechargeUiStatus.interrupted,
+          reason: 'not in progress in this (restarted) session');
+      expect(await service.historyFor(_user).then((i) => i.single.status),
+          RechargeUiStatus.processing);
+      expect(await restarted.historyFor(99), isEmpty,
+          reason: 'never shown to another account');
+    });
+
+    test('order, payment and credit update the same attempt', () async {
+      final service =
+          _service(_Transport([() => _ok()]), status: _Status(creditedBody));
+      final attempt = await service.beginAttempt(
+          userId: _user, amountPaise: 50000, plan: 0);
+      await service.recordCheckoutOpened(
+        localId: attempt.localId,
+        orderId: _order,
+        amountPaise: 50000,
+        userId: _user,
+        plan: 0,
+      );
+      var all = await service.store.loadAll();
+      expect(all.single.localId, attempt.localId);
+      expect(all.single.orderId, _order);
+      expect(all.single.state, PendingVerificationState.awaitingCallback);
+      expect(service.uiStatusOf(all.single), RechargeUiStatus.pending);
+
+      final result = await _success(service, amountPaise: 50000);
+      expect(result.success, isTrue);
+      expect(result.creditedAmount, 500);
+      all = await service.store.loadAll();
+      expect(all.length, 1, reason: 'never a second record for one recharge');
+      expect(all.single.localId, attempt.localId);
+      expect(all.single.state, PendingVerificationState.credited);
+      expect(all.single.walletHistoryId, '901');
+      expect(service.uiStatusOf(all.single), RechargeUiStatus.successful);
+      expect(await service.unresolvedPaymentFor(_user), isNull);
+    });
+
+    test('signatures are never written to SharedPreferences', () async {
+      final service = _service(_Transport([() => http.Response('', 503)]),
+          status: _Status.missing());
+      await _success(service);
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(PendingRazorpayVerificationStore.storageKey)!;
+      expect(raw, isNot(contains(_signature)));
+      // Still available for the retry (secure storage).
+      final restarted = _service(_Transport([() => _ok()]));
+      expect((await restarted.store.find(_order))?.signature, _signature);
+    });
+
+    test('records saved by the current app version still load', () async {
+      SharedPreferences.setMockInitialValues({
+        PendingRazorpayVerificationStore.storageKey: jsonEncode([
+          {
+            'orderId': _order,
+            'paymentId': _payment,
+            'signature': _signature,
+            'amountPaise': 10000,
+            'userId': _user,
+            'plan': 0,
+            'createdAt': DateTime.now().toUtc().toIso8601String(),
+            'state': 'pending',
+            'attempts': 1,
+          }
+        ]),
+      });
+      final service = _service(_Transport([() => _ok()]));
+      final record = (await service.store.loadAll()).single;
+      expect(record.localId, 'order:$_order');
+      expect(record.canVerify, isTrue);
+      expect(await service.recoverPending(), 1);
+    });
+
+    test('interrupted order creation: Interrupted, never status-checked',
+        () async {
+      final status = _Status(creditedBody);
+      final service = _service(_Transport([() => _ok()]), status: status);
+      final attempt = await service.beginAttempt(
+          userId: _user, amountPaise: 50000, plan: 0);
+      await service.markOrderFailed(attempt.localId, ambiguous: true);
+      final item = (await service.historyFor(_user)).single;
+      expect(item.status, RechargeUiStatus.interrupted);
+      expect(item.canCheckStatus, isFalse);
+      expect(item.canDismiss, isTrue);
+      final result = await service.checkRechargeStatus(attempt.localId);
+      expect(result.interrupted, isTrue);
+      expect(result.notice, 'not_started');
+      expect(status.orderIds, isEmpty, reason: 'no order -> no status call');
+      await service.recoverPending();
+      expect(status.orderIds, isEmpty);
+      expect(await service.unresolvedPaymentFor(_user), isNull,
+          reason: 'nothing was paid: a new recharge is allowed');
+      await service.cancelAttempt(attempt.localId);
+      expect((await service.historyFor(_user)).single.status,
+          RechargeUiStatus.cancelled);
+    });
+
+    test('definitive order failure: Payment Unsuccessful', () async {
+      final service = _service(_Transport([() => _ok()]));
+      final attempt = await service.beginAttempt(
+          userId: _user, amountPaise: 50000, plan: 0);
+      await service.markOrderFailed(attempt.localId, ambiguous: false);
+      expect((await service.historyFor(_user)).single.status,
+          RechargeUiStatus.unsuccessful);
+    });
+
+    test('blocked attempt (earlier payment unresolved) is discarded', () async {
+      final service = _service(_Transport([() => _ok()]));
+      final attempt = await service.beginAttempt(
+          userId: _user, amountPaise: 50000, plan: 0);
+      await service.discardUnstartedAttempt(attempt.localId);
+      expect(await service.store.loadAll(), isEmpty);
+    });
+
+    test('Check Payment Status: no internet -> saved, nothing marked failed',
+        () async {
+      await PendingRazorpayVerificationStore().upsert(_pending(
+        state: PendingVerificationState.awaitingCallback,
+      ));
+      final status = _Status(creditedBody);
+      final service =
+          _service(_Transport([() => _ok()]), status: status, online: false);
+      final result = await service.checkRechargeStatus(_order);
+      expect(result.notice, 'no_internet');
+      expect(result.success, isFalse);
+      expect(status.orderIds, isEmpty);
+      expect((await service.store.find(_order))?.state,
+          PendingVerificationState.awaitingCallback);
+    });
+
+    test('Check Payment Status: timeout -> saved, said so, still pending',
+        () async {
+      await PendingRazorpayVerificationStore().upsert(_pending(
+        state: PendingVerificationState.awaitingCallback,
+      ));
+      final service = _service(
+        _Transport([() => _ok()]),
+        status: _Status((_) => Completer<http.Response>().future),
+        timeout: const Duration(milliseconds: 20),
+      );
+      final result = await service.checkRechargeStatus(_order);
+      expect(result.notice, 'timeout');
+      expect(result.pendingVerification, isTrue);
+      expect((await service.store.find(_order))?.isClosed, isFalse);
+    });
+
+    test('Check Payment Status: repeated taps share one request; cooldown',
+        () async {
+      await PendingRazorpayVerificationStore().upsert(_pending(
+        state: PendingVerificationState.awaitingCallback,
+      ));
+      final status = _Status((id) => _statusBody({
+            'orderId': id,
+            'paymentStatus': 'AUTHORIZED',
+            'walletCreditStatus': 'PENDING',
+          }));
+      final reconcile = _Status((id) => _statusBody({
+            'orderId': id,
+            'paymentStatus': 'AUTHORIZED',
+            'walletCreditStatus': 'PENDING',
+          }));
+      final service = _service(_Transport([() => _ok()]),
+          status: status, reconcile: reconcile);
+      final a = service.checkRechargeStatus(_order);
+      final b = service.checkRechargeStatus(_order);
+      await Future.wait([a, b]);
+      // One check = one GET + one POST (original order), shared by both taps.
+      expect(status.orderIds, [_order], reason: 'concurrent taps share one');
+      expect(reconcile.orderIds, [_order]);
+      final c = await service.checkRechargeStatus(_order);
+      expect(c.notice, 'cooldown');
+      expect(status.orderIds.length, 1, reason: 'within the cooldown');
+      expect(reconcile.orderIds.length, 1);
+    });
+
+    test('account switched during a check: result not shown', () async {
+      await PendingRazorpayVerificationStore().upsert(_pending(
+        state: PendingVerificationState.awaitingCallback,
+      ));
+      var user = _user;
+      final gate = Completer<http.Response>();
+      final service = RazorpayWalletVerificationService(
+        transport: _Transport([() => _ok()]).call,
+        statusTransport: (_) => gate.future,
+        reconcileTransport: _Status().call,
+        currentUserId: () async => user,
+        hasAuthToken: () async => true,
+        isOnline: () async => true,
+        diagnosticHeaders: () async => {},
+        retryDelays: const [],
+        followUpDelays: const [],
+      );
+      final pending = service.checkRechargeStatus(_order);
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      user = 99; // logout + another account signs in
+      gate.complete(creditedBody(_order));
+      expect((await pending).notice, 'account_changed');
+    });
+
+    test('create-order sends the attempt reference as idempotencyKey',
+        () async {
+      final api = _OrderApi(_order500);
+      await RazorpayPaymentService(apiHelper: api).createOrder(
+          amount: 500, userId: _user, idempotencyKey: 'rcg_123_ab');
+      expect(api.urls.single.queryParameters['idempotencyKey'], 'rcg_123_ab');
+      expect(api.methods, ['POST']);
+    });
+  });
+
   group('I. wallet refresh after a confirmed credit', () {
-    Future<(Map<String, Object>, List<Uri>)> run(WalletProvider provider) async {
+    Future<(Map<String, Object>, List<Uri>)> run(
+        WalletProvider provider) async {
       final calls = <Uri>[];
       final result = await http.runWithClient(
         provider.onPaymentVerified,
@@ -1410,8 +1695,7 @@ void main() {
       return (result, calls);
     }
 
-    test('reloads once; never compares balances or calls add-amount',
-        () async {
+    test('reloads once; never compares balances or calls add-amount', () async {
       // Balance does not change: the app must not "make up" the credit.
       final wallet = _ScriptedWalletService([0]);
       final provider = WalletProvider(

@@ -827,7 +827,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                                 checkStatus: RazorpayWalletVerificationService
                                     .instance.checkRechargeStatus,
                                 onCredited: () =>
-                                    unawaited(provider.refreshWalletData()),
+                                    unawaited(provider.onPaymentVerified()),
                               );
                             },
                       child: Text(

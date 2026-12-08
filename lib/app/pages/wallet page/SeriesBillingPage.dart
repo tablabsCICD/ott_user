@@ -516,7 +516,7 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                                 checkStatus: RazorpayWalletVerificationService
                                     .instance.checkRechargeStatus,
                                 onCredited: () => unawaited(
-                                    walletProvider.refreshWalletData()),
+                                    walletProvider.onPaymentVerified()),
                               );
                             },
                       child: Text(
