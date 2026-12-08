@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
@@ -43,8 +44,13 @@ enum AppleIapDialogType {
   /// Apple took the payment; the wallet credit is not yet confirmed.
   verificationPending,
 
-  /// Automatic confirmation failed repeatedly; the user should contact support.
+  /// The backend needs a manual review (MANUAL_REVIEW_REQUIRED, REFUNDED,
+  /// REVOKED, another account, or repeated rejections): contact support.
   requiresSupport,
+
+  /// Nothing was charged: the purchase could not be started (signed out,
+  /// account token unavailable, StoreKit refused to start).
+  notStarted,
 }
 
 /// Where the current (or most recent) purchase stands, for the UI.
@@ -65,35 +71,91 @@ class AppleIapUserMessage {
     required this.type,
     required this.title,
     required this.message,
-    this.requestedAmount,
     this.creditedAmount,
-    this.deductionAmount,
-    this.deductionPercentage,
-    this.deductionReason,
-    this.operatingSystem,
-    this.paymentGateway,
-    this.settlementType,
+    this.reference,
+    this.alreadyProcessed = false,
+    this.notice,
   });
 
   final AppleIapDialogType type;
+
+  /// English text for logs and fallback dialogs; the recharge screen shows
+  /// the localized customer wording for each state.
   final String title;
   final String message;
-  final double? requestedAmount;
+
+  /// The amount the backend says it credited; null when not reported.
   final double? creditedAmount;
-  final double? deductionAmount;
-  final double? deductionPercentage;
-  final String? deductionReason;
-  final String? operatingSystem;
-  final String? paymentGateway;
-  final String? settlementType;
+
+  /// The Apple transaction ID, shown as the support reference.
+  final String? reference;
+
+  /// The backend had already credited this transaction (duplicate verify).
+  final bool alreadyProcessed;
+
+  /// `no_internet` / `timeout`: the check could not reach the backend (the
+  /// state is unchanged); `no_payment_found`: StoreKit holds no payment for
+  /// the recharge.
+  final String? notice;
+}
+
+/// Customer-facing state of one local recharge attempt (same states as the
+/// Android/web wallet history).
+enum AppleRechargeUiStatus {
+  pending,
+  processing,
+  interrupted,
+  confirmationPending,
+  successful,
+  unsuccessful,
+  cancelled,
+  underReview,
+  refunded,
+}
+
+/// One local recharge attempt as shown in the wallet transaction history.
+@immutable
+class AppleRechargeHistoryItem {
+  const AppleRechargeHistoryItem({
+    required this.attempt,
+    required this.status,
+    required this.busy,
+    required this.needsSupport,
+  });
+
+  final AppleRechargeAttempt attempt;
+  final AppleRechargeUiStatus status;
+
+  /// A purchase, verification or status check is running for it.
+  final bool busy;
+
+  /// Unresolved for longer than the support window (24 hours).
+  final bool needsSupport;
+
+  String get localId => attempt.localId;
+
+  /// The Apple transaction ID once known, else the local attempt ID.
+  String get reference => attempt.transactionId ?? attempt.localId;
+
+  /// Check Payment Status makes sense: the attempt is not resolved.
+  bool get canCheckStatus => !attempt.isClosed;
+
+  /// No Apple transaction was ever received and nothing is running: the
+  /// attempt can be dismissed (StoreKit still delivers a late payment).
+  bool get canDismiss =>
+      !attempt.hasTransaction &&
+      !busy &&
+      (attempt.stage == AppleRechargeStage.initiated ||
+          attempt.stage == AppleRechargeStage.purchasing);
 }
 
 /// Apple IAP wallet recharge.
 ///
-/// Completion rule: a paid transaction is finished only after the backend
-/// confirms the wallet credit. Until then it stays unfinished in StoreKit and
-/// in a local pending record, and is retried on launch, on resume, when
-/// connectivity returns, on a backoff timer and on request.
+/// Completion rule: a paid transaction is finished only when the backend
+/// reports `walletCreditStatus == CREDITED`. Until then it stays unfinished
+/// in StoreKit and in a local pending record, and is re-checked on launch, on
+/// resume, when connectivity returns, on a bounded backoff timer and on
+/// request.
 class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
   AppleIapService({
     InAppPurchase? inAppPurchase,
@@ -105,6 +167,8 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     Future<int?> Function()? currentUserId,
     DateTime Function()? clock,
     bool Function()? isStoreKit2,
+    ValueListenable<int>? sessionChanges,
+    Future<bool> Function()? isOnline,
   })  : _iap = inAppPurchase ?? InAppPurchase.instance,
         _walletService = walletService ?? WalletService(),
         _receiptService =
@@ -117,7 +181,10 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
         _currentUserIdLoader = currentUserId ?? _loadCurrentUserId,
         _now = clock ?? DateTime.now,
         _isStoreKit2 = isStoreKit2 ??
-            (() => InAppPurchaseStoreKitPlatform.isStoreKit2Enabled);
+            (() => InAppPurchaseStoreKitPlatform.isStoreKit2Enabled),
+        _sessionChanges =
+            sessionChanges ?? LocalSharePreferences.sessionChanges,
+        _isOnline = isOnline ?? _defaultIsOnline;
 
   static const List<AppleWalletPackage> packages = [
     AppleWalletPackage(
@@ -157,6 +224,10 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     Duration(minutes: 15),
   ];
 
+  /// After this many attempts the backoff timer stops; the transaction is
+  /// still re-checked on launch, resume, reconnect and on request.
+  static const int maxAutomaticAttempts = 10;
+
   /// Retry interval while waiting for the paying user to sign in.
   static const Duration ownerWaitInterval = Duration(minutes: 1);
 
@@ -176,6 +247,49 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
   final DateTime Function() _now;
   final bool Function() _isStoreKit2;
 
+  /// Login / logout signal: pending records are scoped to the signed-in user.
+  final ValueListenable<int> _sessionChanges;
+
+  /// The user [pendingTransactions] was last scoped to.
+  int? _scopedUserId;
+
+  final Future<bool> Function() _isOnline;
+
+  /// Credited attempts stay in the local history this long (the backend
+  /// wallet history is the lasting record).
+  static const Duration closedCreditedRetention = Duration(days: 1);
+
+  /// Cancelled / failed / refunded attempts stay this long.
+  static const Duration closedHistoryRetention = Duration(days: 7);
+
+  /// Unresolved attempts older than this offer Contact Support.
+  static const Duration supportAfter = Duration(hours: 24);
+
+  /// The attempt whose Apple sheet this session opened.
+  String? _activeAttemptId;
+
+  /// The signed-in user's attempts, newest first.
+  List<AppleRechargeAttempt> _userAttempts = const [];
+
+  /// Running "Check Payment Status" requests by attempt.
+  final Map<String, Future<AppleIapUserMessage?>> _attemptChecks = {};
+
+  /// The last StoreKit `Transaction.unfinished` query succeeded: a paid
+  /// purchase that is not in it does not exist (wallet purchases are never
+  /// finished before the credit is confirmed).
+  bool _lastUnfinishedQueryOk = false;
+
+  static Future<bool> _defaultIsOnline() async {
+    try {
+      // Bounded: a stuck connectivity plugin must never freeze a check.
+      final results = await Connectivity()
+          .checkConnectivity()
+          .timeout(const Duration(seconds: 2));
+      return results.any((r) => r != ConnectivityResult.none);
+    } catch (_) {
+      return true; // unknown: let the request decide
+    }
+  }
   /// Called when a credit is confirmed while the recharge screen is closed.
   VoidCallback? onWalletCredited;
 
@@ -187,9 +301,14 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _retryTimer;
   Future<AppleIapRecoverySummary>? _recoveryRun;
   DateTime? _lastResumeRecovery;
+  DateTime? _lastScreenOpenRecovery;
   List<ProductDetails> _products = [];
   Set<String> _notFoundProductIds = {};
   final Set<String> _verificationInProgress = {};
+
+  /// Open recharge screens, most recent last. Only the most recent one
+  /// shows messages, so each message is shown exactly once.
+  final List<Object> _screens = [];
 
   /// StoreKit 2 signed transactions (JWS) by transaction ID, kept in memory
   /// only for the verification request: never persisted or logged.
@@ -205,7 +324,6 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
   bool _initialized = false;
   bool _monitoring = false;
   bool _disposed = false;
-  int _attachedScreens = 0;
   int? _purchaseOwnerUserId;
   String? _activeProductId;
   String? _errorMessage;
@@ -231,6 +349,56 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
   /// Paid transactions for the signed-in user whose credit is not confirmed.
   List<AppleIapPendingTransaction> get pendingTransactions => _visiblePending;
 
+  /// The signed-in user's recharge attempts for the wallet history, newest
+  /// first. Never another account's.
+  List<AppleRechargeHistoryItem> get rechargeHistory {
+    final now = _now();
+    return [
+      for (final attempt in _userAttempts)
+        AppleRechargeHistoryItem(
+          attempt: attempt,
+          status: _uiStatusOf(attempt),
+          busy: _attemptBusy(attempt),
+          needsSupport: !attempt.isClosed &&
+              now.difference(attempt.createdAt) > supportAfter,
+        ),
+    ];
+  }
+
+  bool _attemptBusy(AppleRechargeAttempt attempt) =>
+      _attemptChecks.containsKey(attempt.localId) ||
+      (_isPurchasing && attempt.localId == _activeAttemptId) ||
+      (attempt.transactionId != null &&
+          _verificationInProgress.contains(attempt.transactionId));
+
+  AppleRechargeUiStatus _uiStatusOf(AppleRechargeAttempt attempt) {
+    final busy = _attemptBusy(attempt);
+    switch (attempt.stage) {
+      case AppleRechargeStage.initiated:
+      case AppleRechargeStage.purchasing:
+        return busy
+            ? AppleRechargeUiStatus.processing
+            : AppleRechargeUiStatus.interrupted;
+      case AppleRechargeStage.deferred:
+        return AppleRechargeUiStatus.pending;
+      case AppleRechargeStage.paid:
+        return busy
+            ? AppleRechargeUiStatus.processing
+            : AppleRechargeUiStatus.confirmationPending;
+      case AppleRechargeStage.credited:
+        return AppleRechargeUiStatus.successful;
+      case AppleRechargeStage.underReview:
+        return AppleRechargeUiStatus.underReview;
+      case AppleRechargeStage.refunded:
+        return AppleRechargeUiStatus.refunded;
+      case AppleRechargeStage.failed:
+        return AppleRechargeUiStatus.unsuccessful;
+      case AppleRechargeStage.cancelled:
+      case AppleRechargeStage.notStarted:
+        return AppleRechargeUiStatus.cancelled;
+    }
+  }
+
   bool get _isSupportedPlatform =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
 
@@ -241,8 +409,9 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     return null;
   }
 
-  /// UUID sent to Apple as `appAccountToken` so every transaction records
-  /// which Filmytell account paid. Deterministic, so it survives reinstalls.
+  /// Legacy `appAccountToken` derived locally by builds before the backend
+  /// issued tokens. New purchases use `POST api/apple-iap/account-token`;
+  /// this is kept only to attribute transactions made by older builds.
   static String accountTokenFor(int userId) =>
       '46494c4d-5459-4000-8000-${userId.toRadixString(16).padLeft(12, '0')}';
 
@@ -255,6 +424,12 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     }
     return int.tryParse(value.substring(prefix.length), radix: 16);
   }
+
+  /// The user a transaction's appAccountToken belongs to: a legacy derived
+  /// token, or a server-issued token obtained on this device. Null otherwise.
+  Future<int?> _ownerForToken(String? token) async =>
+      userIdFromAccountToken(token) ??
+      await _store.userIdForAccountToken(token);
 
   static Future<int?> _loadCurrentUserId() async =>
       (await LocalSharePreferences.localSharePreferences.getUser())?.id;
@@ -294,6 +469,7 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
       },
     );
     WidgetsBinding.instance.addObserver(this);
+    _sessionChanges.addListener(_onSessionChanged);
     try {
       _connectivitySubscription = _connectivityChanges().listen((results) {
         if (results.any((result) => result != ConnectivityResult.none)) {
@@ -319,12 +495,66 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     unawaited(recoverPendingTransactions(reason: 'resume'));
   }
 
-  /// The recharge screen shows messages itself while it is open.
-  void attachScreen() => _attachedScreens++;
+  /// Login, logout or account switch: never show (or keep working on behalf
+  /// of) the previous account's pending recharges, and re-check the new
+  /// account's own pending recharges now instead of after their wait
+  /// interval.
+  void _onSessionChanged() => unawaited(_rescopeToCurrentUser());
 
-  void detachScreen() {
-    if (_attachedScreens > 0) _attachedScreens--;
+  Future<void> _rescopeToCurrentUser() async {
+    final userId = await _currentUserId();
+    if (_disposed || userId == _scopedUserId) return; // e.g. profile refresh
+    AppleIapLog.event('ACCOUNT_CHANGED', {'signedIn': userId != null});
+    _scopedUserId = userId;
+    _visiblePending = const [];
+    _userAttempts = const [];
+    _pendingMessage = null;
+    if (!_isPurchasing) _phase = AppleIapPurchasePhase.idle;
+    notifyListeners();
+    final running = _recoveryRun;
+    if (running != null) await running;
+    if (_disposed) return;
+    await recoverPendingTransactions(reason: 'account_changed');
   }
+
+  /// The recharge screen shows messages itself while it is open. Pass the
+  /// screen's State as [owner]; the most recently attached screen owns
+  /// messages (see [isMessageOwner]).
+  ///
+  /// Opening a recharge screen never shows an earlier, unrelated payment
+  /// result: a message left unshown while no screen was open is dropped,
+  /// unless it confirms a credit (the customer has not been told yet). The
+  /// wallet history shows every attempt's current state instead.
+  void attachScreen([Object? owner]) {
+    final message = _pendingMessage;
+    if (_screens.isEmpty &&
+        !_isPurchasing &&
+        message != null &&
+        message.type != AppleIapDialogType.success &&
+        message.type != AppleIapDialogType.restored) {
+      _pendingMessage = null;
+    }
+    _screens.add(owner ?? Object());
+  }
+
+  void detachScreen([Object? owner]) {
+    if (_screens.isEmpty) return;
+    if (owner == null) {
+      _screens.removeLast();
+    } else {
+      _screens.remove(owner);
+    }
+    if (_pendingMessage != null && _screens.isNotEmpty) {
+      // Let the screen underneath show a message left unshown.
+      scheduleMicrotask(() {
+        if (!_disposed) notifyListeners();
+      });
+    }
+  }
+
+  /// True when [owner] is the recharge screen that should show messages.
+  bool isMessageOwner(Object owner) =>
+      _screens.isNotEmpty && identical(_screens.last, owner);
 
   Future<void> initialize() async {
     if (!_isSupportedPlatform) {
@@ -335,10 +565,18 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     await startMonitoring();
-    if (_initialized) {
+    // Opening the wallet / recharge screen re-checks unconfirmed payments
+    // now (like resume and reconnect), at most once per throttle window;
+    // within it, only the history is refreshed.
+    final now = _now();
+    final last = _lastScreenOpenRecovery;
+    if (last == null || now.difference(last) >= _resumeThrottle) {
+      _lastScreenOpenRecovery = now;
       unawaited(recoverPendingTransactions(reason: 'screen_open'));
-      return;
+    } else {
+      unawaited(_refreshVisiblePending().then((_) => notifyListeners()));
     }
+    if (_initialized) return;
     _initialized = true;
     await loadProducts();
   }
@@ -353,13 +591,10 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     try {
       _isAvailable = await _iap.isAvailable();
       if (!_isAvailable) {
+        // Shown inline by the recharge screen: opening it never pops up.
         _products = [];
-        _setMessage(
-          AppleIapDialogType.unavailable,
-          'Products unavailable',
-          'Apple purchases are not available on this device right now.',
-          notify: false,
-        );
+        _errorMessage =
+            'Apple purchases are not available on this device right now.';
         return;
       }
 
@@ -369,12 +604,6 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
         AppleIapLog.event('PRODUCTS_FAILED', {'code': response.error!.code});
         _products = [];
         _errorMessage = 'Unable to load wallet packages. Please try again.';
-        _setMessage(
-          AppleIapDialogType.unavailable,
-          'Products unavailable',
-          'Unable to load wallet packages. Please try again.',
-          notify: false,
-        );
         return;
       }
 
@@ -394,23 +623,13 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
       });
 
       if (_products.isEmpty) {
-        _setMessage(
-          AppleIapDialogType.unavailable,
-          'Products unavailable',
-          'Wallet credit packages are not configured for this Apple ID yet.',
-          notify: false,
-        );
+        _errorMessage =
+            'Wallet credit packages are not configured for this Apple ID yet.';
       }
     } catch (error) {
       AppleIapLog.event('PRODUCTS_FAILED', {'error': error.runtimeType});
       _errorMessage = 'Unable to load wallet packages. Please check your '
           'connection.';
-      _setMessage(
-        AppleIapDialogType.network,
-        'Network error',
-        'Unable to load wallet packages. Please check your connection.',
-        notify: false,
-      );
     } finally {
       _isLoadingProducts = false;
       notifyListeners();
@@ -445,28 +664,97 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
       _activeProductId = null;
       _phase = AppleIapPurchasePhase.failed;
       _setMessage(
-        AppleIapDialogType.failed,
+        AppleIapDialogType.notStarted,
         'Sign in required',
         'Please sign in to your Filmytell account before buying wallet credits.',
       );
       return;
     }
+
+    // As on Android: while an earlier Apple payment of this account is still
+    // being credited, do not take a second payment. Show that recharge's
+    // status instead (Check Recharge Status re-checks it).
+    final unresolved = (await _store.all())
+        .where((record) =>
+            (record.ownerUserId == null || record.ownerUserId == userId) &&
+            !record.requiresSupport)
+        .toList()
+      ..sort((a, b) => a.firstSeenAt.compareTo(b.firstSeenAt));
+    if (unresolved.isNotEmpty) {
+      AppleIapLog.event('PURCHASE_BLOCKED_PREVIOUS_PENDING', {
+        'productId': product.id,
+        'pending': unresolved.length,
+      });
+      _isPurchasing = false;
+      _activeProductId = null;
+      _phase = AppleIapPurchasePhase.verificationPending;
+      _setMessage(
+        AppleIapDialogType.verificationPending,
+        'Previous Recharge Pending',
+        'Your previous wallet payment is still being confirmed. Your wallet '
+            'will be updated automatically, so you do not need to pay again.',
+        reference: unresolved.first.transactionId,
+      );
+      unawaited(
+        recoverPendingTransactions(reason: 'previous_pending', force: true),
+      );
+      return;
+    }
+
+    // Proceed to Pay: record the attempt before anything else can fail, so
+    // it is visible (and recoverable) even if the app or network fails next.
+    final attempt = await _beginAttempt(userId: userId, product: product);
+
+    // The backend issues the appAccountToken that ties the Apple transaction
+    // to this account. Without it the purchase is not started: nothing is
+    // charged, and no unattributable transaction is created.
+    final String accountToken;
+    try {
+      accountToken = await _walletService.fetchAppleAccountToken();
+      await _store.rememberAccountToken(accountToken, userId);
+    } catch (error) {
+      AppleIapLog.event('ACCOUNT_TOKEN_FAILED', {
+        'productId': product.id,
+        'error': error is AppleIapAccountTokenException
+            ? error.reason
+            : error.runtimeType,
+      });
+      _isPurchasing = false;
+      _activeProductId = null;
+      _phase = AppleIapPurchasePhase.failed;
+      await _closeAttempt(attempt.localId, AppleRechargeStage.notStarted,
+          'account_token_unavailable');
+      _setMessage(
+        AppleIapDialogType.notStarted,
+        'Purchase could not start',
+        'We could not prepare your Apple purchase. You have not been '
+            'charged. Please check your connection and try again.',
+      );
+      return;
+    }
+
     _purchaseOwnerUserId = userId;
     AppleIapLog.event('PURCHASE_INITIATED', {'productId': product.id});
 
     try {
       final purchaseParam = PurchaseParam(
         productDetails: product,
-        applicationUserName: accountTokenFor(userId),
+        // Forwarded by in_app_purchase_storekit to StoreKit 2 as
+        // `.appAccountToken` (it is a UUID).
+        applicationUserName: accountToken,
       );
+      await _updateAttempt(attempt.localId,
+          (a) => a.copyWith(stage: AppleRechargeStage.purchasing));
       final launched = await _iap.buyConsumable(purchaseParam: purchaseParam);
       if (!launched) {
         AppleIapLog.event('PURCHASE_NOT_STARTED', {'productId': product.id});
         _isPurchasing = false;
         _activeProductId = null;
         _phase = AppleIapPurchasePhase.failed;
+        await _closeAttempt(
+            attempt.localId, AppleRechargeStage.notStarted, 'not_launched');
         _setMessage(
-          AppleIapDialogType.failed,
+          AppleIapDialogType.notStarted,
           'Purchase could not start',
           'Apple could not start this purchase. Please try again.',
         );
@@ -480,6 +768,10 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
         AppleIapLog.event('PURCHASE_BLOCKED_UNFINISHED', {
           'productId': product.id,
         });
+        // Nothing was charged for this attempt; the earlier payment is
+        // listed with its own transaction.
+        await _store.removeAttempt(attempt.localId);
+        await _refreshVisiblePending();
         _phase = AppleIapPurchasePhase.verificationPending;
         _setMessage(
           AppleIapDialogType.verificationPending,
@@ -498,18 +790,27 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
         'error': error is PlatformException ? error.code : error.runtimeType,
       });
       _phase = AppleIapPurchasePhase.failed;
+      await _closeAttempt(
+          attempt.localId, AppleRechargeStage.notStarted, 'start_failed');
       _setMessage(
-        AppleIapDialogType.failed,
+        AppleIapDialogType.notStarted,
         'Purchase failed',
         'Unable to start Apple purchase. Please try again.',
       );
     }
   }
 
-  /// "Restore Purchases": wallet credits are consumables, which Apple does
-  /// not restore. This checks for paid but unconfirmed transactions instead,
-  /// then runs StoreKit's restore for completeness.
-  Future<void> restorePurchases() async {
+  /// "Restore Purchases" (a manual extra, not the recovery path): wallet
+  /// credits are consumables, which Apple does not restore. This re-checks
+  /// paid but unconfirmed transactions, then runs StoreKit's restore.
+  Future<void> restorePurchases() =>
+      checkPendingTransactions(includeStoreKitRestore: true);
+
+  /// "Check Recharge Status" for every pending transaction: re-checks each
+  /// one with the backend now, ignoring backoff, and reports the outcome.
+  Future<void> checkPendingTransactions({
+    bool includeStoreKitRestore = false,
+  }) async {
     if (!_isSupportedPlatform || isBusy) return;
 
     _isRestoring = true;
@@ -520,25 +821,31 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
         reason: 'manual',
         force: true,
       );
-      try {
-        await _iap.restorePurchases();
-      } catch (error) {
-        AppleIapLog.event('RESTORE_FAILED', {'error': error.runtimeType});
+      if (includeStoreKitRestore) {
+        try {
+          await _iap.restorePurchases();
+        } catch (error) {
+          AppleIapLog.event('RESTORE_FAILED', {'error': error.runtimeType});
+        }
       }
       if (summary.credited > 0) return; // success message already delivered
+      final visible = _visiblePending;
       if (summary.requiresSupport > 0) {
+        final first = visible.where((r) => r.requiresSupport).firstOrNull;
         _setMessage(
           AppleIapDialogType.requiresSupport,
-          'Contact support',
+          'Payment Under Review',
           _supportText(),
+          reference: first?.transactionId,
           notify: false,
         );
       } else if (summary.pending > 0) {
         _setMessage(
           AppleIapDialogType.verificationPending,
-          'Payment being confirmed',
+          'Payment Confirmation Pending',
           'Your Apple payment is still being confirmed. We will keep trying '
               'automatically; please do not pay again.',
+          reference: visible.firstOrNull?.transactionId,
           notify: false,
         );
       } else {
@@ -555,6 +862,36 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// "Check Recharge Status" for one transaction (from the status dialog):
+  /// asks the backend now and returns the result without showing it, so the
+  /// open dialog can update in place.
+  Future<AppleIapUserMessage> checkTransaction(String transactionId) async {
+    final running = _recoveryRun;
+    if (running != null) await running;
+    final record = await _store.get(transactionId);
+    if (record == null) {
+      if (await _store.isCredited(transactionId)) {
+        return _creditedMessage(
+          transactionId: transactionId,
+          creditedAmount: null,
+          alreadyProcessed: false,
+          recovered: true,
+        );
+      }
+      return _pendingMessageFor(transactionId);
+    }
+    final outcome = await _processTransaction(
+      transactionId: transactionId,
+      productId: record.productId,
+      interactive: false,
+      showFailures: false,
+      quiet: true,
+      source: 'manual_check',
+    );
+    _scheduleRetry(await _store.all());
+    return outcome.message ?? _pendingMessageFor(transactionId);
+  }
+
   Future<void> _handlePurchaseUpdates(
     List<PurchaseDetails> purchases,
   ) async {
@@ -567,6 +904,8 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
           // Ask to Buy / deferred: Apple delivers the result later through the
           // listener (owner is carried by the account token), so the screen
           // is not kept busy in the meantime.
+          await _updateActiveAttempt(purchase.productID,
+              AppleRechargeStage.deferred, 'storekit_pending');
           _isPurchasing = false;
           _activeProductId = null;
           _phase = AppleIapPurchasePhase.pending;
@@ -586,6 +925,8 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
             'productId': purchase.productID,
             'code': purchase.error?.code,
           });
+          await _updateActiveAttempt(purchase.productID,
+              AppleRechargeStage.failed, 'storekit_error');
           _isPurchasing = false;
           _activeProductId = null;
           _phase = AppleIapPurchasePhase.failed;
@@ -602,6 +943,8 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
           AppleIapLog.event('PURCHASE_CANCELLED', {
             'productId': purchase.productID,
           });
+          await _updateActiveAttempt(purchase.productID,
+              AppleRechargeStage.cancelled, 'storekit_cancelled');
           _isPurchasing = false;
           _activeProductId = null;
           _phase = AppleIapPurchasePhase.cancelled;
@@ -660,14 +1003,22 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
       transactionId,
       purchase.verificationData.serverVerificationData,
     );
-    final tokenOwner = userIdFromAccountToken(_appAccountTokenOf(purchase));
+    final tokenOwner = await _ownerForToken(_appAccountTokenOf(purchase));
     await _store.upsert(
       transactionId: transactionId,
       productId: productId,
       ownerUserId: tokenOwner ?? (interactive ? _purchaseOwnerUserId : null),
       now: _now(),
+      environment: _environmentOf(purchase),
     );
-    await _verifyTransaction(
+    await _linkAttempt(
+      transactionId: transactionId,
+      productId: productId,
+      ownerUserId: tokenOwner ?? (interactive ? _purchaseOwnerUserId : null),
+      environment: _environmentOf(purchase),
+      interactive: interactive,
+    );
+    await _processTransaction(
       transactionId: transactionId,
       productId: productId,
       purchase: purchase,
@@ -694,7 +1045,14 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
       return Future.value(const AppleIapRecoverySummary());
     }
     final running = _recoveryRun;
-    if (running != null) return running;
+    if (running != null) {
+      if (!force) return running;
+      // A forced pass (manual check, blocked purchase) is never merged into
+      // a normal one, which honours backoff: run it once the current ends.
+      return running.then(
+        (_) => recoverPendingTransactions(reason: reason, force: true),
+      );
+    }
     final run = _runRecovery(reason: reason, force: force);
     _recoveryRun = run;
     return run.whenComplete(() => _recoveryRun = null);
@@ -709,6 +1067,7 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     try {
       AppleIapLog.event('RECOVERY_STARTED', {'reason': reason});
 
+      var unfinishedQueryOk = false;
       if (_isStoreKit2()) {
         try {
           for (final transaction in await _fetchUnfinished()) {
@@ -719,13 +1078,24 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
               'environment': _environmentOfJson(transaction.jsonRepresentation),
             });
             _rememberSignedTransaction(transaction.id, transaction.receiptData);
+            final owner = await _ownerForToken(transaction.appAccountToken);
             await _store.upsert(
               transactionId: transaction.id,
               productId: transaction.productId,
-              ownerUserId: userIdFromAccountToken(transaction.appAccountToken),
+              ownerUserId: owner,
               now: _now(),
+              environment:
+                  _environmentOfJson(transaction.jsonRepresentation),
+            );
+            await _linkAttempt(
+              transactionId: transaction.id,
+              productId: transaction.productId,
+              ownerUserId: owner,
+              environment: _environmentOfJson(transaction.jsonRepresentation),
+              interactive: false,
             );
           }
+          unfinishedQueryOk = true;
         } catch (error) {
           AppleIapLog.event('UNFINISHED_QUERY_FAILED', {
             'error': error.runtimeType,
@@ -734,7 +1104,8 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       final now = _now();
-      final retryAll = force || reason == 'launch';
+      final retryAll =
+        force || reason == 'launch' || reason == 'account_changed';
       final records = await _store.all();
       if (records.isNotEmpty) {
         _phase = AppleIapPurchasePhase.recovering;
@@ -742,16 +1113,20 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
       }
       for (final record in records) {
         if (!_isDue(record, now, reason: reason, retryAll: retryAll)) continue;
-        final ok = await _verifyTransaction(
+        final outcome = await _processTransaction(
           transactionId: record.transactionId,
           productId: record.productId,
           interactive: false,
           showFailures: false,
           source: 'recovery_$reason',
         );
-        if (ok) credited++;
+        if (outcome.kind == _OutcomeKind.credited && outcome.newCredit) {
+          credited++;
+        }
       }
 
+      _lastUnfinishedQueryOk = unfinishedQueryOk;
+      if (unfinishedQueryOk) await _resolveAttemptsWithoutPayment();
       final remaining = await _refreshVisiblePending();
       final summary = AppleIapRecoverySummary(
         credited: credited,
@@ -786,9 +1161,16 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     required bool retryAll,
   }) {
     if (retryAll || record.lastFailure == null) return true;
-    // Rejected transactions are retried only on launch or on request.
-    if (record.lastFailure == AppleIapFailureKind.rejected) return false;
-    if (reason == 'connectivity' || reason == 'resume') return true;
+    // Rejected, under-review and other-account transactions are re-checked
+    // only on launch or on request.
+    if (record.waitsForManualCheck) return false;
+    if (reason == 'connectivity' ||
+        reason == 'resume' ||
+        reason == 'screen_open') {
+      return true;
+    }
+    // Bounded: the backoff timer gives up after maxAutomaticAttempts.
+    if (record.attempts >= maxAutomaticAttempts) return false;
     final next = record.nextAttemptAt;
     return next == null || !next.isAfter(now);
   }
@@ -799,7 +1181,8 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     if (!_monitoring || _disposed) return;
     DateTime? earliest;
     for (final record in records) {
-      if (record.lastFailure == AppleIapFailureKind.rejected) continue;
+      if (record.waitsForManualCheck) continue;
+      if (record.attempts >= maxAutomaticAttempts) continue;
       final next = record.nextAttemptAt;
       if (next == null) continue;
       if (earliest == null || next.isBefore(earliest)) earliest = next;
@@ -815,10 +1198,12 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<List<AppleIapPendingTransaction>> _refreshVisiblePending() async {
     final userId = await _currentUserId();
+    _scopedUserId = userId;
     final all = await _store.all();
     _visiblePending = List.unmodifiable(all.where(
       (record) => record.ownerUserId == null || record.ownerUserId == userId,
     ));
+    await _syncAttempts(userId, all);
     return _visiblePending;
   }
 
@@ -826,15 +1211,22 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
   // Verification and completion
   // ---------------------------------------------------------------------------
 
-  /// Verifies one transaction with the backend and finishes it only after the
-  /// credit is confirmed. Returns true when the transaction was credited now.
-  Future<bool> _verifyTransaction({
+  /// Confirms one transaction with the backend and finishes it only when the
+  /// backend reports `walletCreditStatus == CREDITED`.
+  ///
+  /// A transaction delivered by StoreKit with its JWS ([purchase] given) is
+  /// sent to `POST api/apple/verify`. A pending one being recovered is looked
+  /// up with `GET api/apple-iap/transactions/{id}`; `CREDIT_PENDING` asks for
+  /// `POST .../retry`, and an unknown transaction (404) is verified if its
+  /// JWS is available. [quiet] returns the message instead of showing it.
+  Future<_Outcome> _processTransaction({
     required String transactionId,
     required String productId,
     required bool interactive,
     required bool showFailures,
     required String source,
     PurchaseDetails? purchase,
+    bool quiet = false,
   }) async {
     if (await _store.isCredited(transactionId)) {
       // The backend already confirmed this credit but the app stopped before
@@ -844,17 +1236,30 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
         'productId': productId,
         'source': source,
       });
+      // A redelivery re-adds the pending record before reaching here: drop
+      // it again, or it would be listed (and block recharges) forever.
+      await _store.markCredited(transactionId, now: _now());
+      await _refreshVisiblePending();
       await _finish(transactionId, productId, purchase);
       if (interactive) {
         _isPurchasing = false;
         _activeProductId = null;
         notifyListeners();
       }
-      return false;
+      return _Outcome(
+        _OutcomeKind.credited,
+        message: _creditedMessage(
+          transactionId: transactionId,
+          creditedAmount: null,
+          alreadyProcessed: true,
+          recovered: true,
+        ),
+      );
     }
-    if (!_verificationInProgress.add(transactionId)) return false;
+    if (!_verificationInProgress.add(transactionId)) {
+      return const _Outcome(_OutcomeKind.skipped);
+    }
 
-    final walletAmount = _walletAmountFor(productId);
     var record = await _store.get(transactionId) ??
         await _store.upsert(
           transactionId: transactionId,
@@ -865,16 +1270,18 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
       final userId = await _currentUserId();
       if (userId == null) {
         await _deferForOwner(record, 'no_user');
-        return false;
+        return const _Outcome(_OutcomeKind.deferred);
       }
       if (record.ownerUserId != null && record.ownerUserId != userId) {
         // Never credit a payment to whoever happens to be signed in.
         await _deferForOwner(record, 'owner_mismatch');
-        return false;
+        return const _Outcome(_OutcomeKind.deferred);
       }
       if (record.ownerUserId == null) {
-        // Purchases made before account tokens were added carry no owner.
-        // Bind them to the first account that verifies them on this device.
+        // Purchases whose token this device cannot attribute (older builds
+        // without a token, or a reinstall). Bound to the first account that
+        // checks them here; the backend still enforces the token's owner
+        // (HTTP 403 for another account).
         AppleIapLog.event('OWNER_BOUND', {
           'transactionId': transactionId,
           'ownerSource': 'signed_in_user',
@@ -889,107 +1296,85 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
       if (interactive) {
         _setMessage(
           AppleIapDialogType.verification,
-          'Verifying purchase',
+          'Confirming Your Payment',
           'Your Apple purchase is being verified securely.',
         );
       } else {
         notifyListeners();
       }
 
-      final signedTransaction = _signedTransactions[transactionId];
-      AppleIapLog.event('VERIFY_REQUEST', {
-        'transactionId': transactionId,
-        'productId': productId,
-        'attempt': record.attempts,
-        'source': source,
-        'signedTransaction': signedTransaction != null,
-      });
-      // The backend verifies the purchase with Apple; the legacy app receipt
-      // is what the current backend contract accepts.
-      final receiptData = await _receiptService.loadBase64AppReceipt();
-      final result = await _walletService.verifyAppleIapPurchase(
-        productId: productId,
+      final result = await _askBackend(
         transactionId: transactionId,
-        walletAmount: walletAmount,
-        receiptData: receiptData,
-        signedTransactionInfo: signedTransaction,
-      );
-      AppleIapLog.event('VERIFY_RESPONSE', {
-        'transactionId': transactionId,
-        'result': result.alreadyProcessed ? 'already_credited' : 'credited',
-        'creditedAmount': result.creditedAmount,
-      });
-
-      await _store.markCredited(transactionId, now: _now());
-      _signedTransactions.remove(transactionId);
-      AppleIapLog.event('WALLET_CREDIT_CONFIRMED', {
-        'transactionId': transactionId,
-        'productId': productId,
-      });
-      await _finish(transactionId, productId, purchase);
-
-      if (interactive) {
-        _isPurchasing = false;
-        _activeProductId = null;
-      }
-      _phase = AppleIapPurchasePhase.credited;
-      final creditedAmount = result.creditedAmount;
-      final recovered = !interactive;
-      final String title;
-      final String text;
-      if (result.alreadyProcessed) {
-        // Idempotent replay: say so, rather than announcing a new credit.
-        title = 'Payment Already Added';
-        text = 'This Apple payment was already added to your wallet. '
-            'You have not been charged again.';
-      } else {
-        title = recovered ? 'Payment Confirmed' : 'Wallet Recharge Successful';
-        text = creditedAmount == null
-            ? 'Your wallet has been recharged. Your updated balance is shown '
-                'in your wallet.'
-            : '₹${creditedAmount.toStringAsFixed(2)} has been added '
-                'to your wallet.';
-      }
-      _deliver(
-        AppleIapUserMessage(
-          type: recovered
-              ? AppleIapDialogType.restored
-              : AppleIapDialogType.success,
-          title: title,
-          message: text,
-          // Without the backend's credited amount (or for a replay) the
-          // summary dialog is not shown, so no amount is invented.
-          requestedAmount: result.alreadyProcessed || creditedAmount == null
-              ? null
-              : result.requestedAmount ?? walletAmount.toDouble(),
-          creditedAmount: result.alreadyProcessed ? null : creditedAmount,
-          deductionAmount: result.deductionAmount,
-          deductionPercentage: result.deductionPercentage,
-          deductionReason: result.deductionReason,
-          operatingSystem: result.operatingSystem,
-          paymentGateway: result.paymentGateway,
-          settlementType: result.settlementType,
-        ),
+        productId: productId,
+        fresh: purchase != null,
         interactive: interactive,
+        attempt: record.attempts,
+        source: source,
+        environment: record.environment,
       );
-      return true;
+      AppleIapLog.event('CREDIT_STATUS', {
+        'transactionId': transactionId,
+        'walletCreditStatus': result.rawStatus ?? '(absent)',
+        'status': result.status?.name,
+        'paymentStatus': result.paymentStatus ?? '(absent)',
+        'duplicate': result.alreadyProcessed,
+        'creditedAmount': result.creditedAmount,
+        'walletHistoryId': result.walletHistoryId,
+      });
+
+      switch (result.status) {
+        case AppleIapCreditStatus.credited:
+          return await _onCredited(
+            record: record,
+            result: result,
+            purchase: purchase,
+            interactive: interactive,
+            quiet: quiet,
+          );
+        case AppleIapCreditStatus.manualReview:
+        case AppleIapCreditStatus.notCredited:
+        case AppleIapCreditStatus.refunded:
+        case AppleIapCreditStatus.revoked:
+          // REFUNDED / REVOKED override any earlier credit: never finished
+          // as a success here; the backend and support resolve it.
+          record = record.copyWith(
+            lastFailure: AppleIapFailureKind.underReview,
+            // `<status>:<walletCreditStatus>`, e.g. `refunded:NOT_CREDITED`.
+            lastReason: '${result.status!.name}:${result.rawStatus ?? ''}',
+            clearNextAttempt: true,
+          );
+          await _store.update(record);
+          return await _notCredited(record, interactive, showFailures, quiet);
+        case AppleIapCreditStatus.creditPending:
+        case AppleIapCreditStatus.unknown:
+        case null:
+          record = _withBackoff(
+            record,
+            AppleIapFailureKind.creditPending,
+            result.rawStatus ?? 'status_absent',
+          );
+          await _store.update(record);
+          return await _notCredited(record, interactive, showFailures, quiet);
+      }
     } catch (error) {
       final failure = _classify(error);
-      final now = _now();
-      if (failure.kind == AppleIapFailureKind.rejected) {
-        record = record.copyWith(
-          rejections: record.rejections + 1,
-          lastFailure: failure.kind,
-          lastReason: failure.reason,
-          clearNextAttempt: true,
-        );
-      } else {
-        final step = (record.attempts - 1).clamp(0, retryBackoff.length - 1);
-        record = record.copyWith(
-          lastFailure: failure.kind,
-          lastReason: failure.reason,
-          nextAttemptAt: now.add(retryBackoff[step]),
-        );
+      switch (failure.kind) {
+        case AppleIapFailureKind.rejected:
+          record = record.copyWith(
+            rejections: record.rejections + 1,
+            lastFailure: failure.kind,
+            lastReason: failure.reason,
+            clearNextAttempt: true,
+          );
+        case AppleIapFailureKind.forbidden:
+          // Another account's transaction: never credited here.
+          record = record.copyWith(
+            lastFailure: failure.kind,
+            lastReason: failure.reason,
+            clearNextAttempt: true,
+          );
+        default:
+          record = _withBackoff(record, failure.kind, failure.reason);
       }
       await _store.update(record);
       AppleIapLog.event('VERIFY_FAILED', {
@@ -1001,35 +1386,8 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
         'rejections': record.rejections,
         'nextAttemptAt': record.nextAttemptAt?.toIso8601String(),
       });
-
-      if (interactive) {
-        _isPurchasing = false;
-        _activeProductId = null;
-      }
-      _phase = record.requiresSupport
-          ? AppleIapPurchasePhase.requiresSupport
-          : AppleIapPurchasePhase.verificationPending;
-      if (showFailures) {
-        if (record.requiresSupport) {
-          _setMessage(
-            AppleIapDialogType.requiresSupport,
-            'Contact support',
-            _supportText(),
-          );
-        } else {
-          _setMessage(
-            failure.kind == AppleIapFailureKind.transient
-                ? AppleIapDialogType.network
-                : AppleIapDialogType.verificationPending,
-            'Payment received, confirmation pending',
-            'Apple has taken your payment, but we could not confirm it with '
-                'Filmytell yet. Your wallet will be credited automatically '
-                'once it is confirmed; please do not pay again.',
-          );
-        }
-      }
-      _scheduleRetry(await _store.all());
-      return false;
+      return _notCredited(record, interactive, showFailures, quiet,
+          network: failure.kind == AppleIapFailureKind.transient);
     } finally {
       _verificationInProgress.remove(transactionId);
       _isVerifying = false;
@@ -1038,10 +1396,273 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  /// One backend round for a transaction; see [_processTransaction].
+  Future<AppleIapWalletVerificationResult> _askBackend({
+    required String transactionId,
+    required String productId,
+    required bool fresh,
+    required bool interactive,
+    required int attempt,
+    required String source,
+    String? environment,
+  }) async {
+    final signedTransaction = _signedTransactions[transactionId];
+
+    Future<AppleIapWalletVerificationResult> verify() async {
+      // The JWS is what the backend verifies; the legacy app receipt is sent
+      // only without one (the backend reads `verificationData` as the
+      // receipt when no signed evidence is supplied). Refreshing the receipt
+      // can show an Apple ID prompt, so it is refreshed only for a live
+      // purchase that has no JWS (StoreKit 1).
+      String? receipt;
+      if (signedTransaction == null) {
+        receipt = await _receiptService.loadExistingBase64AppReceipt();
+      }
+      if (receipt == null && signedTransaction == null && interactive) {
+        try {
+          receipt = await _receiptService.loadBase64AppReceipt();
+        } catch (_) {
+          receipt = null;
+        }
+      }
+      if (signedTransaction == null && receipt == null) {
+        throw const AppleIapVerificationException(
+          'No StoreKit verification data available',
+          reason: 'verification_data_unavailable',
+          isTransient: true,
+        );
+      }
+      AppleIapLog.event('VERIFY_REQUEST', {
+        'transactionId': transactionId,
+        'productId': productId,
+        'attempt': attempt,
+        'source': source,
+        'signedTransaction': signedTransaction != null,
+        'receipt': receipt != null,
+      });
+      final result = await _walletService.verifyAppleIapPurchase(
+        productId: productId,
+        transactionId: transactionId,
+        signedTransactionInfo: signedTransaction,
+        receiptData: receipt,
+      );
+      if (result.status != null) return result;
+      // No walletCreditStatus in the verify response: ask for it.
+      try {
+        final status =
+            await _walletService.getAppleIapTransactionStatus(transactionId);
+        return status.status == null ? result : status;
+      } on AppleIapVerificationException catch (error) {
+        if (error.isNotFound) return result;
+        rethrow;
+      }
+    }
+
+    if (fresh && (signedTransaction != null || interactive)) {
+      return verify();
+    }
+
+    AppleIapLog.event('STATUS_REQUEST', {
+      'transactionId': transactionId,
+      'attempt': attempt,
+      'source': source,
+    });
+    AppleIapWalletVerificationResult result;
+    try {
+      result = await _walletService.getAppleIapTransactionStatus(transactionId);
+    } on AppleIapVerificationException catch (error) {
+      if (!error.isNotFound) rethrow;
+      // Unknown to the backend: it never received the transaction. Send the
+      // signed proof when this device still has it; otherwise the retry
+      // route looks the transaction up with Apple (ownership is checked
+      // against the account token).
+      if (signedTransaction != null) return verify();
+      AppleIapLog.event('RETRY_REQUEST', {
+        'transactionId': transactionId,
+        'attempt': attempt,
+        'reason': 'unknown_to_backend',
+      });
+      return _walletService.retryAppleIapTransaction(
+        transactionId,
+        environment: environment,
+      );
+    }
+    if (result.status == AppleIapCreditStatus.creditPending) {
+      AppleIapLog.event('RETRY_REQUEST', {
+        'transactionId': transactionId,
+        'attempt': attempt,
+      });
+      final retried = await _walletService.retryAppleIapTransaction(
+        transactionId,
+        environment: environment,
+      );
+      if (retried.status != null) result = retried;
+    }
+    return result;
+  }
+
+  Future<_Outcome> _onCredited({
+    required AppleIapPendingTransaction record,
+    required AppleIapWalletVerificationResult result,
+    required PurchaseDetails? purchase,
+    required bool interactive,
+    required bool quiet,
+  }) async {
+    final transactionId = record.transactionId;
+    await _store.markCredited(transactionId, now: _now());
+    await _markAttemptCredited(
+      transactionId,
+      creditedAmount: result.creditedAmount,
+      walletHistoryId: result.walletHistoryId,
+    );
+    _signedTransactions.remove(transactionId);
+    AppleIapLog.event('WALLET_CREDIT_CONFIRMED', {
+      'transactionId': transactionId,
+      'productId': record.productId,
+    });
+    await _finish(transactionId, record.productId, purchase);
+
+    if (interactive) {
+      _isPurchasing = false;
+      _activeProductId = null;
+    }
+    _phase = AppleIapPurchasePhase.credited;
+    final message = _creditedMessage(
+      transactionId: transactionId,
+      creditedAmount: result.creditedAmount,
+      alreadyProcessed: result.alreadyProcessed,
+      recovered: !interactive,
+    );
+    if (quiet) {
+      onWalletCredited?.call();
+    } else {
+      _deliver(message, interactive: interactive);
+    }
+    // Counted (and announced) whenever the backend confirms the credit in
+    // this call, including `duplicate: true`: this device had not confirmed
+    // it yet, so the customer has not been told.
+    return _Outcome(
+      _OutcomeKind.credited,
+      message: message,
+      newCredit: true,
+    );
+  }
+
+  AppleIapPendingTransaction _withBackoff(
+    AppleIapPendingTransaction record,
+    AppleIapFailureKind kind,
+    String reason,
+  ) {
+    final step = (record.attempts - 1).clamp(0, retryBackoff.length - 1);
+    return record.copyWith(
+      lastFailure: kind,
+      lastReason: reason,
+      nextAttemptAt: _now().add(retryBackoff[step]),
+    );
+  }
+
+  Future<_Outcome> _notCredited(
+    AppleIapPendingTransaction record,
+    bool interactive,
+    bool showFailures,
+    bool quiet, {
+    bool network = false,
+  }) async {
+    if (interactive) {
+      _isPurchasing = false;
+      _activeProductId = null;
+    }
+    final review = record.requiresSupport;
+    _phase = review
+        ? AppleIapPurchasePhase.requiresSupport
+        : AppleIapPurchasePhase.verificationPending;
+    final message = review
+        ? _reviewMessageFor(record.transactionId)
+        : _pendingMessageFor(record.transactionId, network: network);
+    if (showFailures && !quiet) {
+      _setMessage(
+        message.type,
+        message.title,
+        message.message,
+        reference: message.reference,
+        notice: message.notice,
+      );
+    }
+    _scheduleRetry(await _store.all());
+    return _Outcome(
+      review ? _OutcomeKind.underReview : _OutcomeKind.pending,
+      message: message,
+    );
+  }
+
+  AppleIapUserMessage _creditedMessage({
+    required String transactionId,
+    required double? creditedAmount,
+    required bool alreadyProcessed,
+    required bool recovered,
+  }) {
+    final String title;
+    final String text;
+    if (alreadyProcessed) {
+      // Idempotent replay: say so, rather than announcing a new credit.
+      title = 'Payment Already Added';
+      text = 'This Apple payment was already added to your wallet. '
+          'You have not been charged again.';
+    } else {
+      title = recovered ? 'Payment Confirmed' : 'Wallet Recharge Successful';
+      text = creditedAmount == null
+          ? 'Your wallet has been recharged. Your updated balance is shown '
+              'in your wallet.'
+          : '\u20B9${creditedAmount.toStringAsFixed(2)} has been added '
+              'to your wallet.';
+    }
+    return AppleIapUserMessage(
+      type:
+          recovered ? AppleIapDialogType.restored : AppleIapDialogType.success,
+      title: title,
+      message: text,
+      // Only what the backend reported; never the pack price.
+      creditedAmount: alreadyProcessed ? null : creditedAmount,
+      reference: transactionId,
+      alreadyProcessed: alreadyProcessed,
+    );
+  }
+
+  AppleIapUserMessage _pendingMessageFor(
+    String transactionId, {
+    bool network = false,
+    String? notice,
+  }) =>
+      AppleIapUserMessage(
+        notice: notice ?? (network ? 'timeout' : null),
+        type: network
+            ? AppleIapDialogType.network
+            : AppleIapDialogType.verificationPending,
+        title: 'Payment Confirmation Pending',
+        message: 'Apple has taken your payment, but we could not confirm it '
+            'with Filmytell yet. Your wallet will be credited automatically '
+            'once it is confirmed; please do not pay again.',
+        reference: transactionId,
+      );
+
+  AppleIapUserMessage _reviewMessageFor(String transactionId) =>
+      AppleIapUserMessage(
+        type: AppleIapDialogType.requiresSupport,
+        title: 'Payment Under Review',
+        message: 'We could not confirm your Apple payment automatically. '
+            'Please contact Filmytell support with reference $transactionId. '
+            'Please do not pay again for the same pack.',
+        reference: transactionId,
+      );
+
   Future<void> _deferForOwner(
     AppleIapPendingTransaction record,
     String reason,
   ) async {
+    if (_activeProductId == record.productId) {
+      _isPurchasing = false;
+      _activeProductId = null;
+    }
     await _store.update(record.copyWith(
       lastFailure: AppleIapFailureKind.waitingForOwner,
       lastReason: reason,
@@ -1099,6 +1720,12 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
 
   _Failure _classify(Object error) {
     if (error is AppleIapVerificationException) {
+      if (error.isForbidden) {
+        return _Failure(AppleIapFailureKind.forbidden, error.reason);
+      }
+      if (error.isNotFound) {
+        return _Failure(AppleIapFailureKind.creditPending, error.reason);
+      }
       return _Failure(
         error.isTransient
             ? AppleIapFailureKind.transient
@@ -1111,10 +1738,6 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     }
     if (error is SocketException || error is http.ClientException) {
       return const _Failure(AppleIapFailureKind.transient, 'network');
-    }
-    if (error is FormatException) {
-      return const _Failure(
-          AppleIapFailureKind.transient, 'receipt_unavailable');
     }
     if (error is PlatformException) {
       return _Failure(AppleIapFailureKind.transient, 'storekit_${error.code}');
@@ -1135,19 +1758,14 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _deliver(AppleIapUserMessage message, {required bool interactive}) {
-    if (interactive || _attachedScreens > 0) {
+    if (interactive || _screens.isNotEmpty) {
       _setMessage(
         message.type,
         message.title,
         message.message,
-        requestedAmount: message.requestedAmount,
         creditedAmount: message.creditedAmount,
-        deductionAmount: message.deductionAmount,
-        deductionPercentage: message.deductionPercentage,
-        deductionReason: message.deductionReason,
-        operatingSystem: message.operatingSystem,
-        paymentGateway: message.paymentGateway,
-        settlementType: message.settlementType,
+        reference: message.reference,
+        alreadyProcessed: message.alreadyProcessed,
       );
       return;
     }
@@ -1187,6 +1805,342 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     return null;
   }
 
+  // ---------------------------------------------------------------------------
+  // Recharge attempts (wallet history)
+  // ---------------------------------------------------------------------------
+
+  Future<AppleRechargeAttempt> _beginAttempt({
+    required int userId,
+    required ProductDetails product,
+  }) async {
+    final now = _now();
+    final random = Random.secure();
+    final suffix = List.generate(
+        6, (_) => random.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+    final attempt = AppleRechargeAttempt(
+      localId: 'apl_${now.millisecondsSinceEpoch}_$suffix',
+      userId: userId,
+      productId: product.id,
+      walletAmount: _walletAmountFor(product.id),
+      displayPrice: product.price,
+      currencyCode: product.currencyCode,
+      createdAt: now,
+      updatedAt: now,
+      stage: AppleRechargeStage.initiated,
+      reason: 'initiated',
+    );
+    await _store.saveAttempt(attempt);
+    _activeAttemptId = attempt.localId;
+    AppleIapLog.event('ATTEMPT_CREATED', {
+      'localId': attempt.localId,
+      'productId': product.id,
+    });
+    await _refreshVisiblePending();
+    notifyListeners();
+    return attempt;
+  }
+
+  Future<void> _updateAttempt(
+    String localId,
+    AppleRechargeAttempt Function(AppleRechargeAttempt attempt) change,
+  ) async {
+    final attempt = await _store.attempt(localId);
+    if (attempt == null) return;
+    await _store.saveAttempt(change(attempt).copyWith(updatedAt: _now()));
+    await _refreshVisiblePending();
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> _closeAttempt(
+    String localId,
+    AppleRechargeStage stage,
+    String reason,
+  ) async {
+    if (_activeAttemptId == localId) _activeAttemptId = null;
+    await _updateAttempt(localId, (a) {
+      if (a.hasTransaction || a.isClosed) return a; // a payment exists
+      return a.copyWith(stage: stage, reason: reason);
+    });
+    AppleIapLog.event('ATTEMPT_CLOSED', {'localId': localId, 'stage': stage});
+  }
+
+  /// A StoreKit result without a transaction (pending, error, cancel) for
+  /// the attempt whose sheet this session opened.
+  Future<void> _updateActiveAttempt(
+    String productId,
+    AppleRechargeStage stage,
+    String reason,
+  ) async {
+    final localId = _activeAttemptId;
+    if (localId == null) return;
+    final attempt = await _store.attempt(localId);
+    if (attempt == null ||
+        attempt.productId != productId ||
+        attempt.hasTransaction) {
+      return;
+    }
+    if (stage != AppleRechargeStage.deferred) _activeAttemptId = null;
+    await _updateAttempt(
+        localId, (a) => a.copyWith(stage: stage, reason: reason));
+  }
+
+  /// Ties a paid Apple transaction to its attempt: the attempt whose sheet
+  /// this session opened, else the owner's latest open attempt for the same
+  /// product. A transaction without one gets its own attempt in
+  /// [_syncAttempts].
+  Future<void> _linkAttempt({
+    required String transactionId,
+    required String productId,
+    required int? ownerUserId,
+    required String? environment,
+    required bool interactive,
+  }) async {
+    if (await _store.attemptForTransaction(transactionId) != null) return;
+    AppleRechargeAttempt? target;
+    final activeId = _activeAttemptId;
+    if (interactive && activeId != null) {
+      final active = await _store.attempt(activeId);
+      if (active != null &&
+          active.productId == productId &&
+          !active.hasTransaction) {
+        target = active;
+      }
+    }
+    if (target == null && ownerUserId != null) {
+      for (final attempt in await _store.attempts()) {
+        if (attempt.userId == ownerUserId &&
+            attempt.productId == productId &&
+            !attempt.hasTransaction &&
+            (attempt.stage == AppleRechargeStage.initiated ||
+                attempt.stage == AppleRechargeStage.purchasing ||
+                attempt.stage == AppleRechargeStage.deferred)) {
+          target = attempt;
+          break;
+        }
+      }
+    }
+    if (target == null) return;
+    if (_activeAttemptId == target.localId) _activeAttemptId = null;
+    await _store.saveAttempt(target.copyWith(
+      stage: AppleRechargeStage.paid,
+      transactionId: transactionId,
+      environment: environment,
+      updatedAt: _now(),
+      reason: 'apple_paid',
+    ));
+    AppleIapLog.event('ATTEMPT_LINKED', {
+      'localId': target.localId,
+      'transactionId': transactionId,
+    });
+  }
+
+  Future<void> _markAttemptCredited(
+    String transactionId, {
+    double? creditedAmount,
+    int? walletHistoryId,
+  }) async {
+    final attempt = await _store.attemptForTransaction(transactionId);
+    if (attempt == null) return;
+    await _store.saveAttempt(attempt.copyWith(
+      stage: AppleRechargeStage.credited,
+      creditedAmount: creditedAmount,
+      walletHistoryId: walletHistoryId,
+      updatedAt: _now(),
+      reason: 'credited',
+    ));
+  }
+
+  /// After a successful `Transaction.unfinished` query, an attempt that
+  /// never received an Apple transaction has no payment: wallet purchases
+  /// are never finished before their credit, so a completed payment would
+  /// have been in that list. Closed as "not started" (nothing charged).
+  Future<void> _resolveAttemptsWithoutPayment() async {
+    for (final attempt in await _store.attempts()) {
+      if (attempt.hasTransaction) continue;
+      if (attempt.stage != AppleRechargeStage.initiated &&
+          attempt.stage != AppleRechargeStage.purchasing) {
+        continue;
+      }
+      if (_isPurchasing && attempt.localId == _activeAttemptId) continue;
+      await _store.saveAttempt(attempt.copyWith(
+        stage: AppleRechargeStage.notStarted,
+        updatedAt: _now(),
+        reason: 'no_storekit_transaction',
+      ));
+      AppleIapLog.event('ATTEMPT_NO_PAYMENT', {'localId': attempt.localId});
+    }
+  }
+
+  static bool _isRefundClosed(AppleIapPendingTransaction record) {
+    final reason = record.lastReason ?? '';
+    return (reason.startsWith('refunded:') || reason.startsWith('revoked:')) &&
+        reason.endsWith(':NOT_CREDITED');
+  }
+
+  /// Mirrors each linked attempt's stage from its transaction, gives every
+  /// owned pending transaction an attempt, prunes old closed attempts, and
+  /// scopes the visible history to [userId].
+  Future<void> _syncAttempts(
+    int? userId,
+    List<AppleIapPendingTransaction> pending,
+  ) async {
+    final now = _now();
+    final byTransaction = {
+      for (final record in pending) record.transactionId: record,
+    };
+    var attempts = await _store.attempts();
+    final linked = {
+      for (final attempt in attempts)
+        if (attempt.hasTransaction) attempt.transactionId!,
+    };
+    for (final record in pending) {
+      final owner = record.ownerUserId;
+      if (owner == null || linked.contains(record.transactionId)) continue;
+      await _store.saveAttempt(AppleRechargeAttempt(
+        localId: 'apl_tx_${record.transactionId}',
+        userId: owner,
+        productId: record.productId,
+        walletAmount: _walletAmountFor(record.productId),
+        createdAt: record.firstSeenAt,
+        updatedAt: now,
+        stage: AppleRechargeStage.paid,
+        transactionId: record.transactionId,
+        environment: record.environment,
+        reason: 'recovered',
+      ));
+    }
+    attempts = await _store.attempts();
+    for (final attempt in attempts) {
+      if (attempt.isClosed) {
+        final keepFor = attempt.stage == AppleRechargeStage.credited
+            ? closedCreditedRetention
+            : closedHistoryRetention;
+        if (now.difference(attempt.updatedAt) > keepFor) {
+          await _store.removeAttempt(attempt.localId);
+        }
+        continue;
+      }
+      final transactionId = attempt.transactionId;
+      if (transactionId == null) continue;
+      AppleRechargeStage? stage;
+      if (await _store.isCredited(transactionId)) {
+        stage = AppleRechargeStage.credited;
+      } else {
+        final record = byTransaction[transactionId];
+        if (record != null) {
+          stage = !record.requiresSupport
+              ? AppleRechargeStage.paid
+              : _isRefundClosed(record)
+                  ? AppleRechargeStage.refunded
+                  : AppleRechargeStage.underReview;
+        }
+      }
+      if (stage != null && stage != attempt.stage) {
+        await _store.saveAttempt(attempt.copyWith(
+          stage: stage,
+          updatedAt: now,
+          reason: stage.name,
+        ));
+      }
+    }
+    _userAttempts = userId == null
+        ? const []
+        : List.unmodifiable(
+            (await _store.attempts()).where((a) => a.userId == userId));
+  }
+
+  /// "Check Payment Status" for one recharge attempt: only that attempt is
+  /// checked, concurrent taps share one request, and a new purchase is
+  /// never started. Returns null when there is nothing to report (another
+  /// account is now signed in, or the attempt is gone).
+  Future<AppleIapUserMessage?> checkAttempt(String localId) {
+    final running = _attemptChecks[localId];
+    if (running != null) return running;
+    final check = _checkAttempt(localId).whenComplete(() {
+      _attemptChecks.remove(localId);
+      if (!_disposed) notifyListeners();
+    });
+    _attemptChecks[localId] = check;
+    notifyListeners();
+    return check;
+  }
+
+  Future<AppleIapUserMessage?> _checkAttempt(String localId) async {
+    final userId = await _currentUserId();
+    var attempt = await _store.attempt(localId);
+    if (attempt == null || userId == null || attempt.userId != userId) {
+      return null;
+    }
+    if (!await _isOnline()) {
+      final transactionId = attempt.transactionId;
+      return transactionId != null
+          ? _pendingMessageFor(transactionId, notice: 'no_internet')
+          : _interruptedMessage(attempt.localId, notice: 'no_internet');
+    }
+    await _store.saveAttempt(attempt.copyWith(
+      lastCheckedAt: _now(),
+      checks: attempt.checks + 1,
+    ));
+    AppleIapLog.event('ATTEMPT_CHECK', {
+      'localId': localId,
+      'transactionId': attempt.transactionId ?? '(none)',
+    });
+
+    if (!attempt.hasTransaction) {
+      // No Apple transaction ID: ask StoreKit first (never the status API
+      // with an empty ID). A paid purchase is linked by this recovery.
+      await recoverPendingTransactions(reason: 'manual', force: true);
+      attempt = await _store.attempt(localId);
+      if (attempt == null) return null;
+      if (!attempt.hasTransaction) {
+        if (attempt.stage == AppleRechargeStage.deferred) {
+          return const AppleIapUserMessage(
+            type: AppleIapDialogType.pending,
+            title: 'Purchase pending',
+            message: 'Apple is still processing this purchase. Your wallet '
+                'will be credited once Apple approves it.',
+          );
+        }
+        if (attempt.stage == AppleRechargeStage.notStarted &&
+            _lastUnfinishedQueryOk) {
+          return const AppleIapUserMessage(
+            type: AppleIapDialogType.cancelled,
+            title: 'Payment not completed',
+            message: 'No completed Apple payment was found for this recharge.',
+            notice: 'no_payment_found',
+          );
+        }
+        return _interruptedMessage(attempt.localId, notice: 'timeout');
+      }
+    }
+    final message = await checkTransaction(attempt.transactionId!);
+    await _refreshVisiblePending();
+    return message;
+  }
+
+  AppleIapUserMessage _interruptedMessage(String localId, {String? notice}) =>
+      AppleIapUserMessage(
+        type: AppleIapDialogType.network,
+        title: 'Payment Interrupted',
+        message: 'Your recharge was interrupted. It is saved and will be '
+            'checked again.',
+        reference: localId,
+        notice: notice,
+      );
+
+  /// Dismisses an attempt that never received an Apple transaction (for
+  /// example the app closed on the Apple sheet). A late Apple payment is
+  /// still delivered by StoreKit and gets its own history entry.
+  Future<void> dismissAttempt(String localId) async {
+    final userId = await _currentUserId();
+    final attempt = await _store.attempt(localId);
+    if (attempt == null || attempt.userId != userId) return;
+    if (attempt.hasTransaction || attempt.isClosed) return;
+    if (_attemptBusy(attempt)) return;
+    await _closeAttempt(
+        localId, AppleRechargeStage.cancelled, 'dismissed_not_started');
+  }
+
   void consumeMessage() {
     _pendingMessage = null;
   }
@@ -1203,36 +2157,37 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     String title,
     String message, {
     bool notify = true,
-    double? requestedAmount,
     double? creditedAmount,
-    double? deductionAmount,
-    double? deductionPercentage,
-    String? deductionReason,
-    String? operatingSystem,
-    String? paymentGateway,
-    String? settlementType,
+    String? reference,
+    bool alreadyProcessed = false,
+    String? notice,
   }) {
     _pendingMessage = AppleIapUserMessage(
       type: type,
       title: title,
       message: message,
-      requestedAmount: requestedAmount,
       creditedAmount: creditedAmount,
-      deductionAmount: deductionAmount,
-      deductionPercentage: deductionPercentage,
-      deductionReason: deductionReason,
-      operatingSystem: operatingSystem,
-      paymentGateway: paymentGateway,
-      settlementType: settlementType,
+      reference: reference,
+      alreadyProcessed: alreadyProcessed,
+      notice: notice,
     );
     _errorMessage = type == AppleIapDialogType.success ||
             type == AppleIapDialogType.pending ||
             type == AppleIapDialogType.restored ||
             type == AppleIapDialogType.verification ||
-            type == AppleIapDialogType.verificationPending
+            type == AppleIapDialogType.verificationPending ||
+            type == AppleIapDialogType.network ||
+            type == AppleIapDialogType.requiresSupport
         ? null
         : message;
     if (notify && !_disposed) notifyListeners();
+  }
+
+  /// Async work (recovery, checks) can finish after [dispose]: never notify
+  /// a disposed notifier.
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
   }
 
   @override
@@ -1241,9 +2196,25 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     _retryTimer?.cancel();
     _connectivitySubscription?.cancel();
     _purchaseSubscription?.cancel();
-    if (_monitoring) WidgetsBinding.instance.removeObserver(this);
+    if (_monitoring) {
+      WidgetsBinding.instance.removeObserver(this);
+      _sessionChanges.removeListener(_onSessionChanged);
+    }
     super.dispose();
   }
+}
+
+enum _OutcomeKind { credited, pending, underReview, deferred, skipped }
+
+class _Outcome {
+  const _Outcome(this.kind, {this.message, this.newCredit = false});
+
+  final _OutcomeKind kind;
+  final AppleIapUserMessage? message;
+
+  /// The backend confirmed the credit in this call (it was announced), as
+  /// opposed to a credit this device had already recorded.
+  final bool newCredit;
 }
 
 class _Failure {

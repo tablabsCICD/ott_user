@@ -8,8 +8,8 @@ import 'package:ott/app/pages/wallet page/PaymentPage.dart';
 import 'package:ott/app/pages/wallet page/wallet_recharge_summary_dialog.dart';
 import 'package:ott/app/provider/themeProvider.dart';
 import 'package:ott/app/provider/wallet_provider.dart';
+import 'package:ott/app/widgets/apple_recharge_history_section.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
-import 'package:ott/data/models/response/addWalletResponse.dart';
 import 'package:ott/data/models/response/walletHistory.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
 import 'package:provider/provider.dart';
@@ -196,6 +196,22 @@ class _WalletPageState extends State<WalletPage> {
               ),
             ),
           ),
+
+          /// -------- iOS: local Apple recharge attempts (top of history) ----
+          if (_isIosWallet)
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(horizontal, 0, horizontal, 10),
+              sliver: SliverToBoxAdapter(
+                child: Consumer<WalletProvider>(
+                  builder: (context, p, _) => AppleRechargeHistorySection(
+                    backendHistoryIds: {
+                      for (final tx in p.transactionHistory)
+                        if (tx.id != null) '${tx.id}',
+                    },
+                  ),
+                ),
+              ),
+            ),
 
           /// -------- History List --------
           Consumer<WalletProvider>(
@@ -564,9 +580,7 @@ class _WalletPageState extends State<WalletPage> {
     if (paymentResult is Map && paymentResult['success'] == true) {
       _showWalletReflectLoader(pageContext);
       final result = await provider
-          .onPaymentVerified(
-        expectedAmount: amt,
-      )
+          .onPaymentVerified()
           .whenComplete(() {
         if (mounted) {
           Navigator.of(pageContext, rootNavigator: true).pop();
@@ -574,12 +588,7 @@ class _WalletPageState extends State<WalletPage> {
       });
       if (!mounted) return;
       if (result['success'] == true) {
-        await _showWalletRechargeSuccess(
-          requestedAmount: amt,
-          walletResponse: result['walletResponse'] is AddWalletAmountResponse
-              ? result['walletResponse'] as AddWalletAmountResponse
-              : null,
-        );
+        await _showWalletRechargeSuccess(requestedAmount: amt);
         if (!mounted) return;
       }
       CustomToast.show(
@@ -646,27 +655,13 @@ class _WalletPageState extends State<WalletPage> {
         .join(' ');
   }
 
-  Future<void> _showWalletRechargeSuccess({
-    required double requestedAmount,
-    AddWalletAmountResponse? walletResponse,
-  }) {
-    final data = walletResponse?.data;
-    final creditedAmount = data?.creditedAmount ?? requestedAmount;
-    final deductionAmount = data?.deductionAmount;
-    final deductionPercentage = data?.deductionPercentage;
-
+  /// Razorpay (Android/web) only: iOS recharges through Apple IAP.
+  Future<void> _showWalletRechargeSuccess({required double requestedAmount}) {
     return showDialog<void>(
       context: context,
       builder: (_) => WalletRechargeSummaryDialog(
-        requestedAmount: data?.requestedAmount ?? requestedAmount,
-        creditedAmount: creditedAmount,
-        deductionAmount: deductionAmount,
-        deductionPercentage: deductionPercentage,
-        deductionLabel: (deductionAmount ?? 0) > 0
-            ? data?.deductionReason ?? 'Apple Deduction'
-            : null,
-        paymentGateway: data?.paymentGateway,
-        settlementType: data?.settlementType,
+        requestedAmount: requestedAmount,
+        creditedAmount: requestedAmount,
       ),
     );
   }

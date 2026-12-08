@@ -820,9 +820,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                               if (result is Map && result['success'] == true) {
                                 _showWalletReflectLoader(pageContext);
                                 final addResult = await provider
-                                    .onPaymentVerified(
-                                  expectedAmount: amount,
-                                )
+                                    .onPaymentVerified()
                                     .whenComplete(() {
                                   if (mounted) {
                                     Navigator.of(pageContext,

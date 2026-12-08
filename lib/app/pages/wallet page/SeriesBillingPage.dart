@@ -505,9 +505,7 @@ class _SeriesBillingPageState extends State<SeriesBillingPage> {
                               if (result is Map && result['success'] == true) {
                                 _showWalletReflectLoader(pageContext);
                                 final addResult = await walletProvider
-                                    .onPaymentVerified(
-                                  expectedAmount: amount,
-                                )
+                                    .onPaymentVerified()
                                     .whenComplete(() {
                                   if (mounted) {
                                     Navigator.of(pageContext,

@@ -160,6 +160,51 @@ class SecurePlaybackRepository {
     );
   }
 
+  /// Completion-based attempt counting: authorizes a new watch, or refreshes
+  /// the CDN credentials of [sessionId]. Same device, integrity and identity
+  /// handling as [createSignedPlaybackSession]; playbackUrl is not sent.
+  Future<SignedPlaybackResponse> createCompletionSignedPlaybackSession({
+    required String contentId,
+    required String country,
+    required String type,
+    String? sessionId,
+  }) async {
+    if (contentId.trim().isEmpty) {
+      throw SecurePlaybackException(
+        SecurePlaybackFailure.notFound,
+        appL10n().playerContentNotFound,
+      );
+    }
+    await registerCurrentDevice();
+    final current = await identity;
+    final integrity = await _integrityService.checkIntegrity();
+    SecurityDebugLog.event(
+      'FLOW',
+      sessionId == null
+          ? 'Calling POST /anti-piracy/playback/completion/signed-url.'
+          : 'Calling POST /anti-piracy/playback/completion/signed-url?sessionId=<redacted>.',
+    );
+    return _apiClient.createCompletionSignedPlayback(
+      SignedPlaybackRequest(
+        contentId: contentId,
+        deviceId: current.deviceId,
+        playbackUrl: '',
+        type: type,
+        country: country,
+        platform: current.deviceType,
+        deviceIntegrity: integrity,
+      ),
+      sessionId: sessionId,
+    );
+  }
+
+  Future<PlaybackCompletionProgressResponse> sendCompletionProgress({
+    required String sessionId,
+    required Map<String, dynamic> body,
+  }) {
+    return _apiClient.sendCompletionProgress(sessionId, body);
+  }
+
   Future<WatermarkData> getCurrentWatermark() async {
     final current = await identity;
     final localUser =

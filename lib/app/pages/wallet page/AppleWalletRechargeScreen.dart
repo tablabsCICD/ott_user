@@ -2,13 +2,101 @@
 
 import 'package:flutter/material.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
-import 'package:ott/app/pages/wallet page/wallet_recharge_summary_dialog.dart';
 import 'package:ott/app/core/services/AppleIapService.dart';
+import 'package:ott/app/widgets/apple_recharge_history_section.dart';
+import 'package:ott/app/widgets/payment_status_dialog.dart';
+import 'package:ott/l10n/app_localizations.dart';
 import 'package:ott/app/provider/themeProvider.dart';
 import 'package:ott/app/provider/wallet_provider.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
 import 'package:provider/provider.dart';
 import 'package:ott/app/widgets/filmytell_app_bar.dart';
+
+/// The customer state for an Apple IAP message, or null for messages shown
+/// as a plain dialog (Ask to Buy pending, products unavailable, purchase not
+/// started, nothing to check).
+PaymentStatusUpdate? appleIapStatusUpdate(AppleIapUserMessage message) {
+  final kind = switch (message.type) {
+    AppleIapDialogType.success ||
+    AppleIapDialogType.restored =>
+      PaymentStatusKind.success,
+    AppleIapDialogType.verification => PaymentStatusKind.confirming,
+    AppleIapDialogType.verificationPending => PaymentStatusKind.pending,
+    // Connection / technical interruption: saved and re-checked.
+    AppleIapDialogType.network => PaymentStatusKind.interrupted,
+    AppleIapDialogType.requiresSupport => PaymentStatusKind.underReview,
+    AppleIapDialogType.cancelled => PaymentStatusKind.cancelled,
+    AppleIapDialogType.failed => PaymentStatusKind.unsuccessful,
+    AppleIapDialogType.pending ||
+    AppleIapDialogType.unavailable ||
+    AppleIapDialogType.notStarted =>
+      null,
+  };
+  if (kind == null) return null;
+  return PaymentStatusUpdate(
+    kind: kind,
+    creditedAmount: message.creditedAmount,
+    reference: message.reference,
+    alreadyProcessed: message.alreadyProcessed,
+    notice: message.notice,
+  );
+}
+
+/// Shows an Apple IAP message once: the customer status dialog for payment
+/// states ("Check Recharge Status" re-checks that Apple transaction with the
+/// backend; closing never drops the pending record), otherwise a plain
+/// dialog.
+Future<void> showAppleIapMessage(
+  BuildContext context, {
+  required AppleIapService service,
+  required AppleIapUserMessage message,
+  VoidCallback? onCredited,
+  bool userInitiated = false,
+}) {
+  final status = appleIapStatusUpdate(message);
+  if (status == null) {
+    return showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(message.title),
+        content: Text(message.message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+  }
+  final reference = message.reference;
+  final transactionReference =
+      reference != null && !reference.startsWith('apl_') ? reference : null;
+  return showPaymentStatusDialog(
+    context,
+    status: status,
+    // Automatic events for the same transaction and state are shown once; a
+    // check the user asked for is always answered.
+    eventKey: userInitiated || reference == null
+        ? null
+        : '$reference:${status.kind.name}:${message.alreadyProcessed}',
+    checkStatus: reference == null
+        ? null
+        : () async {
+            // A local attempt reference is checked as that attempt; an Apple
+            // transaction ID with the backend.
+            final next = transactionReference == null
+                ? await service.checkAttempt(reference)
+                : await service.checkTransaction(transactionReference);
+            return (next == null ? null : appleIapStatusUpdate(next)) ??
+                PaymentStatusUpdate(
+                  kind: PaymentStatusKind.pending,
+                  reference: reference,
+                );
+          },
+    onCredited: onCredited,
+  );
+}
 
 class AppleWalletRechargeScreen extends StatefulWidget {
   const AppleWalletRechargeScreen({
@@ -33,7 +121,7 @@ class _AppleWalletRechargeScreenState extends State<AppleWalletRechargeScreen> {
   @override
   void initState() {
     super.initState();
-    _iapService = context.read<AppleIapService>()..attachScreen();
+    _iapService = context.read<AppleIapService>()..attachScreen(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _initialized) return;
       _initialized = true;
@@ -43,7 +131,7 @@ class _AppleWalletRechargeScreenState extends State<AppleWalletRechargeScreen> {
 
   @override
   void dispose() {
-    _iapService?.detachScreen();
+    _iapService?.detachScreen(this);
     super.dispose();
   }
 
@@ -80,9 +168,17 @@ class _AppleWalletRechargeScreenState extends State<AppleWalletRechargeScreen> {
                 const SizedBox(height: 12),
               ],
               _buildHeader(context, theme),
-              if (iapService.pendingTransactions.isNotEmpty) ...[
+              // Standalone (opened from a purchase page): this account's
+              // recharges still being resolved, so the customer does not pay
+              // twice. The wallet page shows them in its history instead.
+              if (widget.showAppBar) ...[
                 const SizedBox(height: 14),
-                _buildPendingBanner(context, theme, iapService),
+                AppleRechargeHistorySection(
+                  backendHistoryIds: {
+                    for (final tx in walletProvider.transactionHistory)
+                      if (tx.id != null) '${tx.id}',
+                  },
+                ),
               ],
               const SizedBox(height: 18),
               if (iapService.isLoadingProducts)
@@ -128,9 +224,27 @@ class _AppleWalletRechargeScreenState extends State<AppleWalletRechargeScreen> {
                             const SizedBox(height: 12),
                             Text(
                               iapService.isVerifying
-                                  ? 'Verifying Apple purchase...'
+                                  ? AppLocalizations.of(context)!
+                                      .payStatusConfirmingTitle
                                   : 'Refreshing wallet...',
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleSmall
+                                  ?.copyWith(fontWeight: FontWeight.w700),
                             ),
+                            if (iapService.isVerifying) ...[
+                              const SizedBox(height: 6),
+                              ConstrainedBox(
+                                constraints:
+                                    const BoxConstraints(maxWidth: 280),
+                                child: Text(
+                                  AppLocalizations.of(context)!
+                                      .payStatusConfirmingMessage,
+                                  textAlign: TextAlign.center,
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -193,85 +307,6 @@ class _AppleWalletRechargeScreenState extends State<AppleWalletRechargeScreen> {
                       ),
                 ),
               ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// Paid Apple transactions whose wallet credit is not yet confirmed.
-  Widget _buildPendingBanner(
-    BuildContext context,
-    ThemeData theme,
-    AppleIapService iapService,
-  ) {
-    final pending = iapService.pendingTransactions;
-    final needsSupport = pending.where((r) => r.requiresSupport).toList();
-    final color =
-        needsSupport.isNotEmpty ? theme.colorScheme.error : Colors.orange;
-    final amounts = {
-      for (final package in AppleIapService.packages)
-        package.productId: package.walletAmount,
-    };
-    final description = needsSupport.isNotEmpty
-        ? 'We could not confirm ${needsSupport.length == 1 ? 'a payment' : '${needsSupport.length} payments'} '
-            'automatically. Please contact Filmytell support with reference '
-            '${needsSupport.map((r) => r.transactionId).join(', ')}. '
-            'Do not pay again for the same pack.'
-        : 'Apple has received your payment of '
-            '${pending.map((r) => '\u20B9${amounts[r.productId] ?? ''}').join(', ')}. '
-            'We are confirming it with Filmytell and will add the credit '
-            'automatically. Please do not pay again.';
-
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: color.withValues(alpha: 0.45)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                needsSupport.isNotEmpty
-                    ? Icons.support_agent
-                    : Icons.hourglass_top,
-                color: color,
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  needsSupport.isNotEmpty
-                      ? 'Payment needs support'
-                      : 'Payment being confirmed',
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              if (iapService.isRecovering)
-                const SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(description, style: theme.textTheme.bodySmall),
-          const SizedBox(height: 8),
-          Align(
-            alignment: AlignmentDirectional.centerEnd,
-            child: TextButton.icon(
-              onPressed: iapService.isBusy || iapService.isRecovering
-                  ? null
-                  : iapService.restorePurchases,
-              icon: const Icon(Icons.refresh, size: 18),
-              label: const Text('Check again'),
             ),
           ),
         ],
@@ -370,6 +405,9 @@ class _AppleWalletRechargeScreenState extends State<AppleWalletRechargeScreen> {
     AppleIapService iapService,
     WalletProvider walletProvider,
   ) {
+    // The wallet page embeds this screen and can also push it: only the most
+    // recently opened copy shows messages, so each one is shown once.
+    if (!iapService.isMessageOwner(this)) return;
     final message = iapService.pendingMessage;
     if (message == null || message.type == AppleIapDialogType.verification) {
       return;
@@ -379,50 +417,26 @@ class _AppleWalletRechargeScreenState extends State<AppleWalletRechargeScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
 
-      if (message.type == AppleIapDialogType.success ||
-          message.type == AppleIapDialogType.restored) {
+      final credited = message.type == AppleIapDialogType.success ||
+          message.type == AppleIapDialogType.restored;
+      if (credited) {
+        // Backend-confirmed credit: reload balance and history (retried if
+        // the reload fails; the success is never withdrawn).
         setState(() => _isRefreshingWallet = true);
-        await walletProvider.refreshWalletData();
+        await walletProvider.onPaymentVerified();
         if (mounted) setState(() => _isRefreshingWallet = false);
       }
 
       if (!mounted) return;
-      if ((message.type == AppleIapDialogType.success ||
-              message.type == AppleIapDialogType.restored) &&
-          message.requestedAmount != null &&
-          message.creditedAmount != null) {
-        await showDialog<void>(
-          context: context,
-          builder: (_) => WalletRechargeSummaryDialog(
-            requestedAmount: message.requestedAmount!,
-            creditedAmount: message.creditedAmount!,
-            deductionAmount: message.deductionAmount,
-            deductionPercentage: message.deductionPercentage,
-            deductionLabel: 'Apple Charges',
-            paymentGateway: message.paymentGateway,
-            settlementType: message.settlementType,
-          ),
-        );
-      } else {
-        await showDialog<void>(
-          context: context,
-          builder: (dialogContext) => AlertDialog(
-            title: Text(message.title),
-            content: Text(message.message),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: const Text('OK'),
-              ),
-            ],
-          ),
-        );
-      }
+      await showAppleIapMessage(
+        context,
+        service: iapService,
+        message: message,
+        onCredited: () => walletProvider.onPaymentVerified(),
+      );
 
       if (!mounted) return;
-      if ((message.type == AppleIapDialogType.success ||
-              message.type == AppleIapDialogType.restored) &&
-          widget.popOnSuccess) {
+      if (credited && widget.popOnSuccess) {
         Navigator.of(context).pop(true);
       }
     });
@@ -512,3 +526,4 @@ class _AppleWalletPackageCard extends StatelessWidget {
     );
   }
 }
+

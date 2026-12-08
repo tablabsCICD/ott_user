@@ -1988,14 +1988,7 @@ class AppLocalizationsBn extends AppLocalizations {
   String get payCreatingRazorpayOrder => 'Razorpay অর্ডার তৈরি হচ্ছে...';
 
   @override
-  String get payCreatingStripeCheckoutSession =>
-      'Stripe চেকআউট সেশন তৈরি হচ্ছে...';
-
-  @override
   String get payOpeningRazorpayCheckout => 'Razorpay চেকআউট খোলা হচ্ছে...';
-
-  @override
-  String get payOpeningStripeCheckout => 'Stripe চেকআউট খোলা হচ্ছে...';
 
   @override
   String get payOpenCheckout => 'চেকআউট খুলুন';
@@ -2616,24 +2609,6 @@ class AppLocalizationsBn extends AppLocalizations {
       'সার্ভার ত্রুটি। অনুগ্রহ করে পরে আবার চেষ্টা করুন।';
 
   @override
-  String get sysPaymentStripeCheckoutUnsupportedPlatform =>
-      'Stripe চেকআউট শুধুমাত্র ওয়েব, Android এবং iOS-এ উপলব্ধ।';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutUrl =>
-      'সার্ভার থেকে অবৈধ Stripe চেকআউট URL এসেছে।';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutLink => 'অবৈধ Stripe চেকআউট লিঙ্ক।';
-
-  @override
-  String get sysPaymentUnableLaunchStripeCheckout =>
-      'Stripe চেকআউট চালু করা যাচ্ছে না।';
-
-  @override
-  String get sysPaymentStripeCheckoutError => 'Stripe চেকআউট ত্রুটি।';
-
-  @override
   String get sysPaymentVerifiedSuccessfully => 'পেমেন্ট সফলভাবে যাচাই হয়েছে।';
 
   @override
@@ -3116,4 +3091,163 @@ class AppLocalizationsBn extends AppLocalizations {
   @override
   String get purchaseGiftInvoiceUnavailable =>
       'এই কনটেন্টটি আপনাকে উপহার হিসেবে দেওয়া হয়েছে। তাই, ইনভয়েস উপলব্ধ নেই।';
+
+  @override
+  String get payStatusConfirmingTitle => 'Confirming Your Payment';
+
+  @override
+  String get payStatusConfirmingMessage =>
+      'We are verifying your payment. Please wait while we confirm your transaction and update your Filmytell wallet.';
+
+  @override
+  String get payStatusPendingTitle => 'Payment Confirmation Pending';
+
+  @override
+  String get payStatusPendingMessage =>
+      'If the amount has been deducted from your account but is not reflected in your Filmytell wallet, please do not make another payment for the same recharge.\n\nWe are verifying your transaction and aim to resolve your payment issue within 24 hours. Once confirmed, the amount will be automatically credited to your wallet.\n\nThank you for your patience.';
+
+  @override
+  String get payStatusFailedTitle => 'Payment Unsuccessful';
+
+  @override
+  String get payStatusFailedMessage =>
+      'Your payment could not be completed. If any amount has been deducted from your account, please check the payment status before attempting another recharge.';
+
+  @override
+  String get payStatusCancelledTitle => 'Payment Cancelled';
+
+  @override
+  String get payStatusCancelledMessage => 'Your wallet recharge was cancelled.';
+
+  @override
+  String get payStatusSuccessTitle => 'Wallet Recharge Successful';
+
+  @override
+  String payStatusSuccessMessage(String amount) {
+    return 'Your payment has been verified and ₹$amount has been successfully credited to your Filmytell wallet.';
+  }
+
+  @override
+  String get payStatusSuccessNoAmountMessage =>
+      'Your payment has been verified and the amount has been successfully credited to your Filmytell wallet.';
+
+  @override
+  String get payStatusReviewTitle => 'Payment Under Review';
+
+  @override
+  String get payStatusReviewMessage =>
+      'We are reviewing your payment. Please do not make another payment for the same recharge. You can check the transaction status or contact our support team for assistance.';
+
+  @override
+  String payStatusReference(String reference) {
+    return 'Transaction reference: $reference';
+  }
+
+  @override
+  String get payStatusCheckButton => 'Check Payment Status';
+
+  @override
+  String get payStatusChecking => 'Checking payment status...';
+
+  @override
+  String get payStatusClose => 'Close';
+
+  @override
+  String get payStatusDone => 'OK';
+
+  @override
+  String get payStatusContactSupport => 'Contact Support';
+
+  @override
+  String get payStatusRetryPayment => 'Retry Payment';
+
+  @override
+  String get walletPendingSectionTitle => 'Pending recharges';
+
+  @override
+  String get walletPendingConfirming => 'Confirming payment';
+
+  @override
+  String get walletPendingUnderReview => 'Under review';
+
+  @override
+  String get walletPendingNeedsSupport =>
+      'Unresolved for over 24 hours. Please contact support.';
+
+  @override
+  String walletPendingAmount(String amount) {
+    return '₹$amount';
+  }
+
+  @override
+  String get payStatusAlreadyAddedMessage =>
+      'This payment was already added to your Filmytell wallet. You have not been charged again.';
+
+  @override
+  String get payStatusInterruptedTitle => 'Payment Interrupted';
+
+  @override
+  String get payStatusInterruptedMessage =>
+      'Your recharge was interrupted due to a connection or technical issue. Your transaction has been saved. We will check its status when your internet connection is restored.';
+
+  @override
+  String get payStatusNoInternetMessage =>
+      'No internet connection. Your transaction has been saved. We will check the payment status when your connection is restored.';
+
+  @override
+  String get payStatusTimeoutMessage =>
+      'We are unable to confirm your payment status at the moment. Your transaction is saved. Please try again shortly.';
+
+  @override
+  String get rechargeHistoryTitle => 'Wallet Recharge';
+
+  @override
+  String get rechargeStatusPending => 'Pending';
+
+  @override
+  String get rechargeStatusProcessing => 'Processing';
+
+  @override
+  String get rechargeStatusInterrupted => 'Interrupted';
+
+  @override
+  String get rechargeStatusConfirmationPending =>
+      'Payment Confirmation Pending';
+
+  @override
+  String get rechargeStatusSuccessful => 'Successful';
+
+  @override
+  String get rechargeStatusUnsuccessful => 'Payment Unsuccessful';
+
+  @override
+  String get rechargeStatusCancelled => 'Cancelled';
+
+  @override
+  String get rechargeStatusUnderReview => 'Under Review';
+
+  @override
+  String get rechargeStatusRefunded => 'Refunded';
+
+  @override
+  String get rechargeAwaitingConfirmation => 'Awaiting payment confirmation';
+
+  @override
+  String get rechargeNotStarted =>
+      'Payment not started. No amount was charged.';
+
+  @override
+  String rechargeLastChecked(String time) {
+    return 'Last checked $time';
+  }
+
+  @override
+  String get rechargeDismiss => 'Dismiss';
+
+  @override
+  String get rechargeMethodApple => 'Apple In-App Purchase';
+
+  @override
+  String get rechargeNoApplePaymentFound =>
+      'No completed Apple payment was found for this recharge. No amount was charged.';
 }

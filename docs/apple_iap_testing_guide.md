@@ -28,10 +28,11 @@ The Xcode tests (`ios/RunnerTests/RunnerTests.swift`) buy against
    StoreKit.
 2. Run on a simulator, sign in, open Wallet > Recharge.
 3. Check: four packs with prices; Buy opens the Apple sheet; Cancel shows
-   "Purchase cancelled"; Debug > StoreKit > Manage Transactions shows the
+   "Payment Cancelled"; Debug > StoreKit > Manage Transactions shows the
    transaction as unfinished.
 4. Expected: the backend rejects the local transaction, so the app shows
-   "Payment received, confirmation pending" and **no wallet credit**. This
+   "Payment Confirmation Pending" (or "Payment Under Review") and **no
+   wallet credit**. This
    proves an unverified payment is never credited. Clear the transaction in
    Manage Transactions afterwards.
 5. Editor > Fail Transactions / Enable Ask to Buy / Interrupted Purchases to
@@ -54,14 +55,16 @@ sign in when the purchase sheet asks. Install a development build from Xcode
 | # | Scenario | Steps | Expected |
 |---|---|---|---|
 | 1 | Products | Open Wallet > Recharge | ₹99/₹199/₹499/₹999 with Apple's localized price |
-| 2 | Success | Buy ₹99, confirm in sheet | "Verifying..." then success dialog; balance and history updated; Xcode console shows `VERIFY_RESPONSE result=credited` then `TRANSACTION_FINISHED` |
-| 3 | Cancel | Buy, then cancel the sheet | "Purchase cancelled"; no backend call |
-| 4 | Offline after payment | Confirm payment, immediately enable Airplane Mode | "Payment received, confirmation pending"; banner on Recharge; reconnect: credited once, banner gone |
-| 5 | App killed after payment | Confirm payment, force-quit before the dialog | Relaunch: `RECOVERY_STARTED reason=launch`, credited once, snackbar "Payment Confirmed" |
+| 2 | Success | Buy ₹99, confirm in sheet | "Confirming Your Payment" then "Wallet Recharge Successful" with the backend's credited amount; balance and history updated; console shows `PURCHASE_INITIATED`, `CREDIT_STATUS walletCreditStatus=CREDITED`, then `TRANSACTION_FINISHED` |
+| 3 | Cancel | Buy, then cancel the sheet | "Payment Cancelled"; no verify call |
+| 4 | Offline after payment | Confirm payment, immediately enable Airplane Mode | "Payment Confirmation Pending" with the transaction reference; "Pending recharges" on Recharge; reconnect: credited once, section gone |
+| 5 | App killed after payment | Confirm payment, force-quit before the dialog | Relaunch: `RECOVERY_STARTED reason=launch`, `STATUS_REQUEST`, credited once, "Wallet Recharge Successful" dialog |
+| 5b | Account token unavailable | Block `api/apple-iap/account-token` (e.g. offline before tapping Buy) | "Purchase could not start"; no Apple sheet |
 | 6 | Double tap | Tap Buy rapidly | One sheet, one transaction |
 | 7 | Second purchase | Buy ₹99 twice (separately) | Two credits, two history rows |
 | 8 | Logout during payment | Confirm payment, log out before credit, log in as another test user | Not credited to the second user; logging back in as the first user credits it |
 | 9 | Ask to Buy | Sandbox account settings > enable Ask to Buy (or Family) | "Purchase pending", no credit until approved |
+| 10 | Credit pending | Backend returns `CREDIT_PENDING` | "Payment Confirmation Pending"; "Check Recharge Status" calls status + retry; transaction stays unfinished until `CREDITED` |
 
 Collect evidence: screenshots of dialogs and the wallet, plus the
 `[APPLE_IAP]` lines from the Xcode / Console.app log (they contain no receipt,

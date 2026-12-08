@@ -21,6 +21,17 @@ class ApiConstant {
   static const String signedPlaybackUrl =
       "${baseUrl}anti-piracy/playback/signed-url";
   static String playbackAnalytics = "${baseUrl}anti-piracy/playback/analytics";
+
+  /// Completion-based attempt counting (opt-in; see PlaybackCompletionFeature).
+  /// Starts a new watch, or refreshes CDN credentials when [sessionId] is set.
+  static String completionSignedPlaybackUrl({String? sessionId}) =>
+      sessionId == null || sessionId.isEmpty
+          ? "${baseUrl}anti-piracy/playback/completion/signed-url"
+          : "${baseUrl}anti-piracy/playback/completion/signed-url"
+              "?sessionId=${Uri.encodeQueryComponent(sessionId)}";
+  static String completionPlaybackProgress(String sessionId) =>
+      "${baseUrl}anti-piracy/playback/completion/"
+      "${Uri.encodeComponent(sessionId)}/progress";
   static String currentWatermark = "${baseUrl}watermark/current";
   static String registration = '${baseUrl}user/RegisterUser';
 
@@ -114,9 +125,21 @@ class ApiConstant {
   static String getLatestVersion = "${baseUrl}api/GetLatestVersionIos";
   static String legalDocumentUrls = "${baseUrl}api/legal/document-urls";
 
-  static String addMoneyToWallet = "${baseUrl}add-amount";
-  static String verifyAppleIapPurchase =
-      "${baseUrl}api/apple-iap/verify-wallet-purchase";
+  // Apple In-App Purchase wallet recharge (iOS). All require the user's JWT.
+  static String appleIapAccountToken = "${baseUrl}api/apple-iap/account-token";
+  static String appleVerify = "${baseUrl}api/apple/verify";
+  static String appleIapTransactionStatus(String transactionId) =>
+      "${baseUrl}api/apple-iap/transactions/${Uri.encodeComponent(transactionId)}";
+
+  /// `?environment=Sandbox` only for a Sandbox transaction: the backend
+  /// defaults to `Production` and uses the stored environment for a
+  /// transaction it already knows.
+  static String appleIapTransactionRetry(
+    String transactionId, {
+    String? environment,
+  }) =>
+      "${baseUrl}api/apple-iap/transactions/${Uri.encodeComponent(transactionId)}/retry"
+      "${environment == 'Sandbox' ? '?environment=Sandbox' : ''}";
   static String createWalletOrder(double amount, int userId) {
     final normalizedAmount =
         amount == amount.truncateToDouble() ? amount.toInt() : amount;
@@ -125,14 +148,6 @@ class ApiConstant {
 
   static String verifyWalletPayment = "${baseUrl}api/razorpay/verify-payment";
 
-  static String createStripeCheckoutSession(double amount, int userId,
-      {String currency = 'USD'}) {
-    final normalizedAmount =
-        amount == amount.truncateToDouble() ? amount.toInt() : amount;
-    return "${baseUrl}api/stripe/create-checkout-session?amount=$normalizedAmount&customerId=$userId&currency=$currency";
-  }
-
-  static String verifyStripePayment = "${baseUrl}api/stripe/verify-payment";
   static String withdrawMoneyFromWallet(userId, amount, contentId) =>
       "${baseUrl}deduct?userId=$userId&amount=$amount&contentId=$contentId";
   static String getWalletBalanceByUserId(userId) =>

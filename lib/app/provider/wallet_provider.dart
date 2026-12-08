@@ -9,9 +9,19 @@ import 'package:ott/app/core/utils/app_l10n.dart';
 class WalletProvider extends BaseProvider {
   WalletProvider({
     WalletService? walletService,
-  }) : _walletService = walletService ?? WalletService();
+    List<Duration>? balanceRefreshDelays,
+  })  : _walletService = walletService ?? WalletService(),
+        _balanceRefreshDelays = balanceRefreshDelays ??
+            const [
+              Duration(seconds: 2),
+              Duration(seconds: 3),
+              Duration(seconds: 5),
+            ];
 
   final WalletService _walletService;
+
+  /// Waits between balance reloads after a confirmed credit.
+  final List<Duration> _balanceRefreshDelays;
   double _walletBalance = 0.0;
   List<Transactions> _transactionHistory = [];
 
@@ -60,8 +70,10 @@ class WalletProvider extends BaseProvider {
     };
   }
 
-  Future<Map<String, Object>> onPaymentVerified(
-      {double? expectedAmount}) async {
+  /// Called after the backend has confirmed a wallet credit. The backend
+  /// already credited the wallet, so this only reloads the balance and
+  /// history; the app never credits the wallet itself.
+  Future<Map<String, Object>> onPaymentVerified() async {
     if (_isAddingBalance) {
       return {'success': false, 'message': appL10n().msgRechargeInProgress};
     }
@@ -70,125 +82,20 @@ class WalletProvider extends BaseProvider {
     notifyListeners();
 
     try {
-      final previousBalance = _walletBalance;
-      final result = await refreshWalletData();
-      if (result['success'] != true) {
-        return result;
+      var result = await refreshWalletData();
+      for (final delay in _balanceRefreshDelays) {
+        if (result['success'] == true) break;
+        await Future.delayed(delay);
+        result = await refreshWalletData();
       }
-
-      if (expectedAmount != null &&
-          _walletBalance + 0.01 < previousBalance + expectedAmount) {
-        await Future.delayed(const Duration(seconds: 2));
-        final retryResult = await refreshWalletData();
-        if (retryResult['success'] == true &&
-            _walletBalance + 0.01 >= previousBalance + expectedAmount) {
-          return {
-            'success': true,
-            'message': appL10n().walletRechargedSuccessfully,
-          };
-        }
-
-        final fallbackResult = await _addBalanceAfterVerifiedPayment(
-          expectedAmount,
-        );
-        if (fallbackResult['success'] == true) {
-          await refreshWalletData();
-          return {
-            'success': true,
-            'message': appL10n().walletRechargedSuccessfully,
-            if (fallbackResult['walletResponse'] != null)
-              'walletResponse': fallbackResult['walletResponse']!,
-          };
-        }
-
-        return {
-          'success': false,
-          'message': fallbackResult['message']?.toString() ??
-              appL10n().msgWalletBalanceNotUpdatedYet,
-        };
-      }
-
       return {
+        // The credit is already confirmed by the backend; a failed refresh
+        // only means the balance on screen is not up to date yet.
         'success': true,
-        'message': appL10n().walletRechargedSuccessfully,
+        'message': result['success'] == true
+            ? appL10n().walletRechargedSuccessfully
+            : appL10n().msgWalletBalanceNotUpdatedYet,
       };
-    } finally {
-      _isAddingBalance = false;
-      notifyListeners();
-    }
-  }
-
-  Future<Map<String, Object>> _addBalanceAfterVerifiedPayment(
-    double amount,
-  ) async {
-    try {
-      final walletResponse = await _walletService.addWalletAmount(amount);
-      if (walletResponse.success != true) {
-        return {
-          'success': false,
-          'message': walletResponse.message ?? appL10n().msgWalletCreditFailed,
-        };
-      }
-
-      if (walletResponse.data?.balance != null) {
-        _walletBalance = walletResponse.data!.balance!;
-        await getTransactionHistory();
-        notifyListeners();
-      }
-
-      return {
-        'success': true,
-        'message':
-            walletResponse.message ?? appL10n().walletRechargedSuccessfully,
-        'walletResponse': walletResponse,
-      };
-    } catch (error) {
-      debugPrint('Wallet credit fallback error: $error');
-      return {
-        'success': false,
-        'message': appL10n().msgWalletCreditFailedContactSupport,
-      };
-    }
-  }
-
-  Future<Map<String, Object>> addBalance(double amount) async {
-    if (_isAddingBalance) {
-      return {'success': false, 'message': appL10n().msgRechargeInProgress};
-    }
-
-    _isAddingBalance = true;
-    notifyListeners();
-
-    try {
-      final addUserResponse = await _walletService.addWalletAmount(amount);
-      if (addUserResponse.success == true) {
-        if (addUserResponse.data != null) {
-          _walletBalance = addUserResponse.data!.balance!;
-          await getTransactionHistory();
-          notifyListeners();
-          return {
-            'success': true,
-            'message': addUserResponse.message ??
-                appL10n().walletRechargedSuccessfully,
-            'walletResponse': addUserResponse,
-          };
-        } else {
-          debugPrint("Empty data: ${addUserResponse.message}");
-          return {
-            'success': false,
-            'message': addUserResponse.message ?? appL10n().msgNoDataReturned
-          };
-        }
-      } else {
-        debugPrint("Error: ${addUserResponse.message}");
-        return {
-          'success': false,
-          'message': addUserResponse.message ?? appL10n().msgErrorInResponse
-        };
-      }
-    } catch (error) {
-      debugPrint("Error: $error");
-      return {'success': false, 'message': appL10n().msgErrorAddingUser};
     } finally {
       _isAddingBalance = false;
       notifyListeners();

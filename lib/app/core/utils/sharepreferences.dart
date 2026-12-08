@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../data/models/user.dart';
@@ -12,9 +13,16 @@ class LocalSharePreferences {
   }
 
   LocalSharePreferences._internal();
+
+  /// Bumped whenever the signed-in user is stored or cleared (login, profile
+  /// refresh, logout, session expiry), so account-scoped services such as
+  /// Apple wallet recovery can re-scope themselves.
+  static final ValueNotifier<int> sessionChanges = ValueNotifier<int>(0);
+
   setString(String key, String val) async {
     SharedPreferences prefs = await SharedPreferences.getInstance();
-    prefs.setString(key, val);
+    await prefs.setString(key, val);
+    if (key == SharedPreferencesConstant.currentUser) sessionChanges.value++;
   }
 
   setBool(String key, bool val) async {
@@ -63,6 +71,7 @@ class LocalSharePreferences {
     await prefs.remove(SharedPreferencesConstant.currentUser);
     await prefs.remove(SharedPreferencesConstant.authToken);
     await prefs.remove(SharedPreferencesConstant.currentSessionRecordId);
+    sessionChanges.value++;
     return true;
   }
 
@@ -84,5 +93,6 @@ class LocalSharePreferences {
     await prefs.remove(SharedPreferencesConstant.currentUser);
     await prefs.remove(SharedPreferencesConstant.authToken);
     await prefs.remove(SharedPreferencesConstant.currentSessionRecordId);
+    sessionChanges.value++;
   }
 }

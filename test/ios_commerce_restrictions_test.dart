@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ott/app/core/services/WalletService.dart';
 import 'package:ott/app/core/services/PaymentService.dart';
 import 'package:ott/app/core/services/wallet_platform.dart';
 import 'package:ott/app/provider/giftProvider.dart';
@@ -24,12 +23,5 @@ void main() {
 
     expect(result['success'], isFalse);
     expect(result['message'], contains('unavailable on iOS'));
-  });
-
-  test('direct wallet credit is blocked on iOS', () async {
-    expect(
-      () => WalletService().addWalletAmount(99),
-      throwsA(isA<StateError>()),
-    );
   });
 }

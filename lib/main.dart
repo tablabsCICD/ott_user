@@ -9,6 +9,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:ott/app/core/services/DeepLinkService.dart';
 import 'package:ott/app/core/services/AppleIapService.dart';
+import 'package:ott/app/widgets/show_toast.dart';
 import 'package:ott/app/provider/themeProvider.dart';
 import 'package:ott/data/themes/custom_theme.dart';
 import 'package:ott/app/provider/bookmarkProvider.dart';
@@ -176,19 +177,33 @@ class _MyAppState extends State<MyApp> {
     final walletProvider = context.read<WalletProvider>();
     iapService
       ..onWalletCredited = () {
-        unawaited(walletProvider.refreshWalletData().then(
+        // Backend-confirmed credit: reload balance and history (retried if
+        // the reload fails).
+        unawaited(walletProvider.onPaymentVerified().then(
               (_) {},
               onError: (Object _) {},
             ));
       }
       ..onBackgroundMessage = (message) {
-        final navigatorContext = navigatorKey.currentContext;
-        if (navigatorContext == null) return;
-        ScaffoldMessenger.maybeOf(navigatorContext)?.showSnackBar(
-          SnackBar(
-            content: Text('${message.title}: ${message.message}'),
-            duration: const Duration(seconds: 5),
-          ),
+        // A payment recovered while no recharge screen is open: never a
+        // modal dialog over an unrelated screen. A short notice only; the
+        // wallet history shows the attempt's state.
+        // The overlay's context: the toast is inserted into that overlay.
+        final navigatorContext = navigatorKey.currentState?.overlay?.context;
+        if (navigatorContext == null || !navigatorContext.mounted) return;
+        final lang = AppLocalizations.of(navigatorContext);
+        if (lang == null) return;
+        final amount = message.creditedAmount;
+        CustomToast.show(
+          navigatorContext,
+          amount == null
+              ? lang.payStatusSuccessNoAmountMessage
+              : lang.payStatusSuccessMessage(
+                  amount == amount.roundToDouble()
+                      ? amount.toStringAsFixed(0)
+                      : amount.toStringAsFixed(2),
+                ),
+          isSuccess: true,
         );
       };
     unawaited(iapService.startMonitoring());

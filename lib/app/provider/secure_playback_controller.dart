@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:ott/app/core/network/anti_piracy_api_client.dart';
 import 'package:ott/app/core/repositories/secure_playback_repository.dart';
 import 'package:ott/app/core/services/playback_analytics_coordinator.dart';
+import 'package:ott/app/core/services/playback_completion_tracker.dart';
 import 'package:ott/app/core/utils/security_debug_log.dart';
 import 'package:ott/data/models/anti_piracy_models.dart';
 import 'package:ott/app/core/utils/app_l10n.dart';
@@ -44,6 +45,7 @@ class SecurePlaybackController extends ChangeNotifier {
     SecurePlaybackRepository? repository,
     this.refreshLead = const Duration(seconds: 60),
     this.watermarkInterval = const Duration(seconds: 60),
+    this.completionCountingEligible = false,
   })  : _repository = repository ?? SecurePlaybackRepository.instance,
         _mediaLoader = mediaLoader,
         _pausePlayer = pausePlayer {
@@ -83,6 +85,25 @@ class SecurePlaybackController extends ChangeNotifier {
   bool _disposed = false;
   bool _handledPlayer403 = false;
 
+  /// True for movies, short films and series episodes on the main player.
+  /// Short-part playback leaves it false and always uses the legacy route.
+  final bool completionCountingEligible;
+
+  /// Fixed per watch session: once a session is authorized through one route
+  /// it is refreshed through the same route until a new watch starts.
+  bool _completionMode = false;
+  PlaybackCompletionTracker? _completion;
+  PlaybackAttemptInfo? _attempts;
+  bool _attemptLimitReached = false;
+  String? _attemptLimitMessage;
+  Future<void>? _completionStop;
+
+  bool get isCompletionCounting => _completionMode;
+
+  /// Latest attempt counters from a successful completion-route response
+  /// (null on the legacy route). Null limits mean the title is unlimited.
+  PlaybackAttemptInfo? get attempts => _attempts;
+
   Future<void> start() {
     return _startRequest ??= _start().whenComplete(() => _startRequest = null);
   }
@@ -93,15 +114,15 @@ class SecurePlaybackController extends ChangeNotifier {
       'FLOW',
       'Player controller requested protected playback.',
     );
+    if (_attemptLimitReached) {
+      // The backend reported the attempt limit; do not request access again.
+      await _handleFailure(_attemptLimitException());
+      return;
+    }
     _setState(SecurePlaybackState.preparingSecurity);
     try {
       _setState(SecurePlaybackState.requestingPlaybackAccess);
-      final response = await _repository.createSignedPlaybackSession(
-        contentId: contentId,
-        playbackUrl: originalPlaybackUrl,
-        country: country,
-        type: type,
-      );
+      final response = await _authorizeNewWatch();
       if (_disposed) return;
       final secondsUntilExpiry =
           response.expiresAt.difference(DateTime.now().toUtc()).inSeconds;
@@ -158,8 +179,137 @@ class SecurePlaybackController extends ChangeNotifier {
     }
   }
 
+  /// Chooses the authorization route for a new watch. Completion counting is
+  /// used only when this player is eligible and the route switch is on; it
+  /// falls back to the unchanged legacy request only before any completion
+  /// session exists (feature disabled or duration unavailable).
+  Future<SignedPlaybackResponse> _authorizeNewWatch() async {
+    _completion?.flush();
+    _completion = null;
+    _completionStop = null;
+    _completionMode = false;
+    if (completionCountingEligible && PlaybackCompletionFeature.isEnabled) {
+      try {
+        final response =
+            await _repository.createCompletionSignedPlaybackSession(
+          contentId: contentId,
+          country: country,
+          type: type,
+        );
+        final identity = await _repository.identity;
+        _completionMode = true;
+        _attempts = response.attempts;
+        _completion = PlaybackCompletionTracker(
+          sessionId: response.sessionId,
+          deviceId: identity.deviceId,
+          contentId: contentId,
+          sender: (sessionId, body) => _repository.sendCompletionProgress(
+            sessionId: sessionId,
+            body: body,
+          ),
+          onAttempts: _onAttemptsUpdated,
+          onTerminated: _onCompletionTerminated,
+        );
+        SecurityDebugLog.event(
+          'COMPLETION',
+          'Completion-counted session authorized; $_attempts.',
+        );
+        return response;
+      } on SecurePlaybackException catch (error) {
+        if (error.code == playbackCompletionDisabledCode) {
+          PlaybackCompletionFeature.disableForRun();
+        } else if (error.code == playbackDurationUnavailableCode ||
+            error.statusCode == 422) {
+          SecurityDebugLog.event(
+            'COMPLETION',
+            'Backend media duration unavailable for contentId=$contentId; using legacy authorization for this watch.',
+          );
+        } else {
+          if (error.code == playbackCompletionLimitReachedCode) {
+            _attemptLimitReached = true;
+            _attemptLimitMessage = error.userMessage;
+          }
+          rethrow;
+        }
+      }
+    }
+    return _repository.createSignedPlaybackSession(
+      contentId: contentId,
+      playbackUrl: originalPlaybackUrl,
+      country: country,
+      type: type,
+    );
+  }
+
+  void _onAttemptsUpdated(PlaybackAttemptInfo attempts) {
+    if (_disposed) return;
+    _attempts = attempts;
+    notifyListeners();
+  }
+
+  void _onCompletionTerminated(
+    PlaybackCompletionTermination reason,
+    SecurePlaybackException? error,
+  ) {
+    if (_disposed) return;
+    switch (reason) {
+      case PlaybackCompletionTermination.featureDisabled:
+        PlaybackCompletionFeature.disableForRun();
+        break;
+      case PlaybackCompletionTermination.limitReached:
+        _attemptLimitReached = true;
+        _attemptLimitMessage = error?.userMessage;
+        break;
+      case PlaybackCompletionTermination.sessionNotFound:
+      case PlaybackCompletionTermination.sessionInactive:
+      case PlaybackCompletionTermination.durationUnavailable:
+      case PlaybackCompletionTermination.rejected:
+        break;
+    }
+  }
+
+  SecurePlaybackException _attemptLimitException() => SecurePlaybackException(
+        SecurePlaybackFailure.accessDenied,
+        _attemptLimitMessage ?? appL10n().sysPlaybackNotAllowed,
+        statusCode: 403,
+        code: playbackCompletionLimitReachedCode,
+      );
+
+  /// Player position updates for completion counting. [isPlaying] must be
+  /// false while paused or buffering. No-op on the legacy route.
+  void onPlaybackPosition(Duration position, {required bool isPlaying}) {
+    if (_disposed ||
+        !_completionMode ||
+        _state == SecurePlaybackState.refreshingUrl) {
+      return;
+    }
+    _completion?.onPosition(position, isPlaying: isPlaying);
+  }
+
+  /// Closes the current watched interval (before a seek or stall).
+  void flushCompletionProgress() {
+    if (_disposed || !_completionMode) return;
+    _completion?.flush();
+  }
+
+  /// Genuine end-of-media event. On the completion route the final progress
+  /// (completed=true) is acknowledged before PLAYBACK_STOP is sent; on the
+  /// legacy route this is exactly [stop].
+  Future<void> completePlayback({
+    required Duration position,
+    required Duration duration,
+  }) {
+    final tracker = _completion;
+    if (!_completionMode || tracker == null) return stop();
+    return _completionStop ??= () async {
+      await tracker.complete(position: position, duration: duration);
+      await _analytics.stopCurrentSession();
+    }();
+  }
+
   void onPlayingChanged(bool isPlaying) {
     if (_disposed || _state == SecurePlaybackState.refreshingUrl) return;
+    if (!isPlaying && _completionMode) _completion?.flush();
     _setState(
       isPlaying ? SecurePlaybackState.playing : SecurePlaybackState.paused,
     );
@@ -174,6 +324,7 @@ class SecurePlaybackController extends ChangeNotifier {
 
   Future<void> _refresh() async {
     if (_disposed || _sessionId == null) return;
+    if (_completionMode) return _refreshCompletionSession();
     SecurityDebugLog.event(
       'REFRESH',
       'Refreshing signed access while preserving player state.',
@@ -237,6 +388,94 @@ class SecurePlaybackController extends ChangeNotifier {
     }
   }
 
+  /// Replaces only the CDN credentials of the current completion session:
+  /// same sessionId, no new streaming session, no attempt spent, pending
+  /// progress and watched coverage preserved.
+  Future<void> _refreshCompletionSession() async {
+    final sessionId = _sessionId!;
+    final tracker = _completion;
+    _refreshTimer?.cancel();
+    if (_attemptLimitReached) {
+      await _pausePlayer();
+      await _handleFailure(_attemptLimitException());
+      return;
+    }
+    final termination = tracker?.termination;
+    if (tracker == null ||
+        termination == PlaybackCompletionTermination.sessionNotFound ||
+        termination == PlaybackCompletionTermination.sessionInactive ||
+        termination == PlaybackCompletionTermination.rejected) {
+      SecurityDebugLog.event(
+        'REFRESH',
+        'Completion session is no longer active; it is not refreshed.',
+      );
+      await _pausePlayer();
+      await _handleFailure(SecurePlaybackException(
+        SecurePlaybackFailure.notFound,
+        appL10n().sysPlaybackContentOrSessionNotFound,
+      ));
+      return;
+    }
+    SecurityDebugLog.event(
+      'REFRESH',
+      'Refreshing CDN credentials of the completion session.',
+    );
+    tracker.flush();
+    _setState(SecurePlaybackState.refreshingUrl);
+    try {
+      final response = await _requestCompletionRefreshWithRetry(sessionId);
+      if (_disposed) return;
+      final restored = await _mediaLoader(response, isRefresh: true);
+      if (_disposed) return;
+      _applySession(response);
+      _sessionId = sessionId;
+      if (response.attempts != null) _attempts = response.attempts;
+      _setState(restored.isPlaying
+          ? SecurePlaybackState.playing
+          : SecurePlaybackState.paused);
+      _analytics.onPlayingChanged(restored.isPlaying);
+      _scheduleRefresh();
+    } on SecurePlaybackException catch (error) {
+      if (error.code == playbackCompletionLimitReachedCode) {
+        _attemptLimitReached = true;
+        _attemptLimitMessage = error.userMessage;
+      }
+      await _pausePlayer();
+      await _handleFailure(error);
+    } catch (error, stackTrace) {
+      SecurityDebugLog.exception(
+        'COMPLETION_SIGNED_URL_REFRESH',
+        error,
+        stackTrace,
+      );
+      await _pausePlayer();
+      await _handleFailure(SecurePlaybackException(
+        SecurePlaybackFailure.invalidResponse,
+        appL10n().msgSecurePlaybackNotRefreshed,
+      ));
+    }
+  }
+
+  Future<SignedPlaybackResponse> _requestCompletionRefreshWithRetry(
+    String sessionId,
+  ) async {
+    Future<SignedPlaybackResponse> request() =>
+        _repository.createCompletionSignedPlaybackSession(
+          contentId: contentId,
+          country: country,
+          type: type,
+          sessionId: sessionId,
+        );
+    try {
+      return await request();
+    } on SecurePlaybackException catch (error) {
+      if (!error.isTransient || _disposed) rethrow;
+      await Future<void>.delayed(const Duration(seconds: 2));
+      if (_disposed) rethrow;
+      return request();
+    }
+  }
+
   Future<void> handlePlayerHttp403() async {
     if (_disposed || _handledPlayer403) return;
     _handledPlayer403 = true;
@@ -249,10 +488,14 @@ class SecurePlaybackController extends ChangeNotifier {
 
   Future<void> onBackground() async {
     if (_disposed) return;
+    if (_completionMode) _completion?.flush();
     await _pausePlayer();
   }
 
   Future<void> onForeground() async {
+    if (!_disposed && _completionMode) {
+      unawaited(_completion?.resumeDelivery());
+    }
     if (_disposed || _currentAuthorization == null || _expiresAt == null) {
       return;
     }
@@ -353,11 +596,21 @@ class SecurePlaybackController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> stop() => _analytics.stopCurrentSession();
+  Future<void> stop() {
+    if (_completionMode) {
+      // After a genuine completion, PLAYBACK_STOP is sent by
+      // completePlayback() once the final progress is acknowledged.
+      if (_completionStop != null) return Future<void>.value();
+      _completion?.flush();
+    }
+    return _analytics.stopCurrentSession();
+  }
 
   @override
   void dispose() {
     if (_disposed) return;
+    final completionStop = _completionStop;
+    if (_completionMode && completionStop == null) _completion?.flush();
     _disposed = true;
     _state = SecurePlaybackState.disposed;
     _refreshTimer?.cancel();
@@ -369,7 +622,12 @@ class SecurePlaybackController extends ChangeNotifier {
     _expiresAt = null;
     _watermark = null;
     SecurePlaybackSessionRegistry.instance.remove(this);
-    unawaited(_analytics.dispose());
+    if (completionStop != null) {
+      // Keep PLAYBACK_STOP after the final progress acknowledgement.
+      unawaited(completionStop.whenComplete(_analytics.dispose));
+    } else {
+      unawaited(_analytics.dispose());
+    }
     super.dispose();
   }
 }

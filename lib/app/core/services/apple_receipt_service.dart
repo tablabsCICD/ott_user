@@ -40,6 +40,18 @@ class AppleReceiptService {
     return receipt;
   }
 
+  /// The app receipt only if it is already on the device; null otherwise.
+  /// Never refreshes it, so it cannot show an Apple ID prompt (safe during
+  /// background recovery).
+  Future<String?> loadExistingBase64AppReceipt() async {
+    try {
+      final receipt = (await SKReceiptManager.retrieveReceiptData()).trim();
+      return isBase64AppReceipt(receipt) ? receipt : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   @visibleForTesting
   static bool isBase64AppReceipt(String value) {
     final candidate = value.trim();

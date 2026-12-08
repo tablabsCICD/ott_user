@@ -2,9 +2,7 @@ import 'dart:convert';
 
 import 'package:ott/app/core/constant/api_constant.dart';
 import 'package:ott/app/core/network/api_helper.dart';
-import 'package:ott/app/core/services/wallet_platform.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
-import 'package:ott/data/models/response/addWalletResponse.dart';
 import 'package:ott/data/models/response/getWalletAmount.dart';
 import 'package:ott/data/models/response/walletHistory.dart';
 import 'package:ott/data/models/response/withdrawAmountResponse.dart';
@@ -12,42 +10,150 @@ import 'package:ott/data/models/user.dart';
 import 'package:ott/app/core/utils/app_l10n.dart';
 import 'package:ott/app/core/utils/movie_wallet_purchase_log.dart';
 
+/// Wallet credit state of an Apple transaction, as reported by the backend
+/// (`walletCreditStatus`). Only [credited] allows the app to finish the
+/// StoreKit transaction.
+enum AppleIapCreditStatus {
+  credited,
+  creditPending,
+  manualReview,
+  refunded,
+  revoked,
+
+  /// `NOT_CREDITED`: a closed purchase with no wallet credit (e.g. refunded
+  /// or revoked before credit). Routed to support; never retried.
+  notCredited,
+
+  /// A status string the app does not recognise: treated as not credited.
+  unknown,
+}
+
 class AppleIapWalletVerificationResult {
   const AppleIapWalletVerificationResult({
-    required this.success,
     required this.message,
+    this.status,
+    this.rawStatus,
     this.walletBalance,
     this.creditedAmount,
     this.requestedAmount,
-    this.deductionAmount,
-    this.deductionPercentage,
-    this.deductionReason,
-    this.operatingSystem,
-    this.paymentGateway,
-    this.settlementType,
     this.transactionId,
     this.alreadyProcessed = false,
+    this.paymentStatus,
+    this.walletHistoryId,
   });
 
-  final bool success;
+  /// Null when the response carried no `walletCreditStatus`.
+  final AppleIapCreditStatus? status;
+
+  /// The backend's status text, for logs.
+  final String? rawStatus;
   final String message;
   final double? walletBalance;
+
+  /// What the backend says it credited; never derived from the pack price.
   final double? creditedAmount;
   final double? requestedAmount;
-  final double? deductionAmount;
-  final double? deductionPercentage;
-  final String? deductionReason;
-  final String? operatingSystem;
-  final String? paymentGateway;
-  final String? settlementType;
   final String? transactionId;
 
   /// The backend had already credited this transaction earlier (idempotent
   /// replay); nothing new was added to the wallet by this call.
   final bool alreadyProcessed;
+
+  /// The backend's `paymentStatus` (`VERIFIED`, `REFUNDED`, ...), for logs.
+  final String? paymentStatus;
+
+  /// The wallet-history row of the credit; null until credited.
+  final int? walletHistoryId;
+
+  bool get isCredited => status == AppleIapCreditStatus.credited;
+
+  /// Parses a verify / status / retry response body: verify and retry `200`
+  /// are a flat object, status `200` and `409` wrap it under `data`.
+  ///
+  /// Credited only when `walletCreditStatus == CREDITED`, `paymentStatus`
+  /// is `VERIFIED` (or absent) and the root `success` is not false. A
+  /// `REFUNDED` / `REVOKED` payment status overrides everything, and
+  /// `requiresSupport: true` on a not-credited transaction means review.
+  static AppleIapWalletVerificationResult fromBody(
+    Map<String, dynamic> body, {
+    required String fallbackTransactionId,
+  }) {
+    final data = body['data'] is Map<String, dynamic>
+        ? body['data'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    dynamic value(String key) => data[key] ?? body[key];
+
+    String? normalized(dynamic raw) {
+      final text = raw?.toString().trim().toUpperCase().replaceAll(
+                RegExp(r'[\s-]+'),
+                '_',
+              ) ??
+          '';
+      return text.isEmpty ? null : text;
+    }
+
+    final rawStatus = normalized(value('walletCreditStatus'));
+    final paymentStatus = normalized(value('paymentStatus'));
+    final otherStatuses = {
+      for (final key in const [
+        'paymentStatus',
+        'status',
+        'transactionStatus',
+        'appleStatus',
+      ])
+        normalized(value(key)),
+      rawStatus,
+    };
+    AppleIapCreditStatus? status;
+    if (otherStatuses.contains('REVOKED')) {
+      status = AppleIapCreditStatus.revoked;
+    } else if (otherStatuses.contains('REFUNDED')) {
+      status = AppleIapCreditStatus.refunded;
+    } else if (rawStatus != null) {
+      status = switch (rawStatus) {
+        'CREDITED' => AppleIapCreditStatus.credited,
+        'CREDIT_PENDING' => AppleIapCreditStatus.creditPending,
+        'MANUAL_REVIEW_REQUIRED' => AppleIapCreditStatus.manualReview,
+        'NOT_CREDITED' => AppleIapCreditStatus.notCredited,
+        _ => AppleIapCreditStatus.unknown,
+      };
+    }
+    if (status == AppleIapCreditStatus.credited &&
+        ((paymentStatus != null && paymentStatus != 'VERIFIED') ||
+            body['success'] == false)) {
+      // Never an active credit: e.g. a 409 view or a review payment state.
+      status = AppleIapCreditStatus.manualReview;
+    }
+    if (status != AppleIapCreditStatus.credited &&
+        value('requiresSupport') == true &&
+        status != AppleIapCreditStatus.refunded &&
+        status != AppleIapCreditStatus.revoked) {
+      status = AppleIapCreditStatus.manualReview;
+    }
+
+    final transactionId =
+        (value('transactionId') ?? value('transaction_id'))?.toString().trim();
+    return AppleIapWalletVerificationResult(
+      status: status,
+      rawStatus: rawStatus,
+      message: body['message']?.toString() ?? '',
+      walletBalance: _asDouble(value('walletBalance') ?? value('balance')),
+      creditedAmount: _asDouble(value('creditedAmount')),
+      requestedAmount: _asDouble(value('requestedAmount')),
+      transactionId: transactionId == null || transactionId.isEmpty
+          ? fallbackTransactionId
+          : transactionId,
+      // `duplicate` is the backend's name; `alreadyProcessed` kept for
+      // compatibility.
+      alreadyProcessed:
+          value('duplicate') == true || value('alreadyProcessed') == true,
+      paymentStatus: paymentStatus,
+      walletHistoryId: _asInt(value('walletHistoryId')),
+    );
+  }
 }
 
-/// A failed Apple IAP verification call, classified for retry decisions.
+/// A failed Apple IAP backend call, classified for retry decisions.
 /// [message] may contain backend text and is for logs, not for users.
 class AppleIapVerificationException implements Exception {
   const AppleIapVerificationException(
@@ -62,9 +168,29 @@ class AppleIapVerificationException implements Exception {
   final bool isTransient;
   final int? statusCode;
 
+  /// The transaction belongs to a different Filmytell account.
+  bool get isForbidden => statusCode == 403;
+
+  /// The backend does not know this transaction (yet).
+  bool get isNotFound => statusCode == 404;
+
   @override
   String toString() => message;
 }
+
+/// `POST api/apple-iap/account-token` failed or returned no valid UUID.
+class AppleIapAccountTokenException implements Exception {
+  const AppleIapAccountTokenException(this.reason);
+
+  final String reason;
+
+  @override
+  String toString() => 'AppleIapAccountTokenException($reason)';
+}
+
+final RegExp _uuidPattern = RegExp(
+  r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+);
 
 class WalletService {
   WalletService({
@@ -76,6 +202,13 @@ class WalletService {
 
   final ApiHelper _apiHelper;
   final LocalSharePreferences _preferences;
+
+  /// Apple IAP request timeouts. A timeout is always temporary: the payment
+  /// stays pending and is re-checked (never reported as failed). The status
+  /// GET uses [ApiHelper.getApi]'s 10 s timeout.
+  static const Duration appleAccountTokenTimeout = Duration(seconds: 15);
+  static const Duration appleVerifyTimeout = Duration(seconds: 15);
+  static const Duration appleRetryTimeout = Duration(seconds: 15);
 
   Future<User?> _getUser() => _preferences.getUser();
 
@@ -94,44 +227,6 @@ class WalletService {
     return GetWalletAmountResponse.fromJson(
       jsonDecode(response.body) as Map<String, dynamic>,
     );
-  }
-
-  Future<AddWalletAmountResponse> addWalletAmount(double amount) async {
-    if (WalletPlatform.isIOS) {
-      throw StateError(
-        'Direct wallet recharge is unavailable on iOS. Use Apple In-App Purchase.',
-      );
-    }
-
-    final user = await _getUser();
-    if (user?.id == null) {
-      throw Exception('User not found');
-    }
-
-    final body = <String, dynamic>{
-      'amount': amount,
-      'userId': user!.id,
-      //"operatingSystem": "IOS"
-    };
-    final operatingSystem = WalletPlatform.operatingSystem;
-    if (operatingSystem != null) {
-      //body['operatingSystem'] = operatingSystem;
-    }
-
-    final response = await _apiHelper.postApiWithBody(
-      ApiConstant.addMoneyToWallet,
-      body,
-    );
-    if (response.statusCode != 200) {
-      throw Exception('Failed to add wallet amount');
-    }
-
-    final decoded = jsonDecode(response.body);
-    if (decoded is! Map<String, dynamic>) {
-      throw Exception('Wallet credit returned an invalid response');
-    }
-
-    return AddWalletAmountResponse.fromJson(decoded);
   }
 
   Future<WalletHistory> getTransactionHistory() async {
@@ -204,145 +299,155 @@ class WalletService {
     return parsed;
   }
 
+  // ---------------------------------------------------------------------------
+  // Apple In-App Purchase (iOS)
+  // ---------------------------------------------------------------------------
+
+  /// `POST api/apple-iap/account-token`: the UUID to pass to StoreKit as
+  /// `appAccountToken` for the signed-in user's next purchase.
+  Future<String> fetchAppleAccountToken() async {
+    final response = await _apiHelper
+        .postApiWithBody(ApiConstant.appleIapAccountToken, const {})
+        .timeout(appleAccountTokenTimeout);
+    final statusCode = response.statusCode as int;
+    if (statusCode < 200 || statusCode >= 300) {
+      throw AppleIapAccountTokenException('http_$statusCode');
+    }
+    final body = _decodeBody(response.body as String);
+    final data = body['data'] is Map<String, dynamic>
+        ? body['data'] as Map<String, dynamic>
+        : const <String, dynamic>{};
+    final token =
+        (data['appAccountToken'] ?? body['appAccountToken'])?.toString().trim();
+    if (token == null || !_uuidPattern.hasMatch(token)) {
+      throw const AppleIapAccountTokenException('invalid_token');
+    }
+    return token.toLowerCase();
+  }
+
+  /// `POST api/apple/verify`. The backend verifies the StoreKit 2 signed
+  /// transaction with Apple and credits the wallet from its own
+  /// product-to-amount map: no amount or user ID is sent.
   Future<AppleIapWalletVerificationResult> verifyAppleIapPurchase({
     required String productId,
     required String transactionId,
-    required int walletAmount,
-    required String receiptData,
     String? signedTransactionInfo,
+    String? receiptData,
   }) async {
-    final user = await _getUser();
-    if (user?.id == null) {
-      throw const AppleIapVerificationException(
-        'User not found',
-        reason: 'no_user',
-        isTransient: true,
-      );
-    }
-
-    // Request contract unchanged. Network errors (SocketException,
-    // ClientException, TimeoutException) propagate and are retried.
     final response = await _apiHelper.postApiWithBody(
-      ApiConstant.verifyAppleIapPurchase,
+      ApiConstant.appleVerify,
       {
-        'userId': user!.id,
         'platform': 'IOS',
         'productId': productId,
+        // Both spellings: the published spec uses `transactionId`, the
+        // Swagger DTO (AppleIapWalletPurchaseRequest) `transaction_id`.
+        // Always strings: Apple IDs exceed JavaScript's safe integer range.
+        'transactionId': transactionId,
         'transaction_id': transactionId,
-        'verificationData': receiptData,
-        // StoreKit 2 signed transaction (JWS) for this purchase, a field of
-        // the backend's AppleIapWalletPurchaseRequest. Sent with the receipt,
-        // never instead of it, and never logged.
+        // The original StoreKit JWS, never logged or stored.
         if (signedTransactionInfo != null && signedTransactionInfo.isNotEmpty)
           'signedTransactionInfo': signedTransactionInfo,
+        // Legacy app receipt: only when already on the device.
+        if (receiptData != null && receiptData.isNotEmpty)
+          'verificationData': receiptData,
       },
-    ).timeout(const Duration(seconds: 30));
+    ).timeout(appleVerifyTimeout);
+    return _creditResult(response, transactionId);
+  }
 
-    Object? responseBody;
+  /// `GET api/apple-iap/transactions/{transactionId}`.
+  Future<AppleIapWalletVerificationResult> getAppleIapTransactionStatus(
+    String transactionId,
+  ) async {
+    final response = await _apiHelper
+        .getApi(ApiConstant.appleIapTransactionStatus(transactionId));
+    return _creditResult(response, transactionId);
+  }
+
+  /// `POST api/apple-iap/transactions/{transactionId}/retry`: asks the backend
+  /// to retry a pending credit, or to look up a transaction it has not seen
+  /// (`?environment=Sandbox` only for a Sandbox transaction).
+  Future<AppleIapWalletVerificationResult> retryAppleIapTransaction(
+    String transactionId, {
+    String? environment,
+  }) async {
+    final response = await _apiHelper
+        .postApiWithBody(
+          ApiConstant.appleIapTransactionRetry(
+            transactionId,
+            environment: environment,
+          ),
+          const {},
+        )
+        .timeout(appleRetryTimeout);
+    return _creditResult(response, transactionId);
+  }
+
+  Map<String, dynamic> _decodeBody(String raw) {
     try {
-      responseBody = jsonDecode(response.body);
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) return decoded;
     } on FormatException {
-      responseBody = null; // e.g. an HTML error page from a proxy
+      // e.g. an HTML error page from a proxy
     }
-    final body = responseBody is Map<String, dynamic>
-        ? responseBody
-        : <String, dynamic>{};
+    return <String, dynamic>{};
+  }
 
+  /// Classifies an Apple endpoint response. Network errors (SocketException,
+  /// ClientException, TimeoutException) propagate and are retried.
+  AppleIapWalletVerificationResult _creditResult(
+    dynamic response,
+    String transactionId,
+  ) {
     final statusCode = response.statusCode as int;
-    if (statusCode != 200) {
-      // Server errors, throttling and an expired session are temporary: the
-      // transaction stays unfinished and is retried. Other 4xx responses are
-      // treated as a rejection.
+    final body = _decodeBody(response.body as String);
+    final data = body['data'];
+    if (statusCode == 409 &&
+        data is Map<String, dynamic> &&
+        data['walletCreditStatus'] != null) {
+      // A known transaction without an active credit (closed, refunded,
+      // revoked or under review): read its state; never a credit.
+      final result = AppleIapWalletVerificationResult.fromBody(
+        body,
+        fallbackTransactionId: transactionId,
+      );
+      if (result.transactionId != transactionId) {
+        throw AppleIapVerificationException(
+          'Apple response was for a different transaction',
+          statusCode: statusCode,
+          reason: 'transaction_mismatch',
+          isTransient: false,
+        );
+      }
+      return result;
+    }
+    if (statusCode < 200 || statusCode >= 300) {
+      // 400: rejected. 403: another account's transaction. 404: unknown to
+      // the backend (yet). 401/408/429/5xx: temporary. Other 4xx: rejected.
       final transient = statusCode >= 500 ||
           statusCode == 401 ||
-          statusCode == 403 ||
+          statusCode == 404 ||
           statusCode == 408 ||
           statusCode == 429;
       throw AppleIapVerificationException(
-        body['message']?.toString() ?? 'Apple purchase verification failed',
+        body['message']?.toString() ?? 'Apple purchase request failed',
         statusCode: statusCode,
         reason: 'http_$statusCode',
         isTransient: transient,
       );
     }
-
-    final data = body['data'] is Map<String, dynamic>
-        ? body['data'] as Map<String, dynamic>
-        : <String, dynamic>{};
-    // Never interpret an ambiguous 200 response as a verified purchase.
-    final success = body['success'] == true || data['success'] == true;
-    final creditedAmount =
-        _asDouble(body['creditedAmount'] ?? data['creditedAmount']);
-    final requestedAmount =
-        _asDouble(body['requestedAmount'] ?? data['requestedAmount']) ??
-            walletAmount.toDouble();
-    final deductionAmount = _asDouble(
-          body['deductionAmount'] ?? data['deductionAmount'],
-        ) ??
-        (creditedAmount == null ? null : requestedAmount - creditedAmount);
-    final result = AppleIapWalletVerificationResult(
-      success: success,
-      message: body['message']?.toString() ??
-          (success
-              ? 'Wallet credited successfully'
-              : 'Apple purchase verification failed'),
-      walletBalance: _asDouble(
-        body['walletBalance'] ??
-            body['balance'] ??
-            (body['data'] is Map<String, dynamic>
-                ? (body['data'] as Map<String, dynamic>)['balance']
-                : null),
-      ),
-      // Only what the backend reports: it may deduct Apple charges, so the
-      // pack price is not assumed to be the credited amount.
-      creditedAmount: creditedAmount,
-      requestedAmount: requestedAmount,
-      deductionAmount: deductionAmount,
-      deductionPercentage: _asDouble(
-            body['deductionPercentage'] ?? data['deductionPercentage'],
-          ) ??
-          (deductionAmount == null || requestedAmount <= 0
-              ? null
-              : (deductionAmount / requestedAmount) * 100),
-      deductionReason:
-          (body['deductionReason'] ?? data['deductionReason'])?.toString() ??
-              'iOS payment gateway charges',
-      operatingSystem:
-          (body['operatingSystem'] ?? data['operatingSystem'])?.toString() ??
-              'IOS',
-      paymentGateway:
-          (body['paymentGateway'] ?? data['paymentGateway'])?.toString() ??
-              'APPLE',
-      settlementType:
-          (body['settlementType'] ?? data['settlementType'])?.toString() ??
-              'MONTHLY',
-      transactionId: (body['transactionId'] ??
-              body['transaction_id'] ??
-              data['transactionId'] ??
-              data['transaction_id'] ??
-              transactionId)
-          .toString(),
-      alreadyProcessed: body['alreadyProcessed'] == true ||
-          data['alreadyProcessed'] == true,
+    final result = AppleIapWalletVerificationResult.fromBody(
+      body,
+      fallbackTransactionId: transactionId,
     );
-
-    if (!result.success) {
-      throw AppleIapVerificationException(
-        result.message,
-        statusCode: statusCode,
-        reason: 'not_verified',
-        isTransient: false,
-      );
-    }
     if (result.transactionId != transactionId) {
       throw AppleIapVerificationException(
-        'Apple verification returned a different transaction',
+        'Apple response was for a different transaction',
         statusCode: statusCode,
         reason: 'transaction_mismatch',
         isTransient: false,
       );
     }
-
     return result;
   }
 
@@ -375,6 +480,12 @@ class WalletService {
       };
     }
   }
+}
+
+int? _asInt(dynamic value) {
+  if (value == null) return null;
+  if (value is num) return value.toInt();
+  return int.tryParse(value.toString());
 }
 
 double? _asDouble(dynamic value) {

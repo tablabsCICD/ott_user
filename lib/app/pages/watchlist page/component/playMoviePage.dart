@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:http/http.dart' as http;
+import 'package:ott/app/core/utils/content_type.dart';
 import 'package:ott/app/core/utils/app_orientation.dart';
 import 'package:ott/app/core/network/anti_piracy_api_client.dart';
 import 'package:ott/app/core/services/anti_piracy_service.dart';
@@ -535,15 +536,25 @@ class _PlayMediaPageState extends State<PlayMediaPage>
       previous.dispose();
     }
     _currentRemotePlaybackUrl = sourceUrl;
+    final playbackType = widget.content!.type!.toLowerCase() == "series"
+        ? "EPISODE"
+        : widget.content!.type!;
+    final normalizedType = playbackType == "EPISODE"
+        ? "EPISODE"
+        : ContentType.normalize(playbackType);
     final controller = SecurePlaybackController(
         contentId: contentId,
         originalPlaybackUrl: sourceUrl,
         country: _resolvePlaybackCountryCode(),
         mediaLoader: _loadSecureMedia,
         pausePlayer: _pauseActivePlayer,
-        type: widget.content!.type!.toLowerCase() == "series"
-            ? "EPISODE"
-            : widget.content!.type!);
+        type: playbackType,
+        // Completion-based attempt counting (behind its own route switch)
+        // applies to movies, short films and series episodes (as final_ott).
+        completionCountingEligible: !kIsWeb &&
+            (normalizedType == 'EPISODE' ||
+                normalizedType == ContentType.movie ||
+                normalizedType == ContentType.shortFilm));
     _securePlaybackController = controller;
     controller.addListener(_onSecurePlaybackChanged);
     await controller.start();
@@ -967,6 +978,9 @@ class _PlayMediaPageState extends State<PlayMediaPage>
 
       if (value.isBuffering != lastBuffering) {
         lastBuffering = value.isBuffering;
+        if (value.isBuffering) {
+          _securePlaybackController?.flushCompletionProgress();
+        }
         SecurityDebugLog.event(
           'PLAYER',
           'AVPlayer buffering=${value.isBuffering} positionMs=${value.position.inMilliseconds}.',
@@ -1205,6 +1219,9 @@ class _PlayMediaPageState extends State<PlayMediaPage>
         if (mounted) setState(() {});
       }))
       ..add(player.stream.buffering.listen((isBuffering) {
+        if (isBuffering) {
+          _securePlaybackController?.flushCompletionProgress();
+        }
         SecurityDebugLog.event(
           'PLAYER',
           'media_kit buffering=$isBuffering positionMs=${player.state.position.inMilliseconds}.',
@@ -1320,6 +1337,10 @@ class _PlayMediaPageState extends State<PlayMediaPage>
         duration: nativeValue.duration,
         isPlaying: nativeValue.isPlaying && !nativeValue.isBuffering,
       );
+      _securePlaybackController?.onPlaybackPosition(
+        nativeValue.position,
+        isPlaying: nativeValue.isPlaying && !nativeValue.isBuffering,
+      );
       if (nativeValue.isPlaying &&
           (nativeValue.position - _lastSavedPosition).inSeconds >= 15) {
         _saveProgress();
@@ -1341,6 +1362,10 @@ class _PlayMediaPageState extends State<PlayMediaPage>
     _feedWatchTracker(
       position: state.position,
       duration: state.duration,
+      isPlaying: state.playing && !state.buffering,
+    );
+    _securePlaybackController?.onPlaybackPosition(
+      state.position,
       isPlaying: state.playing && !state.buffering,
     );
 
@@ -1370,7 +1395,16 @@ class _PlayMediaPageState extends State<PlayMediaPage>
         duration: duration,
       );
     }
-    unawaited(_securePlaybackController?.stop());
+    // Legacy route: identical to stop(). Completion route: the final progress
+    // (completed=true) is acknowledged before PLAYBACK_STOP; seeking to the
+    // end is not reported as a completion.
+    unawaited(_securePlaybackController?.completePlayback(
+      position: (nativeValue?.isInitialized == true
+              ? nativeValue!.position
+              : _player?.state.position) ??
+          Duration.zero,
+      duration: duration ?? Duration.zero,
+    ));
     if (_handlingEnd || !_isSeries) return;
     _handlingEnd = true;
     unawaited(_playNextEpisode());
@@ -1805,6 +1839,7 @@ class _PlayMediaPageState extends State<PlayMediaPage>
   }
 
   void _seekBy(Duration delta) {
+    _securePlaybackController?.flushCompletionProgress();
     // _showControls();
     _seekIndicatorTimer?.cancel();
     setState(() {
@@ -1872,6 +1907,7 @@ class _PlayMediaPageState extends State<PlayMediaPage>
   }
 
   void _seekTo(Duration position) {
+    _securePlaybackController?.flushCompletionProgress();
     final duration = _currentDuration;
     final target = _boundedPosition(position, duration);
     final youtubeController = _youtubeController;
