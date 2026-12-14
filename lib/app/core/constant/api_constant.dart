@@ -114,7 +114,15 @@ class ApiConstant {
         .toString();
   }
 
-  static String uploadImg = "${baseUrl}api/other/upload-file";
+  /// Public (anonymous) detail of one title; returns the object directly.
+  /// [type]: MOVIE, SERIES, SHORT_FILM or MINI_SERIES.
+  static String publicContentDetail({required String type, required int id}) {
+    return Uri.parse("${baseUrl}api/forUser/public/Content/Detail")
+        .replace(queryParameters: {'type': type, 'id': id.toString()})
+        .toString();
+  }
+
+  static String uploadImg ="${baseUrl}api/other/upload-file";
 
   // get all languges
   static String fetchLang = "${baseUrl}api/Languages/getAll";

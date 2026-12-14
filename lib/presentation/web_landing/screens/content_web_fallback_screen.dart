@@ -12,7 +12,9 @@ import 'package:ott/app/core/constant/app_constant.dart';
 import 'package:ott/app/core/constant/image_constant.dart';
 import 'package:ott/app/core/network/api_helper.dart';
 import 'package:ott/app/core/services/DeepLinkService.dart';
+import 'package:ott/app/core/services/public_catalogue_service.dart';
 import 'package:ott/app/core/utils/content_type.dart';
+import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/app/pages/movie%20details%20page/MovieDetailsPage.dart';
 import 'package:ott/app/pages/series%20details%20page/seriesdetailspage.dart';
 import 'package:ott/app/pages/shorts%20page/component/ShortsPlayerPage.dart';
@@ -21,9 +23,11 @@ import 'package:ott/app/provider/shorts_provider.dart';
 import 'package:ott/app/provider/themeProvider.dart';
 import 'package:ott/app/widgets/show_toast.dart';
 import 'package:ott/data/models/content.dart';
+import 'package:ott/data/models/public_content_detail.dart';
 import 'package:ott/data/models/response/getContentResponse.dart';
 import 'package:ott/data/models/shorts.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
+import 'package:ott/presentation/web_landing/models/web_landing_provider.dart';
 
 class ContentWebFallbackScreen extends StatefulWidget {
   const ContentWebFallbackScreen({
@@ -59,20 +63,98 @@ class _ContentWebFallbackScreenState extends State<ContentWebFallbackScreen> {
     }
   }
 
+  /// The public catalogue type of this link. `/short/` and `/miniseries/`
+  /// links are Mini-Series (short_master); the others are content_list.
+  PublicContentType? get _publicType {
+    switch (widget.contentType) {
+      case DeepLinkContentType.movie:
+        return PublicContentType.movie;
+      case DeepLinkContentType.shortFilm:
+        return PublicContentType.shortFilm;
+      case DeepLinkContentType.series:
+        return PublicContentType.series;
+      case DeepLinkContentType.miniSeries:
+      case DeepLinkContentType.short:
+        return PublicContentType.miniSeries;
+      case DeepLinkContentType.gift:
+      case DeepLinkContentType.register:
+        return null;
+    }
+  }
+
+  bool get _isMiniSeriesLink =>
+      _publicType == PublicContentType.miniSeries;
+
+  Future<bool> _hasSession() async {
+    try {
+      final token =
+          await LocalSharePreferences.localSharePreferences.getAuthToken();
+      return token != null && token.trim().isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Public metadata from the Content Detail API. Returns true when the
+  /// screen is settled (title shown, or "not available" shown).
+  Future<bool> _loadPublicDetail() async {
+    final type = _publicType;
+    if (type == null) return false;
+    final service = PublicCatalogueService.instance;
+    // content_list types share one id space, so a /movie/ link to a short
+    // film is the same title; never cross into Mini-Series (other table).
+    final candidates = type.isContentList
+        ? [
+            type,
+            ...PublicContentType.values
+                .where((t) => t.isContentList && t != type),
+          ]
+        : [type];
+    var unavailable = false;
+    for (final candidate in candidates) {
+      final result = await service.fetchDetail(candidate, widget.contentId);
+      if (result.isFound) {
+        if (mounted) {
+          setState(() {
+            _content = result.detail!.toContent();
+            _isLoading = false;
+          });
+        }
+        return true;
+      }
+      if (!result.isUnavailable) return false; // not deployed / error
+      unavailable = true;
+    }
+    if (unavailable && mounted) {
+      setState(() {
+        _errorMessage = 'This title is not available right now.';
+        _isLoading = false;
+      });
+      return true;
+    }
+    return false;
+  }
+
   Future<void> _fetchContentDetails() async {
     setState(() {
       _isLoading = true;
       _errorMessage = null;
     });
 
+    final shortProvider = Provider.of<ShortProvider>(context, listen: false);
+    final dashboardProvider =
+        Provider.of<DashboardProvider>(context, listen: false);
     try {
-      if (widget.contentType == DeepLinkContentType.short ||
-          widget.contentType == DeepLinkContentType.miniSeries) {
-        final shortProvider =
-            Provider.of<ShortProvider>(context, listen: false);
+      final signedIn = await _hasSession();
+
+      // Signed-out visitors: public metadata only (no sign-in needed).
+      if (!signedIn && await _loadPublicDetail()) return;
+
+      if (_isMiniSeriesLink) {
+        // Mini-Series detail (needed by the player for signed-in viewers).
         await shortProvider.fetchShortDetail(widget.contentId, 1);
         final detail = shortProvider.shortDetail;
-        if (detail != null && detail.id > 0) {
+        if (detail != null && detail.id == widget.contentId) {
           if (mounted) {
             setState(() {
               _shortDetail = detail;
@@ -82,37 +164,63 @@ class _ContentWebFallbackScreenState extends State<ContentWebFallbackScreen> {
           }
           return;
         }
-      }
-
-      // Fetch standard content
-      final dashboardProvider =
-          Provider.of<DashboardProvider>(context, listen: false);
-      final fetched = await dashboardProvider.getContentById(widget.contentId);
-      if (fetched != null && fetched.id != null && fetched.id! > 0) {
-        if (mounted) {
-          setState(() {
-            _content = fetched;
-            _isLoading = false;
-          });
-        }
-        return;
-      }
-
-      // Fallback direct API query if provider failed
-      final directUrl = ApiConstant.getVideoById(widget.contentId, 1);
-      final response = await ApiHelper().getApi(directUrl);
-      if (response.statusCode == 200) {
-        final responseBody = json.decode(response.body);
-        final contentResponse = GetContentResponse.fromJson(responseBody);
-        if (contentResponse.success == true &&
-            contentResponse.data?.contentList != null) {
+        // Never fall through to the movie/series lookups: the same number
+        // there is a different title.
+      } else {
+        // Fetch standard content
+        final fetched =
+            await dashboardProvider.getContentById(widget.contentId);
+        if (fetched != null && fetched.id == widget.contentId) {
           if (mounted) {
             setState(() {
-              _content = contentResponse.data!.contentList!;
+              _content = fetched;
               _isLoading = false;
             });
           }
           return;
+        }
+
+        // Fallback direct API query if provider failed
+        final directUrl = ApiConstant.getVideoById(widget.contentId, 1);
+        final response = await ApiHelper().getApi(directUrl);
+        if (response.statusCode == 200) {
+          final responseBody = json.decode(response.body);
+          final contentResponse = GetContentResponse.fromJson(responseBody);
+          final item = contentResponse.data?.contentList;
+          if (contentResponse.success == true &&
+              item != null &&
+              item.id == widget.contentId) {
+            if (mounted) {
+              setState(() {
+                _content = item;
+                _isLoading = false;
+              });
+            }
+            return;
+          }
+        }
+      }
+
+      // Signed-in visitors whose protected lookups failed: public metadata.
+      if (signedIn && await _loadPublicDetail()) return;
+
+      // Detail API not deployed on this backend yet: legacy catalogue scan.
+      if (PublicCatalogueService.instance.endpointKnownMissing) {
+        final landing = WebLandingProvider();
+        try {
+          final publicContent = await landing.findPublicContent(
+            widget.contentId,
+            miniSeries: _isMiniSeriesLink,
+          );
+          if (publicContent != null && mounted) {
+            setState(() {
+              _content = publicContent;
+              _isLoading = false;
+            });
+            return;
+          }
+        } finally {
+          landing.dispose();
         }
       }
 

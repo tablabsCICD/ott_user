@@ -4,7 +4,7 @@
     "details": [
       {
         "appIDs": [
-          "6783863260.com.filmytell.ott"
+          "2KXZ4D5XSK.com.filmytell.ott"
         ],
         "components": [
           {
@@ -14,7 +14,7 @@
         ]
       },
       {
-        "appID": "6783863260.com.filmytell.ott",
+        "appID": "2KXZ4D5XSK.com.filmytell.ott",
         "paths": [
           "*"
         ]

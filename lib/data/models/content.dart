@@ -271,8 +271,8 @@ class Content {
                 : LanguageList(language: e.toString()))
             .toList(),
 
-        castList:
-            (json['castList'] as List?)?.map((e) => e.toString()).toList(),
+        // Public APIs send cast as {name, role, image}; older ones as names.
+        castList: _personNames(json['castList']),
 
         genreList:
             (json['genreList'] as List?)?.map((e) => e.toString()).toList(),
@@ -346,7 +346,7 @@ class Content {
         mediaHouseId: _asInt(json['mediaHouseId']),
 
         ratingCount: _asInt(json['ratingCount']),
-        rentlDuration: json['rentlDuration'],
+        rentlDuration: json['rentlDuration']?.toString(),
         isRental: json['isRental'] == true,
 
         watchedSeconds: _asInt(json['watchedSeconds']),
@@ -707,6 +707,17 @@ String? _sanitizeUrl(String? raw) {
     url = 'https://${url.substring(7)}';
   }
   return url;
+}
+
+List<String>? _personNames(dynamic value) {
+  if (value is! List) return null;
+  final out = <String>[];
+  for (final item in value) {
+    final name = (item is Map ? item['name'] : item)?.toString().trim() ?? '';
+    if (name.isEmpty || name.toLowerCase() == 'null') continue;
+    if (!out.contains(name)) out.add(name);
+  }
+  return out;
 }
 
 class Availability {

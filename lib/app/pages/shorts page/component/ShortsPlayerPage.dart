@@ -42,6 +42,16 @@ String _resolveShortPlaybackCountryCode() {
   return 'IN';
 }
 
+/// Delay before the series detail is refreshed after a view is recorded.
+const Duration viewRefreshDelay = Duration(seconds: 4);
+
+/// Episode indexes whose posters are warmed around [index]: the previous one
+/// and the next two, within [0, count).
+List<int> neighbourPosterIndexes(int index, int count) => [
+      for (final i in [index - 1, index + 1, index + 2])
+        if (i >= 0 && i < count) i,
+    ];
+
 class ShortsPlayerPage extends StatefulWidget {
   final ShortDetailModel short;
   const ShortsPlayerPage({super.key, required this.short});
@@ -162,6 +172,29 @@ class _ShortsPlayerPageState extends State<ShortsPlayerPage>
   }
 
   /// Stops and releases whichever player is currently active.
+  /// The previous episode's player being released in the background (see
+  /// [_releaseActivePlayerInBackground]).
+  Future<void>? _pendingRelease;
+
+  /// Swipe path: detaches and silences the current player now and releases it
+  /// while the next episode's playback access is being requested, instead of
+  /// waiting for the release first. [_awaitPendingRelease] finishes it before
+  /// a new player is created, so two decoders never run at once.
+  void _releaseActivePlayerInBackground() {
+    final previous = _pendingRelease;
+    final release = _disposeActivePlayer().catchError((Object _) {});
+    _pendingRelease = previous == null
+        ? release
+        : Future.wait([previous, release]).then((_) {});
+  }
+
+  Future<void> _awaitPendingRelease() async {
+    final pending = _pendingRelease;
+    if (pending == null) return;
+    await pending;
+    if (identical(_pendingRelease, pending)) _pendingRelease = null;
+  }
+
   Future<void> _disposeActivePlayer() async {
     final oldMediaKit = _controller;
     final oldNative = _nativeController;
@@ -177,9 +210,18 @@ class _ShortsPlayerPageState extends State<ShortsPlayerPage>
     oldNative?.removeListener(_onNativePlayerChanged);
     _positionNotifier.value = Duration.zero;
     _isBuffering = false;
-    await oldNative?.pause();
+    // Silence it first (both pauses start now), so the next episode never
+    // overlaps its audio, then release the decoder.
+    final pauses = <Future<void>>[
+      if (oldNative != null) oldNative.pause(),
+      if (oldMediaKit != null) oldMediaKit.pause(),
+    ];
+    for (final pause in pauses) {
+      try {
+        await pause;
+      } catch (_) {}
+    }
     await oldNative?.dispose();
-    await oldMediaKit?.pause();
     await oldMediaKit?.dispose();
     _EpisodeLoadTrace.log(
         'MINI_SERIES_EPISODE_DISPOSE',
@@ -338,6 +380,7 @@ class _ShortsPlayerPageState extends State<ShortsPlayerPage>
       _hasFullSeriesGiftAccess = detail.hasFullSeriesGiftAccess;
     });
 
+    _precacheNeighbourPosters(0);
     await _loadPart(0, reason: 'open');
   }
 
@@ -501,7 +544,9 @@ class _ShortsPlayerPageState extends State<ShortsPlayerPage>
           '${trace.ids} source=cache (no request)');
 
       _releaseSecureController();
-      await _disposeActivePlayer();
+      // Previously awaited here, adding the whole release time to every
+      // swipe; now it overlaps the playback-access request.
+      _releaseActivePlayerInBackground();
       if (mounted) setState(() {});
 
       if (!_isPartAccessible(part)) {
@@ -655,6 +700,10 @@ class _ShortsPlayerPageState extends State<ShortsPlayerPage>
         .addShortView(partId: partId)
         .timeout(const Duration(seconds: 8), onTimeout: () => false);
     if (!mounted) return;
+    // The detail refresh is not needed to play: let the episode's first
+    // segments download without competing for bandwidth.
+    await Future<void>.delayed(viewRefreshDelay);
+    if (!mounted) return;
     final watch = Stopwatch()..start();
     await _refreshFromBackend();
     _EpisodeLoadTrace.log(
@@ -727,6 +776,12 @@ class _ShortsPlayerPageState extends State<ShortsPlayerPage>
     }
 
     await _disposeActivePlayer();
+    // The previous episode's background release must finish before a new
+    // decoder is created (bounded resources, never two players at once).
+    await _awaitPendingRelease();
+    if (generation != _loadGeneration || !mounted) {
+      return SecureMediaRestoreResult(isPlaying: false);
+    }
 
     if (_useNativePlayer) {
       final nativeResult = await _loadNativeMedia(
@@ -983,6 +1038,7 @@ class _ShortsPlayerPageState extends State<ShortsPlayerPage>
       _displayIndex = index;
       _controlsVisible = true;
     });
+    _precacheNeighbourPosters(index);
     // Restart the shared timeout; it only hides once the episode plays.
     _scheduleControlsHide();
     await _loadPart(index);
@@ -1154,12 +1210,7 @@ class _ShortsPlayerPageState extends State<ShortsPlayerPage>
     }
 
     if (controller == null || videoController == null) {
-      return const Positioned.fill(
-        child: ShimmerLoader(
-          height: double.infinity,
-          width: double.infinity,
-        ),
-      );
+      return Positioned.fill(child: _episodePlaceholder());
     }
 
     return Positioned.fill(
@@ -1170,6 +1221,53 @@ class _ShortsPlayerPageState extends State<ShortsPlayerPage>
       ),
     );
   }
+
+  /// While an episode starts: its own poster (public artwork, already shown
+  /// in the episode list) with a small spinner, instead of a full-screen
+  /// shimmer. Always the episode being opened, never a stale one.
+  Widget _episodePlaceholder() {
+    final index = _displayIndex;
+    final thumbnail = index >= 0 && index < _parts.length
+        ? _parts[index].thumbnail.trim()
+        : '';
+    if (thumbnail.isEmpty) {
+      return const ShimmerLoader(height: double.infinity, width: double.infinity);
+    }
+    return Stack(
+      key: ValueKey('mini-series-placeholder-$index'),
+      fit: StackFit.expand,
+      children: [
+        const ColoredBox(color: Colors.black),
+        Image.network(
+          thumbnail,
+          fit: BoxFit.cover,
+          gaplessPlayback: false,
+          errorBuilder: (_, __, ___) =>
+              const ShimmerLoader(height: double.infinity, width: double.infinity),
+        ),
+        const Center(
+          child: SizedBox(
+            width: 28,
+            height: 28,
+            child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white70),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Warms the image cache with the posters around [index] (bounded: the
+  /// previous one and the next two), so a swipe shows the poster at once.
+  void _precacheNeighbourPosters(int index) {
+    if (!mounted) return;
+    for (final i in neighbourPosterIndexes(index, _parts.length)) {
+      final url = _parts[i].thumbnail.trim();
+      if (url.isEmpty || !_precachedPosters.add(url)) continue;
+      unawaited(precacheImage(NetworkImage(url), context).catchError((Object _) {}));
+    }
+  }
+
+  final Set<String> _precachedPosters = {};
 
   Widget _overlay(int index) {
     final part = _parts[index];
