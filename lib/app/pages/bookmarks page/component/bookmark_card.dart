@@ -104,19 +104,20 @@ class BookmarkPosterCard extends StatelessWidget {
                     size: 22,
                     color: theme.primaryColor,
                   ),
-                  onPressed: () {
-                    provider.toggleBookmark(movie);
-
+                  onPressed: () async {
+                    final failure = await provider.toggleBookmark(movie);
+                    if (!context.mounted) return;
+                    final lang = AppLocalizations.of(context)!;
                     CustomToast.show(
                       context,
-                      isBookmarked
-                          ? AppLocalizations.of(context)!
-                              .cardRemovedFromBookmarks('${movie.title}')
-                          : AppLocalizations.of(context)!
-                              .cardAddedToBookmarks('${movie.title}'),
-                      isSuccess: true,
+                      failure != null
+                          ? failure.message(lang)
+                          : isBookmarked
+                              ? lang.cardRemovedFromBookmarks('${movie.title}')
+                              : lang.cardAddedToBookmarks('${movie.title}'),
+                      isSuccess: failure == null,
                       duration: Duration(
-                        seconds: 1,
+                        seconds: failure == null ? 1 : 3,
                       ),
                     );
                   },
@@ -219,17 +220,19 @@ class ShortBookmarkPosterCard extends StatelessWidget {
                   color: theme.primaryColor,
                 ),
                 onPressed: () async {
-                  await bookmarkProvider.toggleBookmarkShort(short);
-
+                  final failure =
+                      await bookmarkProvider.toggleBookmarkShort(short);
+                  if (!context.mounted) return;
+                  final lang = AppLocalizations.of(context)!;
                   CustomToast.show(
                     context,
-                    isBookmarked
-                        ? AppLocalizations.of(context)!
-                            .cardRemovedFromBookmarks(short.title)
-                        : AppLocalizations.of(context)!
-                            .cardAddedToBookmarks(short.title),
-                    isSuccess: true,
-                    duration: const Duration(seconds: 1),
+                    failure != null
+                        ? failure.message(lang)
+                        : isBookmarked
+                            ? lang.cardRemovedFromBookmarks(short.title)
+                            : lang.cardAddedToBookmarks(short.title),
+                    isSuccess: failure == null,
+                    duration: Duration(seconds: failure == null ? 1 : 3),
                   );
                 },
               ),

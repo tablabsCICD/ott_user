@@ -13,4 +13,13 @@ abstract final class FeatureFlags {
     'ENABLE_MINI_SERIES_COMMERCE',
     defaultValue: true,
   );
+
+  /// Anonymous `api/forUser/public/Content/Detail` lookups (web landing,
+  /// shared-link fallback). On by default; the client also detects an
+  /// undeployed endpoint and falls back to the catalogue lists. Pass
+  /// `--dart-define=ENABLE_PUBLIC_CONTENT_DETAIL=false` to never call it.
+  static const bool publicContentDetail = bool.fromEnvironment(
+    'ENABLE_PUBLIC_CONTENT_DETAIL',
+    defaultValue: true,
+  );
 }

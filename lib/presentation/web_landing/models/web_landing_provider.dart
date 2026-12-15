@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:ott/app/core/constant/api_constant.dart';
 import 'package:ott/app/core/network/api_helper.dart';
+import 'package:ott/app/core/services/public_catalogue_service.dart';
 import 'package:ott/data/models/content.dart';
+import 'package:ott/data/models/public_content_detail.dart';
 import 'package:ott/data/models/response/getContentResponse.dart';
 import 'package:ott/presentation/web_landing/models/web_landing_section.dart';
 
@@ -32,6 +34,15 @@ class WebLandingProvider extends ChangeNotifier {
   static bool _cachedHasMoreLatest = true;
 
   WebLandingProvider();
+
+  /// Drops the shared landing cache (tests; a forced refresh).
+  static void clearCache() {
+    _cacheLoadedAt = null;
+    _cachedTopTen = null;
+    _cachedLatestContent = null;
+    _cachedLatestPage = 0;
+    _cachedHasMoreLatest = true;
+  }
 
   bool get isLoading => _isLoading;
   String? get errorMessage => _errorMessage;
@@ -207,10 +218,10 @@ class WebLandingProvider extends ChangeNotifier {
       if (requestToken != _latestRequestToken || requestType != _latestType) {
         return;
       }
-      final existingIds =
-          _latestContent.map((item) => item.id).whereType<int>().toSet();
+      // Type + id: MOVIE 7 and MINI SERIES 7 are different titles.
+      final existingKeys = _latestContent.map(catalogueIdentity).toSet();
       final nextItems = result.items
-          .where((item) => item.id == null || !existingIds.contains(item.id))
+          .where((item) => !existingKeys.contains(catalogueIdentity(item)))
           .toList();
 
       _latestContent = [..._latestContent, ...nextItems];
@@ -265,13 +276,37 @@ class WebLandingProvider extends ChangeNotifier {
 
   Future<Content> loadContentWithTrailer(Content content) async {
     final existingTrailer = content.teaserOrTrailerUrl?.trim() ?? '';
-    if (existingTrailer.isNotEmpty || content.id == null) {
+    final id = content.id;
+    if (existingTrailer.isNotEmpty || id == null) {
+      return content;
+    }
+    final type = PublicContentType.tryParse(content.type);
+    // Mini-Series have no trailer, and their ids belong to another table:
+    // the content_list lookups below would return a different title.
+    if (type == PublicContentType.miniSeries ||
+        (type == null && content.type != null)) {
       return content;
     }
 
+    // 1. Public detail (anonymous, cached per type + id).
+    if (type != null) {
+      final result =
+          await PublicCatalogueService.instance.fetchDetail(type, id);
+      if (_disposed) return content;
+      final trailer = result.detail?.trailerUrl;
+      if (result.isUnavailable) return content;
+      if (trailer != null) {
+        final updated = content.copyWith(trailerUrl: trailer);
+        _replaceTopTenItem(content, updated);
+        return updated;
+      }
+      if (result.isFound) return content; // no public trailer
+    }
+
+    // 2. Existing lookup (signed-in visitors; fails quietly when signed out).
     try {
       final response = await _apiHelper.getApi(ApiConstant.getVideoById(
-        content.id,
+        id,
         1,
       ));
       if (_disposed) return content;
@@ -279,16 +314,22 @@ class WebLandingProvider extends ChangeNotifier {
 
       final decoded = jsonDecode(response.body) as Map<String, dynamic>;
       final detail = GetContentResponse.fromJson(decoded).data?.contentList;
-      if (detail == null) return content;
+      if (detail == null || detail.id != id) return content;
 
-      final index = _topTen.indexWhere((item) => item.id == content.id);
-      if (index != -1) {
-        _topTen[index] = detail;
-        _notifyIfAlive();
-      }
+      _replaceTopTenItem(content, detail);
       return detail;
     } catch (error) {
       return content;
+    }
+  }
+
+  void _replaceTopTenItem(Content original, Content replacement) {
+    final key = catalogueIdentity(original);
+    final index =
+        _topTen.indexWhere((item) => catalogueIdentity(item) == key);
+    if (index != -1) {
+      _topTen[index] = replacement;
+      _notifyIfAlive();
     }
   }
 
@@ -298,7 +339,7 @@ class WebLandingProvider extends ChangeNotifier {
     // 1. Primary: Public TopTen Content API
     try {
       final response =
-          await _apiHelper.getApi(ApiConstant.publicTopTenContent);
+          await _apiHelper.getPublicApi(ApiConstant.publicTopTenContent);
       if (response.statusCode == 200) {
         final decoded = jsonDecode(response.body);
         if (decoded is Map<String, dynamic>) {
@@ -318,7 +359,7 @@ class WebLandingProvider extends ChangeNotifier {
 
     // 2. Secondary fallback: Public Latest Content API
     try {
-      final response = await _apiHelper.getApi(
+      final response = await _apiHelper.getPublicApi(
         ApiConstant.publicLatestContent(page: 0, size: 10),
       );
       if (response.statusCode == 200) {
@@ -368,7 +409,7 @@ class WebLandingProvider extends ChangeNotifier {
   }) async {
     // 1. Primary: Public Latest Content API
     try {
-      final response = await _apiHelper.getApi(
+      final response = await _apiHelper.getPublicApi(
         ApiConstant.publicLatestContent(
           page: page,
           size: _latestPageSize,
@@ -377,6 +418,11 @@ class WebLandingProvider extends ChangeNotifier {
       );
       if (response.statusCode == 200) {
         final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic> && isEmptyCataloguePage(decoded)) {
+          // A real empty page (HTTP 200, possibly success:false): show the
+          // empty state; the fallback endpoints would not have titles either.
+          return const _LatestContentPageResult(items: [], hasMore: false);
+        }
         if (decoded is Map<String, dynamic>) {
           final rawList = _extractContentList(
             decoded,
@@ -399,6 +445,7 @@ class WebLandingProvider extends ChangeNotifier {
               .map((item) => _contentFromTopTenItem(
                     Map<String, dynamic>.from(item),
                   ))
+              .map((item) => type == 'MINI SERIES' ? _asMiniSeries(item) : item)
               .where((item) => _posterFor(item) != null)
               .toList();
 
@@ -431,6 +478,60 @@ class WebLandingProvider extends ChangeNotifier {
     }
 
     return const _LatestContentPageResult(items: [], hasMore: false);
+  }
+
+  /// Legacy lookup: scans the public Latest pages for one title. Only used
+  /// while the public Content Detail API is not deployed (see
+  /// [ContentWebFallbackScreen]); never after a 400/404 from that API.
+  /// Matches type + id: content_list types for [miniSeries] false, the
+  /// mini-series list otherwise.
+  Future<Content?> findPublicContent(int id, {bool miniSeries = false}) async {
+    for (var page = 0; page < 20; page++) {
+      final dynamic response;
+      try {
+        response = await _apiHelper.getPublicApi(ApiConstant.publicLatestContent(
+          page: page,
+          size: 100,
+          type: miniSeries ? 'MINI SERIES' : null,
+        ));
+      } catch (_) {
+        return null;
+      }
+      if (response.statusCode != 200) return null;
+      final dynamic decoded;
+      try {
+        decoded = jsonDecode(response.body);
+      } catch (_) {
+        return null;
+      }
+      if (decoded is! Map<String, dynamic>) return null;
+      for (final raw in _extractContentList(decoded, const ['LatestContent'])) {
+        if (raw is! Map) continue;
+        final item = Map<String, dynamic>.from(raw);
+        if (int.tryParse('${item['id'] ?? item['contentId']}') != id) continue;
+        final mapped = _contentFromTopTenItem(item);
+        final itemType = PublicContentType.tryParse(mapped.type);
+        // Same id, other table: skip. Items of the mini-series list are
+        // Mini-Series even when they carry no type.
+        if (miniSeries
+            ? (itemType != null && itemType != PublicContentType.miniSeries)
+            : itemType == PublicContentType.miniSeries) {
+          continue;
+        }
+        if (miniSeries && itemType == null) {
+          mapped.type = 'MINI SERIES';
+          mapped.price = null;
+          mapped.trailerUrl = null;
+        }
+        // Only approved titles (mini-series report their review status).
+        final status = '${item['approvalStatus'] ?? ''}'.trim().toUpperCase();
+        if (status.isNotEmpty && status != 'APPROVED') return null;
+        return mapped;
+      }
+      final data = decoded['data'];
+      if (data is! Map || data['hasNext'] != true) return null;
+    }
+    return null;
   }
 
   List<Content> _parseContentListFromDecoded(Map<String, dynamic> decoded) {
@@ -532,7 +633,11 @@ class WebLandingProvider extends ChangeNotifier {
     return value.toUpperCase();
   }
 
-  Content _contentFromTopTenItem(Map<String, dynamic> json) {
+  Content _contentFromTopTenItem(Map<String, dynamic> source) {
+    // Public lists may name the id `contentId` (Mini-Series use `id`).
+    final json = source['id'] == null && source['contentId'] != null
+        ? {...source, 'id': source['contentId']}
+        : source;
     final content = Content.fromJson(json);
     final posterUrls = _posterUrlsFromJson(json);
     if ((content.posterUrlList?.isEmpty ?? true) && posterUrls.isNotEmpty) {
@@ -548,12 +653,30 @@ class WebLandingProvider extends ChangeNotifier {
           ]) ??
           (json.containsKey('totalParts') ? 'MINI SERIES' : null);
     }
+    if (PublicContentType.tryParse(content.type) ==
+        PublicContentType.miniSeries) {
+      // Public Mini-Series price is coins per part, not a rental price, and
+      // Mini-Series have no trailer.
+      content.price = null;
+      content.trailerUrl = null;
+      return content;
+    }
     final topTenTrailerUrl = _topTenTrailerUrl(json);
     if ((content.trailerUrl?.trim().isEmpty ?? true) &&
         topTenTrailerUrl != null) {
       content.trailerUrl = topTenTrailerUrl;
     }
     return content;
+  }
+
+  /// Items of the Mini-Series list, which may carry no type of their own.
+  Content _asMiniSeries(Content item) {
+    if (item.type == null || item.type!.trim().isEmpty) {
+      item.type = 'MINI SERIES';
+      item.price = null;
+      item.trailerUrl = null;
+    }
+    return item;
   }
 
   String? _firstStringValue(Map<String, dynamic> json, List<String> keys) {
@@ -565,16 +688,15 @@ class WebLandingProvider extends ChangeNotifier {
   }
 
   String? _topTenTrailerUrl(Map<String, dynamic> json) {
+    // Trailer fields only: a full video URL is never used as a trailer.
     final direct = _firstStringValue(json, const [
       'trailerUrl',
       'trailer_url',
       'trailer',
-      'videoUrl',
-      'video_url',
     ]);
     if (direct != null) return _sanitizeUrl(direct);
 
-    for (final subKey in const ['movie', 'series', 'video', 'media', 'details']) {
+    for (final subKey in const ['movie', 'series', 'media', 'details']) {
       final sub = json[subKey];
       if (sub is Map<String, dynamic>) {
         final nested = _topTenTrailerUrl(sub);
@@ -737,6 +859,27 @@ class WebLandingProvider extends ChangeNotifier {
     _disposed = true;
     super.dispose();
   }
+}
+
+/// True for an HTTP 200 Latest/TopTen answer that is a genuinely empty page:
+/// an empty item list, or `success: false` with no data and an "empty"
+/// message. Other `success: false` answers are failures, not data.
+bool isEmptyCataloguePage(Map<String, dynamic> decoded) {
+  final data = decoded['data'];
+  if (data is Map) {
+    for (final key in const ['LatestContent', 'TopTenContent']) {
+      final list = data[key];
+      if (list is List) return list.isEmpty;
+    }
+    return false;
+  }
+  if (decoded['success'] == false && (data == null || (data is List && data.isEmpty))) {
+    final message = (decoded['message'] ?? '').toString().toLowerCase();
+    return message.contains('no ') ||
+        message.contains('not found') ||
+        message.contains('empty');
+  }
+  return false;
 }
 
 class _LatestContentPageResult {

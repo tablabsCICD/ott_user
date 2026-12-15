@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import 'package:ott/app/core/constant/api_constant.dart';
+import 'package:ott/app/core/network/api_error.dart';
 import 'package:ott/app/core/utils/security_debug_log.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/data/models/anti_piracy_models.dart';
@@ -82,6 +83,7 @@ class AntiPiracyApiClient {
     final response = await _request(
       'GET',
       Uri.parse(ApiConstant.antiPiracyDevices),
+      deviceManagement: true,
     );
     final decoded = _decode(response.body);
     dynamic raw;
@@ -111,6 +113,7 @@ class AntiPiracyApiClient {
     await _request(
       'DELETE',
       Uri.parse(ApiConstant.antiPiracyDevice(deviceId)),
+      deviceManagement: true,
     );
   }
 
@@ -253,6 +256,9 @@ class AntiPiracyApiClient {
     Map<String, dynamic>? body,
     Map<String, String>? extraHeaders,
     Duration timeout = const Duration(seconds: 10),
+    // Device list / remove (Device Management screen): failures carry the
+    // backend's message or a general classified message, not playback text.
+    bool deviceManagement = false,
   }) async {
     if (uri.scheme != 'https' && uri.scheme != 'http') {
       throw SecurePlaybackException(
@@ -313,32 +319,42 @@ class AntiPiracyApiClient {
         'API',
         '$method ${_safeEndpointName(uri)} rejected in ${stopwatch.elapsedMilliseconds}ms with HTTP ${response.statusCode}.',
       );
-      throw _mapStatus(response.statusCode, response.body);
+      throw deviceManagement
+          ? _mapDeviceStatus(response.statusCode, response.body)
+          : _mapStatus(response.statusCode, response.body);
     } on SecurePlaybackException {
       rethrow;
     } on TimeoutException {
       SecurityDebugLog.event('API', 'Secure API request timed out.');
       throw SecurePlaybackException(
         SecurePlaybackFailure.network,
-        appL10n().sysPlaybackServiceNoResponse,
+        deviceManagement
+            ? appL10n().apiErrTimeout
+            : appL10n().sysPlaybackServiceNoResponse,
       );
-    } on http.ClientException {
+    } on http.ClientException catch (error) {
       SecurityDebugLog.event(
         'API',
         'Secure API request failed because of a network or CORS error.',
       );
       throw SecurePlaybackException(
         SecurePlaybackFailure.network,
-        appL10n().sysPlaybackCheckConnectionRetry,
+        deviceManagement
+            ? ApiErrors.fromException(error, source: 'devices')
+                .message(appL10n())
+            : appL10n().sysPlaybackCheckConnectionRetry,
       );
-    } catch (_) {
+    } catch (error) {
       SecurityDebugLog.event(
         'API',
         'Secure API request failed before a valid response was available.',
       );
       throw SecurePlaybackException(
         SecurePlaybackFailure.network,
-        appL10n().sysPlaybackCheckConnectionRetry,
+        deviceManagement
+            ? ApiErrors.fromException(error, source: 'devices')
+                .message(appL10n())
+            : appL10n().sysPlaybackCheckConnectionRetry,
       );
     }
   }
@@ -443,6 +459,27 @@ class AntiPiracyApiClient {
       });
     }
     return value;
+  }
+
+  /// Device list / remove rejection: same failure category and code as
+  /// [_mapStatus], but the message is the backend's own (safe) message or a
+  /// general one for the status — never secure-playback wording. 401 keeps
+  /// the session-expired message.
+  SecurePlaybackException _mapDeviceStatus(
+      int statusCode, String responseBody) {
+    final mapped = _mapStatus(statusCode, responseBody);
+    if (statusCode == 401) return mapped;
+    final failure = ApiFailure(
+      kind: ApiErrors.kindForStatus(statusCode),
+      statusCode: statusCode,
+      backendMessage: ApiErrors.extractMessage(responseBody),
+    );
+    return SecurePlaybackException(
+      mapped.failure,
+      failure.message(appL10n()),
+      statusCode: statusCode,
+      code: mapped.code,
+    );
   }
 
   SecurePlaybackException _mapStatus(int statusCode, String responseBody) {

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:developer';
 
 import 'package:ott/app/core/constant/api_constant.dart';
+import 'package:ott/app/core/network/api_error.dart';
 import 'package:ott/app/core/network/api_helper.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/data/models/response/SeriesDetailsResponse.dart';
@@ -83,11 +84,18 @@ class SeriesProvider extends BaseProvider {
   SeriesEntity? get series => _series;
   bool get isPurchasing => _isPurchasing;
 
+  ApiFailure? _fetchFailure;
+
+  /// Why the last [fetchSeriesDetails] failed (null after a success). The
+  /// previously loaded [series], if any, is kept.
+  ApiFailure? get fetchFailure => _fetchFailure;
+
   Future<void> fetchSeriesDetails(int seriesId) async {
     User? user = await LocalSharePreferences.localSharePreferences.getUser();
 
     _isLoading = true;
     _error = null;
+    _fetchFailure = null;
     notifyListeners();
 
     try {
@@ -97,9 +105,14 @@ class SeriesProvider extends BaseProvider {
       final response = await _apiHelper.getApi(url);
       log('Fetch Series Raw Response: ${response.body}');
 
-      if (response.statusCode != 200) {
-        _error = 'Content currently unavailable';
-        _series = null;
+      final failure = ApiErrors.fromResponse(response,
+          source: 'SeriesProvider.fetchSeriesDetails');
+      if (failure != null) {
+        // Not "No seasons yet": keep any loaded series and report the error
+        // (the details page shows a different, stale series to no one: it
+        // checks the loaded series' ID).
+        _fetchFailure = failure;
+        _error = failure.message(appL10n());
         return;
       }
 
@@ -121,9 +134,9 @@ class SeriesProvider extends BaseProvider {
       _series = data.toEntity();
     } catch (e, st) {
       log('SeriesProvider.fetchSeriesDetails error: $e', stackTrace: st);
-      // iOS branch: consistent "unavailable" state and clear stale data.
-      _error = 'Content currently unavailable';
-      _series = null;
+      _fetchFailure = ApiErrors.fromException(e,
+          source: 'SeriesProvider.fetchSeriesDetails');
+      _error = appL10n().msgSomethingWentWrongTryAgain;
     } finally {
       _isLoading = false;
       notifyListeners();
@@ -162,7 +175,11 @@ class SeriesProvider extends BaseProvider {
       log('Purchase Episode Raw: ${response.body}');
 
       if (response.statusCode != 200) {
-        _error = appL10n().msgServerErrorTryLater(response.statusCode);
+        // Message only: the backend's own reason when it is safe to show.
+        _error = ApiErrors.fromResponse(response,
+                    source: 'SeriesProvider.purchase')
+                ?.message(appL10n()) ??
+            appL10n().msgServerErrorTryLater(response.statusCode);
         notifyListeners();
         return SeriesPurchaseResult.failure(_error!);
       }
@@ -222,7 +239,11 @@ class SeriesProvider extends BaseProvider {
       log('Purchase Season Raw: ${response.body}');
 
       if (response.statusCode != 200) {
-        _error = appL10n().msgServerErrorTryLater(response.statusCode);
+        // Message only: the backend's own reason when it is safe to show.
+        _error = ApiErrors.fromResponse(response,
+                    source: 'SeriesProvider.purchase')
+                ?.message(appL10n()) ??
+            appL10n().msgServerErrorTryLater(response.statusCode);
         notifyListeners();
         return SeriesPurchaseResult.failure(_error!);
       }
@@ -253,6 +274,7 @@ class SeriesProvider extends BaseProvider {
   void clear() {
     _series = null;
     _error = null;
+    _fetchFailure = null;
     notifyListeners();
   }
 }

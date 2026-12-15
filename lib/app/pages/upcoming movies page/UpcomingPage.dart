@@ -4,6 +4,7 @@ import 'package:ott/app/core/utils/content_type.dart';
 import 'package:ott/app/core/utils/release_date_formatter.dart';
 import 'package:ott/app/pages/series%20details%20page/seriesdetailspage.dart';
 import 'package:ott/app/provider/videoProvider.dart';
+import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:ott/app/widgets/responsive_poster_image.dart';
 import 'package:ott/app/widgets/shimmer%20loader/comming_soon_shimmer.dart';
 import 'package:ott/app/widgets/show_toast.dart';
@@ -31,8 +32,13 @@ class _UpcomingPageState extends State<UpcomingPage> {
 
   Future<void> _load() async {
     final provider = Provider.of<VideoProvider>(context, listen: false);
-    await provider.upcomingContent();
-    setState(() => isLoading = false);
+    if (!isLoading) setState(() => isLoading = true);
+    try {
+      // Never throws: failures are exposed as provider.upcomingError.
+      await provider.upcomingContent();
+    } finally {
+      if (mounted) setState(() => isLoading = false);
+    }
   }
 
   @override
@@ -47,11 +53,15 @@ class _UpcomingPageState extends State<UpcomingPage> {
           ? ComingSoonShimmer()
           : Consumer<VideoProvider>(
               builder: (_, provider, __) {
+                final failure = provider.upcomingError;
+                if (failure != null && provider.upcomingContentList.isEmpty) {
+                  return ApiErrorView(failure: failure, onRetry: _load);
+                }
                 if (provider.upcomingContentList.isEmpty) {
                   return _emptyState(theme);
                 }
 
-                return GridView.builder(
+                final grid = GridView.builder(
                   padding: const EdgeInsets.all(16),
                   itemCount: provider.upcomingContentList.length,
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -64,6 +74,15 @@ class _UpcomingPageState extends State<UpcomingPage> {
                     Content item = provider.upcomingContentList[index];
                     return _upcomingCard(context, item);
                   },
+                );
+                if (failure == null) return grid;
+                // A failed refresh keeps the loaded items.
+                return Column(
+                  children: [
+                    ApiErrorView(
+                        failure: failure, onRetry: _load, compact: true),
+                    Expanded(child: grid),
+                  ],
                 );
               },
             ),
@@ -108,7 +127,9 @@ class _UpcomingPageState extends State<UpcomingPage> {
             // 🎞 Poster
             Positioned.fill(
               child: ResponsivePosterImage(
-                imageUrl: item.posterUrlList?.first ?? '',
+                imageUrl: (item.posterUrlList?.isNotEmpty ?? false)
+                    ? item.posterUrlList!.first
+                    : '',
                 imageUrls: item.posterUrlList,
                 fit: BoxFit.contain,
                 alignment: Alignment.center,

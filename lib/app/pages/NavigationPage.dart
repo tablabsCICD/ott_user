@@ -115,6 +115,8 @@ class _NavigationPageState extends State<NavigationPage> {
     _logWebNavigation(
       'NavigationPage init index=$_currentIndex homeContentType=$_homeContentType',
     );
+    // Shared content links open on top of this shell (iOS waits for it).
+    DeepLinkService.instance.attachNavigationShell();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       DeepLinkService.instance.consumePendingNavigation();
@@ -126,6 +128,12 @@ class _NavigationPageState extends State<NavigationPage> {
         unawaited(tourProvider.startFirstLaunchTour(context: context));
       }
     });
+  }
+
+  @override
+  void dispose() {
+    DeepLinkService.instance.detachNavigationShell();
+    super.dispose();
   }
 
   @override

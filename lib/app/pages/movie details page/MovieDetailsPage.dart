@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:ott/app/core/network/api_error.dart';
 import 'package:ott/app/core/services/DeepLinkService.dart';
 import 'package:ott/app/core/services/wallet_platform.dart';
 import 'package:ott/app/core/utils/content_type.dart';
@@ -20,6 +21,7 @@ import 'package:ott/app/provider/offline_download_provider.dart';
 import 'package:ott/app/provider/videoProvider.dart';
 import 'package:ott/app/route/route_observer.dart';
 import 'package:ott/app/widgets/StarRatingWidget.dart';
+import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:ott/app/widgets/content_share_sheet.dart';
 import 'package:ott/app/widgets/customtextfield.dart';
 import 'package:ott/app/widgets/review_input_field.dart';
@@ -123,26 +125,49 @@ class _MovieDetailsPageState extends State<MovieDetailsPage>
     }
   }
 
+  /// Why the first content load failed (network / HTTP / backend error).
+  /// Null with [_contentLoadFailed] means the title genuinely does not exist.
+  ApiFailure? _contentLoadFailure;
+
+  Future<void> _retryContentLoad() async {
+    setState(() {
+      _contentLoadFailed = false;
+      _contentLoadFailure = null;
+      _contentLoadCompleted = false;
+    });
+    await _fetchData();
+  }
+
   Future<void> _fetchData() async {
     final dashboardProvider =
         Provider.of<DashboardProvider>(context, listen: false);
+    // A refetch (after purchase / review) keeps the loaded page on failure.
+    final isRefresh = _contentLoadCompleted && !_contentLoadFailed;
+    var contentLoaded = false;
     try {
       final content = await dashboardProvider.getContentById(widget.movieId);
       final hasValidContent = content?.id == widget.movieId;
 
       if (!hasValidContent) {
-        if (mounted) {
-          setState(() {
-            _contentLoadFailed = true;
-            _contentLoadCompleted = true;
-            isLoading = false;
-          });
+        final failure = dashboardProvider.contentErrorFor(widget.movieId);
+        if (!mounted) return;
+        if (isRefresh) {
+          if (failure != null) _showRefreshFailure(failure);
+          return;
         }
+        setState(() {
+          _contentLoadFailed = true;
+          _contentLoadFailure = failure;
+          _contentLoadCompleted = true;
+          isLoading = false;
+        });
         return;
       }
+      contentLoaded = true;
       final loadedContent = content!;
 
       await dashboardProvider.getCastByContentId(widget.movieId);
+      if (!mounted) return;
       await Provider.of<VideoProvider>(context, listen: false)
           .getRatingReview(widget.movieId);
       if (mounted) {
@@ -155,10 +180,17 @@ class _MovieDetailsPageState extends State<MovieDetailsPage>
         );
       }
     } catch (error) {
-      if (mounted) {
+      // Secondary data (cast, reviews, bookmarks...) failing must not hide
+      // content that already loaded.
+      if (mounted && !contentLoaded && !isRefresh) {
         setState(() {
           _contentLoadFailed = true;
+          _contentLoadFailure = ApiErrors.fromException(error,
+              source: 'MovieDetailsPage._fetchData');
         });
+      } else if (mounted && !contentLoaded && isRefresh) {
+        _showRefreshFailure(ApiErrors.fromException(error,
+            source: 'MovieDetailsPage._fetchData'));
       }
     } finally {
       if (mounted) {
@@ -168,6 +200,15 @@ class _MovieDetailsPageState extends State<MovieDetailsPage>
         });
       }
     }
+  }
+
+  void _showRefreshFailure(ApiFailure failure) {
+    if (!mounted) return;
+    CustomToast.show(
+      context,
+      failure.message(AppLocalizations.of(context)!),
+      isSuccess: false,
+    );
   }
 
   @override
@@ -269,6 +310,14 @@ class _MovieDetailsPageState extends State<MovieDetailsPage>
     }
 
     if (_contentLoadFailed) {
+      final failure = _contentLoadFailure;
+      if (failure != null) {
+        return Scaffold(
+          backgroundColor: selectedThemeData.scaffoldBackgroundColor,
+          appBar: const ContentDetailAppBar(),
+          body: ApiErrorView(failure: failure, onRetry: _retryContentLoad),
+        );
+      }
       return _buildContentUnavailableScaffold(selectedThemeData);
     }
 
@@ -716,16 +765,19 @@ class _MovieDetailsPageState extends State<MovieDetailsPage>
           : () async {
               final wasBookmarked =
                   context.read<BookmarkProvider>().isBookmarkedLocally(id);
-              await context.read<BookmarkProvider>().toggleBookmark(content);
+              final failure = await context.read<BookmarkProvider>().toggleBookmark(content);
               if (!mounted) return;
+              // A failed change is rolled back: say so, not "added".
               CustomToast.show(
                 context,
-                wasBookmarked
-                    ? AppLocalizations.of(context)!
-                        .cardRemovedFromBookmarks('${content.title}')
-                    : AppLocalizations.of(context)!
-                        .cardAddedToBookmarks('${content.title}'),
-                isSuccess: true,
+                failure != null
+                    ? failure.message(AppLocalizations.of(context)!)
+                    : wasBookmarked
+                        ? AppLocalizations.of(context)!
+                            .cardRemovedFromBookmarks('${content.title}')
+                        : AppLocalizations.of(context)!
+                            .cardAddedToBookmarks('${content.title}'),
+                isSuccess: failure == null,
               );
             },
     );

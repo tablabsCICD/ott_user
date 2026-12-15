@@ -60,6 +60,17 @@ class _EditProfilePageState extends State<EditProfilePage> {
     }
   }
 
+  /// Picks and uploads a profile photo; a failed upload is shown once.
+  Future<void> _pickAndUploadPhoto(UserProvider userProvider) async {
+    final failure = await userProvider.pickImage();
+    if (failure == null || !mounted) return;
+    CustomToast.show(
+      context,
+      failure.message(AppLocalizations.of(context)!),
+      isSuccess: false,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     var themeProvider = Provider.of<ThemeProvider>(context);
@@ -152,7 +163,7 @@ class _EditProfilePageState extends State<EditProfilePage> {
                         InkWell(
                           onTap: userProvider.isUploading
                               ? null
-                              : () => userProvider.pickImage(),
+                              : () => _pickAndUploadPhoto(userProvider),
                           child: Container(
                             decoration: BoxDecoration(
                               shape: BoxShape.circle,
@@ -307,7 +318,8 @@ class _EditProfilePageState extends State<EditProfilePage> {
                               } else {
                                 CustomToast.show(
                                   context,
-                                  lang.homeFailureMessage('${result['message']}'),
+                                  lang.homeFailureMessage(
+                                      '${result['message']}'),
                                   isSuccess: false,
                                 );
                               }

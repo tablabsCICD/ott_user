@@ -1,9 +1,24 @@
 class ApiConstant {
-  static const String baseUrl = "https://filmytell.com/ott/";
+  /// Production backend.
+  static const String productionBaseUrl = "https://filmytell.com/ott/";
 
-  /*  static const String baseUrl =
-      "http://ec2-13-201-5-93.ap-south-1.compute.amazonaws.com:8080/ott/";
- */
+  /// Test server (Mini-Series v2 episodes and playback preparation are
+  /// deployed here only). Plain HTTP: an iOS build needs a debug-only App
+  /// Transport Security exception for this host before it can reach it.
+  static const String testServerBaseUrl =
+      "http://ec2-13-201-27-141.ap-south-1.compute.amazonaws.com:8080/ott/";
+
+  /// Backend chosen at build time: --dart-define=FILMYTELL_API_ENV=test.
+  /// iOS defaults to production in every build mode (unchanged behaviour);
+  /// a release build ignores "test", so the App Store build always uses
+  /// production.
+  static const String apiEnvironment =
+      String.fromEnvironment('FILMYTELL_API_ENV');
+  static const bool _isReleaseBuild = bool.fromEnvironment('dart.vm.product');
+  static const bool usesTestServer =
+      apiEnvironment == 'test' && !_isReleaseBuild;
+
+  static const String baseUrl = productionBaseUrl;
   static String login = "${baseUrl}auth/session/login";
   static String twoStepLogin = "${baseUrl}auth/two-step/login";
   static String twoStepVerifyOtp = "${baseUrl}auth/two-step/verify-otp";
@@ -110,11 +125,20 @@ class ApiConstant {
     final query = <String, String>{
       'page': page.toString(),
       'size': size.toString(),
-      if ((type ?? '').trim().isNotEmpty) 'type': type!.trim(),
+      // The documented value is MINI_SERIES; the app labels it "MINI SERIES".
+      if ((type ?? '').trim().isNotEmpty)
+        'type': type!.trim().toUpperCase().replaceAll(RegExp(r'[\s-]+'), '_'),
     };
     return Uri.parse("${baseUrl}api/forUser/public/Content/Latest")
         .replace(queryParameters: query)
         .toString();
+  }
+
+  /// Public (anonymous) detail of one title; returns the object directly.
+  /// [type]: MOVIE, SERIES, SHORT_FILM or MINI_SERIES.
+  static String publicContentDetail({required String type, required int id}) {
+    return Uri.parse("${baseUrl}api/forUser/public/Content/Detail").replace(
+        queryParameters: {'type': type, 'id': id.toString()}).toString();
   }
 
   static String uploadImg = "${baseUrl}api/other/upload-file";

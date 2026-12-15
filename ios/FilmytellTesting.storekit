@@ -1,0 +1,105 @@
+{
+  "appPolicies" : {
+    "eula" : "",
+    "policies" : [
+      {
+        "locale" : "en_US",
+        "policyText" : "",
+        "policyURL" : ""
+      }
+    ]
+  },
+  "identifier" : "DA7B4E6D",
+  "nonRenewingSubscriptions" : [
+
+  ],
+  "products" : [
+    {
+      "displayPrice" : "99.0",
+      "familyShareable" : false,
+      "internalID" : "6741000099",
+      "localizations" : [
+        {
+          "description" : "Test only: adds credit to your Filmytell wallet.",
+          "displayName" : "Wallet Recharge ₹99",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.filmytell.wallet.99",
+      "referenceName" : "Wallet Recharge 99",
+      "type" : "Consumable"
+    },
+    {
+      "displayPrice" : "199.0",
+      "familyShareable" : false,
+      "internalID" : "6741000199",
+      "localizations" : [
+        {
+          "description" : "Test only: adds credit to your Filmytell wallet.",
+          "displayName" : "Wallet Recharge ₹199",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.filmytell.wallet.199",
+      "referenceName" : "Wallet Recharge 199",
+      "type" : "Consumable"
+    },
+    {
+      "displayPrice" : "499.0",
+      "familyShareable" : false,
+      "internalID" : "6741000499",
+      "localizations" : [
+        {
+          "description" : "Test only: adds credit to your Filmytell wallet.",
+          "displayName" : "Wallet Recharge ₹499",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.filmytell.wallet.499",
+      "referenceName" : "Wallet Recharge 499",
+      "type" : "Consumable"
+    },
+    {
+      "displayPrice" : "999.0",
+      "familyShareable" : false,
+      "internalID" : "6741000999",
+      "localizations" : [
+        {
+          "description" : "Test only: adds credit to your Filmytell wallet.",
+          "displayName" : "Wallet Recharge ₹999",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.filmytell.wallet.999",
+      "referenceName" : "Wallet Recharge 999",
+      "type" : "Consumable"
+    }
+  ],
+  "settings" : {
+    "_askToBuyEnabled" : false,
+    "_billingGracePeriodEnabled" : false,
+    "_billingIssuesEnabled" : false,
+    "_disableDialogs" : false,
+    "_failTransactionsEnabled" : false,
+    "_locale" : "en_US",
+    "_renewalBillingIssuesEnabled" : false,
+    "_storefront" : "IND",
+    "_storeKitErrors" : [
+
+    ],
+    "_timeRate" : 0
+  },
+  "subscriptionBundleGroups" : [
+
+  ],
+  "subscriptionGroups" : [
+
+  ],
+  "subscriptionSuiteGroups" : [
+
+  ],
+  "version" : {
+    "major" : 6,
+    "minor" : 3
+  }
+}

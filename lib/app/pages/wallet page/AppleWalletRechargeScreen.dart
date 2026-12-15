@@ -21,24 +21,37 @@ PaymentStatusUpdate? appleIapStatusUpdate(AppleIapUserMessage message) {
     AppleIapDialogType.restored =>
       PaymentStatusKind.success,
     AppleIapDialogType.verification => PaymentStatusKind.confirming,
-    AppleIapDialogType.verificationPending => PaymentStatusKind.pending,
+    // Paid, but the backend could not be asked right now (timeout / 5xx):
+    // its confirmation is pending; otherwise the payment is processing.
+    AppleIapDialogType.verificationPending => message.notice == 'timeout'
+        ? PaymentStatusKind.confirmationPending
+        : PaymentStatusKind.pending,
     // Connection / technical interruption: saved and re-checked.
     AppleIapDialogType.network => PaymentStatusKind.interrupted,
     AppleIapDialogType.requiresSupport => PaymentStatusKind.underReview,
     AppleIapDialogType.cancelled => PaymentStatusKind.cancelled,
     AppleIapDialogType.failed => PaymentStatusKind.unsuccessful,
-    AppleIapDialogType.pending ||
-    AppleIapDialogType.unavailable ||
-    AppleIapDialogType.notStarted =>
-      null,
+    // Nothing was charged: why the purchase could not start.
+    AppleIapDialogType.notStarted => switch (message.notice) {
+        'offline_before_payment' => PaymentStatusKind.noInternet,
+        'service_unavailable' => PaymentStatusKind.serviceUnavailable,
+        'apple_account_verification' =>
+          PaymentStatusKind.appleAccountVerification,
+        _ => PaymentStatusKind.notStarted,
+      },
+    AppleIapDialogType.pending || AppleIapDialogType.unavailable => null,
   };
   if (kind == null) return null;
+  final beforePayment = message.type == AppleIapDialogType.notStarted;
   return PaymentStatusUpdate(
     kind: kind,
     creditedAmount: message.creditedAmount,
-    reference: message.reference,
+    reference: beforePayment ? null : message.reference,
     alreadyProcessed: message.alreadyProcessed,
-    notice: message.notice,
+    // The not-started reasons are mapped to the state, not shown as notes.
+    notice: beforePayment ? null : message.notice,
+    // Local StoreKit testing only (never in App Store builds): say why.
+    message: message.notice == 'local_storekit' ? message.message : null,
   );
 }
 
@@ -173,12 +186,7 @@ class _AppleWalletRechargeScreenState extends State<AppleWalletRechargeScreen> {
               // twice. The wallet page shows them in its history instead.
               if (widget.showAppBar) ...[
                 const SizedBox(height: 14),
-                AppleRechargeHistorySection(
-                  backendHistoryIds: {
-                    for (final tx in walletProvider.transactionHistory)
-                      if (tx.id != null) '${tx.id}',
-                  },
-                ),
+                const AppleRechargeHistorySection(),
               ],
               const SizedBox(height: 18),
               if (iapService.isLoadingProducts)

@@ -242,12 +242,15 @@ PurchaseDetails _paid(
   String? token,
   String product = _product,
   String? serverData,
+  String? environment = 'Sandbox',
 }) =>
     SK2PurchaseDetails(
       productID: product,
       purchaseID: id,
       verificationData: PurchaseVerificationData(
-        localVerificationData: jsonEncode({'environment': 'Sandbox'}),
+        localVerificationData: environment == null
+            ? ''
+            : jsonEncode({'environment': environment}),
         serverVerificationData: serverData ?? _jws(id),
         source: kIAPSource,
       ),
@@ -274,6 +277,7 @@ SK2Transaction _unfinished(
   int? owner,
   String? token,
   bool withJws = true,
+  String? environment,
 }) =>
     SK2Transaction(
       id: id,
@@ -281,15 +285,22 @@ SK2Transaction _unfinished(
       productId: _product,
       purchaseDate: '0',
       receiptData: withJws ? _jws(id) : null,
+      jsonRepresentation:
+          environment == null ? null : jsonEncode({'environment': environment}),
       appAccountToken: token ??
           (owner == null ? null : AppleIapService.accountTokenFor(owner)),
     );
 
 class _Harness {
-  _Harness({MemoryAppleIapKeyValueStore? storage, this.userId = 7})
+  _Harness({
+    MemoryAppleIapKeyValueStore? storage,
+    this.userId = 7,
+    this.allowLocalStoreKit = false,
+  })
       : storage = storage ?? MemoryAppleIapKeyValueStore();
 
   final MemoryAppleIapKeyValueStore storage;
+  final bool allowLocalStoreKit;
   final iap = _FakeIap();
   final wallet = _FakeWallet();
   late final receipt = _FakeReceipt(iap);
@@ -315,6 +326,7 @@ class _Harness {
       return unfinished.where((t) => !iap.finished.contains(t.id)).toList();
     },
     isOnline: () async => online,
+    allowLocalStoreKitTransactions: allowLocalStoreKit,
     connectivityChanges: () => connectivity.stream,
     currentUserId: () async => userId,
     clock: () => now,
@@ -1125,6 +1137,7 @@ void main() {
       final walletProvider = WalletProvider(
         walletService: h.wallet,
         balanceRefreshDelays: const [],
+        currentUserId: () async => h.userId,
       );
       await tester.pumpWidget(MultiProvider(
         providers: [
@@ -1209,7 +1222,7 @@ void main() {
       await h.service.buyProduct(_details());
       h.iap.purchases.add([_paid('8002', token: _serverToken)]);
       await tester.pumpAndSettle();
-      expect(inDialog('Payment Confirmation Pending'), findsOneWidget);
+      expect(inDialog('Payment Processing'), findsOneWidget);
       expect(inDialog('Transaction reference: 8002'), findsOneWidget);
 
       h.wallet.retryOutcome = 'CREDITED';
@@ -1278,7 +1291,20 @@ void main() {
           PaymentStatusKind.underReview);
       expect(kind(AppleIapDialogType.cancelled), PaymentStatusKind.cancelled);
       expect(kind(AppleIapDialogType.failed), PaymentStatusKind.unsuccessful);
-      expect(kind(AppleIapDialogType.notStarted), isNull);
+      // Nothing was charged: why the purchase could not start.
+      PaymentStatusKind? notStarted(String notice) => appleIapStatusUpdate(
+              AppleIapUserMessage(
+                  type: AppleIapDialogType.notStarted,
+                  title: '',
+                  message: '',
+                  notice: notice))
+          ?.kind;
+      expect(notStarted('offline_before_payment'), PaymentStatusKind.noInternet);
+      expect(notStarted('service_unavailable'),
+          PaymentStatusKind.serviceUnavailable);
+      expect(notStarted('not_started'), PaymentStatusKind.notStarted);
+      expect(kind(AppleIapDialogType.pending), isNull);
+      expect(kind(AppleIapDialogType.unavailable), isNull);
     });
   });
 
@@ -1451,7 +1477,8 @@ void main() {
       expect(attempt.currencyCode, 'INR');
       expect(attempt.stage, AppleRechargeStage.purchasing);
       expect(attempt.hasTransaction, isFalse);
-      expect(item.status, AppleRechargeUiStatus.processing);
+      // Apple sheet open: nothing paid yet ("pending", not "processing").
+      expect(item.status, AppleRechargeUiStatus.pending);
       expect(item.canDismiss, isFalse, reason: 'purchase in progress');
       final stored = await AppleIapPendingStore(storage: h.storage)
           .attempt(attempt.localId);
@@ -1654,10 +1681,12 @@ void main() {
       await h.deliver(_paid('9407', token: _serverToken));
       h.wallet.statusScript.add(TimeoutException('t'));
       final message = await h.service.checkAttempt(only(h).localId);
-      expect(message?.type, AppleIapDialogType.network);
+      // A timeout is not a connection loss: still "processing", with a
+      // could-not-check note (never "interrupted", never failed).
+      expect(message?.type, AppleIapDialogType.verificationPending);
       expect(message?.notice, 'timeout');
       expect(appleIapStatusUpdate(message!)?.kind,
-          PaymentStatusKind.interrupted);
+          PaymentStatusKind.confirmationPending);
       expect(only(h).status, AppleRechargeUiStatus.confirmationPending);
       expect(only(h).attempt.lastCheckedAt, isNotNull);
       expect(only(h).attempt.checks, 1);
@@ -1938,6 +1967,7 @@ void main() {
       final walletProvider = WalletProvider(
         walletService: h.wallet,
         balanceRefreshDelays: const [],
+        currentUserId: () async => h.userId,
       );
       Future<void> pump(Set<String> ids) => tester.pumpWidget(MultiProvider(
             providers: [
@@ -1949,7 +1979,16 @@ void main() {
               localizationsDelegates: AppLocalizations.localizationsDelegates,
               supportedLocales: AppLocalizations.supportedLocales,
               home: Scaffold(
-                body: AppleRechargeHistorySection(backendHistoryIds: ids),
+                body: Builder(
+                  builder: (context) => AppleConfirmedRechargeList(
+                    items: context
+                        .watch<AppleIapService>()
+                        .confirmedNotInHistory(
+                          backendHistoryIds: ids,
+                          historyLoaded: true,
+                        ),
+                  ),
+                ),
               ),
             ),
           ));
@@ -1963,6 +2002,210 @@ void main() {
     });
   });
 
+  group('Apple Account verification (sign-in before the purchase)', () {
+    // StoreKit errors as the plugin delivers them: the native error's
+    // description is the PlatformException code.
+    final accountError = PlatformException(
+      code: 'Error Domain=AKAuthenticationError Code=-7005 "(null)" '
+          'UserInfo={AKUsername=tester@example.com}',
+      message: 'NSError',
+    );
+    final amsAuthError = PlatformException(
+      code: 'Error Domain=AMSErrorDomain Code=6 "Authentication Failed"',
+      message: 'NSError',
+    );
+    final otherError = PlatformException(
+      code: 'Error Domain=SKErrorDomain Code=0 "(null)"',
+      message: 'NSError',
+    );
+
+    test('detects Apple Account errors; logs domain and code only', () {
+      expect(AppleIapService.isAppleAccountError(accountError), isTrue);
+      expect(AppleIapService.isAppleAccountError(amsAuthError), isTrue);
+      expect(AppleIapService.isAppleAccountError(otherError), isFalse);
+      expect(AppleIapService.isAppleAccountError(TimeoutException('t')),
+          isFalse);
+      expect(AppleIapService.storeKitErrorSummary(accountError),
+          'AKAuthenticationError/-7005');
+      expect(AppleIapService.storeKitErrorSummary(accountError),
+          isNot(contains('@')), reason: 'no account details in logs');
+    });
+
+    test('verification failed: failed attempt, no backend call, buttons free',
+        () async {
+      final h = _Harness();
+      await h.service.initialize();
+      h.iap.buyError = accountError;
+      await h.service.buyProduct(_details());
+
+      final item = h.service.rechargeHistory.single;
+      expect(item.attempt.stage, AppleRechargeStage.failed);
+      expect(item.attempt.reason, 'apple_account_verification');
+      expect(item.status, AppleRechargeUiStatus.unsuccessful);
+      expect(item.canCheckStatus, isFalse);
+      final message = h.service.pendingMessage!;
+      expect(appleIapStatusUpdate(message)?.kind,
+          PaymentStatusKind.appleAccountVerification);
+      expect(h.service.isBusy, isFalse, reason: 'Buy enabled again');
+      expect(h.service.pendingTransactions, isEmpty);
+      expect(h.wallet.calls, isEmpty, reason: 'no wallet verification');
+
+      h.iap.buyError = null; // the customer retries
+      h.service.consumeMessage();
+      await h.service.buyProduct(_details());
+      expect(h.iap.buyCalls, 2);
+      h.dispose();
+    });
+
+    test('a thrown StoreKit cancellation is a cancellation', () async {
+      final h = _Harness();
+      await h.service.initialize();
+      h.iap.buyError = PlatformException(
+          code: 'userCancelled', message: 'StoreKitError');
+      await h.service.buyProduct(_details());
+      expect(AppleIapService.isStoreKitUserCancellation(h.iap.buyError!),
+          isTrue);
+      expect(h.service.rechargeHistory.single.status,
+          AppleRechargeUiStatus.cancelled);
+      expect(appleIapStatusUpdate(h.service.pendingMessage!)?.kind,
+          PaymentStatusKind.cancelled);
+      expect(h.service.isBusy, isFalse);
+      h.dispose();
+    });
+
+    test('another StoreKit start failure stays "not started"', () async {
+      final h = _Harness();
+      await h.service.initialize();
+      h.iap.buyError = otherError;
+      await h.service.buyProduct(_details());
+      expect(h.service.rechargeHistory.single.attempt.stage,
+          AppleRechargeStage.notStarted);
+      expect(appleIapStatusUpdate(h.service.pendingMessage!)?.kind,
+          PaymentStatusKind.notStarted);
+      h.dispose();
+    });
+
+    test('Apple sheet / sign-in open: Pending (not Processing), purchase '
+        'buttons held, nothing to check yet', () async {
+      final h = _Harness();
+      await h.service.initialize();
+      await h.service.buyProduct(_details()); // no StoreKit result yet
+      final item = h.service.rechargeHistory.single;
+      expect(item.attempt.stage, AppleRechargeStage.purchasing);
+      expect(item.status, AppleRechargeUiStatus.pending);
+      expect(item.canDismiss, isFalse);
+      expect(h.service.isBusy, isTrue,
+          reason: 'one Apple purchase at a time while Apple is answering');
+      await h.service.buyProduct(_details());
+      expect(h.iap.buyCalls, 1, reason: 'no second purchase meanwhile');
+      expect(h.wallet.log.where((e) => !e.startsWith('account-token')),
+          isEmpty, reason: 'no wallet verification without a transaction');
+
+      // Apple's sign-in is cancelled: StoreKit reports cancelled.
+      await h.deliver(_status(PurchaseStatus.canceled));
+      expect(h.service.rechargeHistory.single.status,
+          AppleRechargeUiStatus.cancelled);
+      expect(h.service.isBusy, isFalse, reason: 'Buy enabled again');
+      h.dispose();
+    });
+
+    test('paid, backend not reachable now: Payment Confirmation Pending',
+        () {
+      final kind = appleIapStatusUpdate(const AppleIapUserMessage(
+        type: AppleIapDialogType.verificationPending,
+        title: '',
+        message: '',
+        reference: '1',
+        notice: 'timeout',
+      ))?.kind;
+      expect(kind, PaymentStatusKind.confirmationPending);
+      expect(
+          appleIapStatusUpdate(const AppleIapUserMessage(
+            type: AppleIapDialogType.verificationPending,
+            title: '',
+            message: '',
+            reference: '1',
+          ))?.kind,
+          PaymentStatusKind.pending);
+    });
+  });
+
+  group('local StoreKit (Xcode) transactions never reach the backend', () {
+    String xcodeJws(String id) {
+      final payload = base64Url
+          .encode(utf8.encode(jsonEncode({
+            'transactionId': id,
+            'environment': 'Xcode',
+          })))
+          .replaceAll('=', '');
+      return 'eyJhbGciOiJFUzI1NiJ9.$payload.c2ln';
+    }
+
+    test('a local purchase is not verified, recorded or finished', () async {
+      final h = _Harness();
+      await h.service.initialize();
+      await h.service.buyProduct(_details());
+      await h.deliver(_paid('9701', token: _serverToken, environment: 'Xcode'));
+      expect(h.wallet.calls, isEmpty, reason: 'never sent to verify');
+      expect(h.wallet.log.where((e) => e != 'account-token'), isEmpty);
+      expect(h.service.pendingTransactions, isEmpty);
+      expect(h.iap.finished, isEmpty, reason: 'StoreKit state untouched');
+      final item = h.service.rechargeHistory.single;
+      expect(item.attempt.stage, AppleRechargeStage.notStarted);
+      expect(item.attempt.reason, 'local_storekit_test');
+      expect(h.service.isBusy, isFalse);
+      final message = h.service.pendingMessage!;
+      expect(message.notice, 'local_storekit');
+      final status = appleIapStatusUpdate(message)!;
+      expect(status.kind, PaymentStatusKind.notStarted);
+      expect(status.message, contains('not sent to Filmytell'));
+      h.dispose();
+    });
+
+    test('the environment is read from the signed payload as well', () async {
+      final h = _Harness();
+      await h.service.initialize();
+      await h.deliver(_paid('9702',
+          token: _serverToken, environment: null, serverData: xcodeJws('9702')));
+      expect(h.wallet.calls, isEmpty);
+      expect(h.service.pendingTransactions, isEmpty);
+      h.dispose();
+    });
+
+    test('an unfinished local transaction is ignored at launch', () async {
+      final h = _Harness()
+        ..unfinished = [
+          _unfinished('9703', token: _serverToken, environment: 'Xcode'),
+        ];
+      await h.service.startMonitoring();
+      expect(h.wallet.log, isEmpty);
+      expect(h.service.pendingTransactions, isEmpty);
+      expect(h.service.rechargeHistory, isEmpty);
+      expect(h.iap.finished, isEmpty);
+      h.dispose();
+    });
+
+    test('Sandbox and Production transactions are unaffected', () async {
+      for (final env in ['Sandbox', 'Production']) {
+        final h = _Harness();
+        await h.service.initialize();
+        await h.deliver(_paid('9704', token: _serverToken, environment: env));
+        expect(h.wallet.calls, ['9704'], reason: env);
+        h.dispose();
+      }
+    });
+
+    test('an automated test with its own fake backend may opt in', () async {
+      final h = _Harness(allowLocalStoreKit: true);
+      await h.service.initialize();
+      await h.service.buyProduct(_details());
+      await h.deliver(_paid('9705', token: _serverToken, environment: 'Xcode'));
+      expect(h.wallet.calls, ['9705']);
+      expect(h.iap.finished, ['9705']);
+      h.dispose();
+    });
+  });
+
   group('recharge history widgets', () {
     Future<_Harness> pumpWallet(WidgetTester tester, {_Harness? harness}) async {
       tester.view.physicalSize = const Size(400, 1400);
@@ -1972,6 +2215,7 @@ void main() {
       final walletProvider = WalletProvider(
         walletService: h.wallet,
         balanceRefreshDelays: const [],
+        currentUserId: () async => h.userId,
       );
       await tester.pumpWidget(MultiProvider(
         providers: [
@@ -2019,7 +2263,7 @@ void main() {
       expect(inTile('Wallet Recharge'), findsOneWidget);
       expect(inTile('₹199.00'), findsOneWidget);
       expect(inTile('Apple In-App Purchase'), findsOneWidget);
-      expect(inTile('Payment Confirmation Pending'), findsOneWidget);
+      expect(inTile('Processing'), findsOneWidget);
       expect(inTile('30 Nov 2026, 12:00 PM'), findsOneWidget);
       expect(inTile('Transaction reference: 9501'), findsOneWidget);
       expect(inTile('Contact Support'), findsNothing);
@@ -2034,8 +2278,11 @@ void main() {
       expect(h.iap.finished, ['9501']);
       await tester.tap(inDialog('OK'));
       await tester.pumpAndSettle();
-      expect(find.text('Successful'), findsOneWidget,
-          reason: 'kept until the backend history shows the credit');
+      expect(find.byKey(ValueKey('apple-recharge-${item.localId}')),
+          findsNothing,
+          reason: 'the recharge screen lists only payments still in progress');
+      expect(h.service.rechargeHistory.single.status,
+          AppleRechargeUiStatus.successful);
       await tearDownScreen(tester, h);
     });
 
@@ -2066,8 +2313,11 @@ void main() {
       expect(h.wallet.log, isEmpty);
       await tester.tap(inDialog('Close'));
       await tester.pumpAndSettle();
-      expect(find.text('Payment not started. No amount was charged.'),
-          findsOneWidget);
+      expect(find.text('Interrupted'), findsNothing,
+          reason: 'closed: no longer listed as in progress');
+      expect(h.service.rechargeHistory.single.attempt.stage,
+          AppleRechargeStage.notStarted);
+      expect(h.service.previousRecharges, hasLength(1));
       await tearDownScreen(tester, h);
     });
 

@@ -42,8 +42,19 @@ class _FakePurchaseContentProvider extends PurchaseContentProvider {
     bool isExpired = false,
   }) async {
     calls.add((isGifted: isGifted, isExpired: isExpired));
+    // Like the real provider: the list belongs to the filter it was loaded
+    // for (the page never shows a list loaded for another tab).
+    if (result['success'] == true) {
+      _loadedFor = (isGifted: isGifted, isExpired: isExpired);
+    }
     return result;
   }
+
+  ({bool isGifted, bool isExpired})? _loadedFor;
+
+  @override
+  bool hasListFor({bool isGifted = false, bool isExpired = false}) =>
+      _loadedFor == (isGifted: isGifted, isExpired: isExpired);
 }
 
 /// No network: playback falls back to the gifted item's own URL.

@@ -33,6 +33,7 @@
 			<array>
 				<string>filmytell</string>
 				<string>myapp</string>
+				<string>fb39760822656899316</string>
 			</array>
 		</dict>
 	</array>
@@ -40,6 +41,14 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>FIREBASE_ANALYTICS_COLLECTION_DEACTIVATED</key>
 	<true/>
+	<key>FacebookAppID</key>
+	<string>39760822656899316</string>
+	<key>FacebookAutoLogAppEventsEnabled</key>
+	<true/>
+	<key>FacebookClientToken</key>
+	<string>2d7e94f4dbc2fbf425149840f02e760a</string>
+	<key>FacebookDisplayName</key>
+	<string>Filmytell</string>
 	<key>FlutterDeepLinkingEnabled</key>
 	<false/>
 	<key>GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_PERSONALIZATION_SIGNALS</key>
@@ -69,6 +78,17 @@
 	<string>Filmytell uses your approximate location while the app is open to help auto-fill address details when you request it.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Filmytell uses your photo library only when you choose an image for your profile or a support attachment.</string>
+	<key>SKAdNetworkItems</key>
+	<array>
+		<dict>
+			<key>SKAdNetworkIdentifier</key>
+			<string>v9wttpbfk9.skadnetwork</string>
+		</dict>
+		<dict>
+			<key>SKAdNetworkIdentifier</key>
+			<string>n38lu8286q.skadnetwork</string>
+		</dict>
+	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

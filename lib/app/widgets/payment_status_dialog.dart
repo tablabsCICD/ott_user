@@ -13,9 +13,28 @@ enum PaymentStatusKind {
   /// The payment was taken; the credit is not confirmed yet.
   pending,
 
-  /// The flow was interrupted (connection / app); the transaction is saved
-  /// and recoverable.
+  /// Paid, but the backend could not be asked right now (timeout / server
+  /// error); checked again automatically.
+  confirmationPending,
+
+  /// Apple could not verify the Apple Account before the purchase (nothing
+  /// was charged).
+  appleAccountVerification,
+
+  /// A payment may have been made but the connection dropped before it was
+  /// confirmed; the transaction is saved and recoverable.
   interrupted,
+
+  /// The device was offline before any payment was started.
+  noInternet,
+
+  /// The payment service did not answer (5xx, timeout, unreachable server)
+  /// before any payment was started. Never a connectivity claim.
+  serviceUnavailable,
+
+  /// The recharge never reached the Apple purchase sheet (rejected request,
+  /// expired session, app error): nothing was paid.
+  notStarted,
 
   /// The payment did not complete.
   unsuccessful,
@@ -36,6 +55,7 @@ class PaymentStatusUpdate {
     this.reference,
     this.alreadyProcessed = false,
     this.notice,
+    this.message,
   });
 
   final PaymentStatusKind kind;
@@ -51,7 +71,11 @@ class PaymentStatusUpdate {
 
   /// `no_internet` / `timeout`: the last check could not reach the backend;
   /// the state shown is unchanged (never turned into a failure).
+  /// `still_processing`: a manual check found the payment still unresolved.
   final String? notice;
+
+  /// Specific reason, shown only for [PaymentStatusKind.notStarted].
+  final String? message;
 }
 
 /// Ensures only one payment dialog is visible at a time and that the same
@@ -105,6 +129,7 @@ Future<void> showPaymentStatusDialog(
   Future<PaymentStatusUpdate> Function()? checkStatus,
   VoidCallback? onCredited,
   String? eventKey,
+  VoidCallback? onRechargeWallet,
 }) {
   return PaymentDialogManager.instance.show(
     context,
@@ -112,6 +137,7 @@ Future<void> showPaymentStatusDialog(
       status: status,
       checkStatus: checkStatus,
       onCredited: onCredited,
+      onRechargeWallet: onRechargeWallet,
     ),
     eventKey: eventKey,
   );
@@ -123,12 +149,17 @@ class PaymentStatusDialog extends StatefulWidget {
     required this.status,
     this.checkStatus,
     this.onCredited,
+    this.onRechargeWallet,
     this.cooldown = const Duration(seconds: 10),
   });
 
   final PaymentStatusUpdate status;
   final Future<PaymentStatusUpdate> Function()? checkStatus;
   final VoidCallback? onCredited;
+
+  /// Shown as "Recharge Wallet" on a confirmed cancellation only (opens the
+  /// recharge screen; never reopens the old purchase).
+  final VoidCallback? onRechargeWallet;
 
   /// Check is disabled this long after a still-unresolved answer.
   final Duration cooldown;
@@ -163,6 +194,7 @@ class _PaymentStatusDialogState extends State<PaymentStatusDialog> {
     if (widget.checkStatus == null || _reference == null) return false;
     switch (_kind) {
       case PaymentStatusKind.pending:
+      case PaymentStatusKind.confirmationPending:
       case PaymentStatusKind.interrupted:
       case PaymentStatusKind.underReview:
       case PaymentStatusKind.unsuccessful:
@@ -170,6 +202,11 @@ class _PaymentStatusDialogState extends State<PaymentStatusDialog> {
       case PaymentStatusKind.cancelled:
       case PaymentStatusKind.success:
       case PaymentStatusKind.confirming:
+      // Nothing was paid: there is no payment status to check.
+      case PaymentStatusKind.noInternet:
+      case PaymentStatusKind.serviceUnavailable:
+      case PaymentStatusKind.notStarted:
+      case PaymentStatusKind.appleAccountVerification:
         return false;
     }
   }
@@ -199,7 +236,14 @@ class _PaymentStatusDialogState extends State<PaymentStatusDialog> {
           creditedAmount: next.creditedAmount ?? _status.creditedAmount,
           reference: next.reference ?? reference,
           alreadyProcessed: next.alreadyProcessed,
-          notice: next.notice,
+          // A manual check that is still unresolved says so explicitly.
+          notice: !unreachable &&
+                  next.notice == null &&
+                  (next.kind == PaymentStatusKind.pending ||
+                      next.kind == PaymentStatusKind.confirmationPending ||
+                      next.kind == PaymentStatusKind.interrupted)
+              ? 'still_processing'
+              : next.notice,
         );
       });
       if (!unreachable && next.kind == PaymentStatusKind.success) {
@@ -265,6 +309,36 @@ class _PaymentStatusDialogState extends State<PaymentStatusDialog> {
           lang.payStatusInterruptedTitle,
           lang.payStatusInterruptedMessage,
         ),
+      PaymentStatusKind.confirmationPending => (
+          Icons.schedule_rounded,
+          Colors.orange.shade700,
+          lang.payStatusConfirmationPendingTitle,
+          lang.payStatusConfirmationPendingMessage,
+        ),
+      PaymentStatusKind.appleAccountVerification => (
+          Icons.person_off_outlined,
+          Colors.orange.shade700,
+          lang.payStatusAppleAccountTitle,
+          lang.payStatusAppleAccountMessage,
+        ),
+      PaymentStatusKind.noInternet => (
+          Icons.wifi_off_rounded,
+          Colors.orange.shade700,
+          lang.payStatusNoInternetTitle,
+          lang.payStatusNoInternetBeforePaymentMessage,
+        ),
+      PaymentStatusKind.serviceUnavailable => (
+          Icons.cloud_off_rounded,
+          Colors.orange.shade700,
+          lang.payStatusServiceUnavailableTitle,
+          lang.payStatusServiceUnavailableMessage,
+        ),
+      PaymentStatusKind.notStarted => (
+          Icons.info_outline_rounded,
+          scheme.onSurfaceVariant,
+          lang.payStatusNotStartedTitle,
+          _status.message ?? lang.payStatusNotStartedMessage,
+        ),
       PaymentStatusKind.unsuccessful => (
           Icons.error_outline_rounded,
           scheme.error,
@@ -299,11 +373,13 @@ class _PaymentStatusDialogState extends State<PaymentStatusDialog> {
       'no_internet' => lang.payStatusNoInternetMessage,
       'timeout' => lang.payStatusTimeoutMessage,
       'no_payment_found' => lang.rechargeNoApplePaymentFound,
+      'still_processing' => lang.payStatusStillProcessing,
       _ => null,
     };
     final showReference = _reference != null &&
         (_kind == PaymentStatusKind.underReview ||
             _kind == PaymentStatusKind.pending ||
+            _kind == PaymentStatusKind.confirmationPending ||
             _kind == PaymentStatusKind.interrupted ||
             _kind == PaymentStatusKind.unsuccessful);
     final isSuccess = _kind == PaymentStatusKind.success;
@@ -339,6 +415,18 @@ class _PaymentStatusDialogState extends State<PaymentStatusDialog> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : Text(lang.payStatusCheckButton),
+        ),
+      if (_kind == PaymentStatusKind.cancelled &&
+          widget.onRechargeWallet != null)
+        FilledButton(
+          key: const ValueKey('payment-status-recharge'),
+          autofocus: true,
+          style: brandButton,
+          onPressed: () {
+            Navigator.of(context).pop();
+            widget.onRechargeWallet!();
+          },
+          child: Text(lang.rechargeWallet),
         ),
       if (isSuccess)
         FilledButton(

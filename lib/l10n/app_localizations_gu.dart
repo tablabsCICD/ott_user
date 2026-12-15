@@ -3090,11 +3090,11 @@ class AppLocalizationsGu extends AppLocalizations {
       'We are verifying your payment. Please wait while we confirm your transaction and update your Filmytell wallet.';
 
   @override
-  String get payStatusPendingTitle => 'Payment Confirmation Pending';
+  String get payStatusPendingTitle => 'Payment Processing';
 
   @override
   String get payStatusPendingMessage =>
-      'If the amount has been deducted from your account but is not reflected in your Filmytell wallet, please do not make another payment for the same recharge.\n\nWe are verifying your transaction and aim to resolve your payment issue within 24 hours. Once confirmed, the amount will be automatically credited to your wallet.\n\nThank you for your patience.';
+      'Your Apple purchase is being verified. If the amount has been deducted, please do not make another payment for the same recharge.';
 
   @override
   String get payStatusFailedTitle => 'Payment Unsuccessful';
@@ -3107,7 +3107,8 @@ class AppLocalizationsGu extends AppLocalizations {
   String get payStatusCancelledTitle => 'Payment Cancelled';
 
   @override
-  String get payStatusCancelledMessage => 'Your wallet recharge was cancelled.';
+  String get payStatusCancelledMessage =>
+      'Your purchase was cancelled before completion. You can try again whenever you are ready.';
 
   @override
   String get payStatusSuccessTitle => 'Wallet Recharge Successful';
@@ -3178,7 +3179,7 @@ class AppLocalizationsGu extends AppLocalizations {
 
   @override
   String get payStatusInterruptedMessage =>
-      'Your recharge was interrupted due to a connection or technical issue. Your transaction has been saved. We will check its status when your internet connection is restored.';
+      'Your recharge was interrupted due to a connection issue. Your transaction has been saved. We will check its status when your internet connection is restored.';
 
   @override
   String get payStatusNoInternetMessage =>
@@ -3186,7 +3187,7 @@ class AppLocalizationsGu extends AppLocalizations {
 
   @override
   String get payStatusTimeoutMessage =>
-      'We are unable to confirm your payment status at the moment. Your transaction is saved. Please try again shortly.';
+      'We could not check your payment status at this time. Your transaction is saved, and we will continue checking its status. Please try again shortly.';
 
   @override
   String get rechargeHistoryTitle => 'Wallet Recharge';
@@ -3201,14 +3202,13 @@ class AppLocalizationsGu extends AppLocalizations {
   String get rechargeStatusInterrupted => 'Interrupted';
 
   @override
-  String get rechargeStatusConfirmationPending =>
-      'Payment Confirmation Pending';
+  String get rechargeStatusConfirmationPending => 'Processing';
 
   @override
   String get rechargeStatusSuccessful => 'Successful';
 
   @override
-  String get rechargeStatusUnsuccessful => 'Payment Unsuccessful';
+  String get rechargeStatusUnsuccessful => 'Failed';
 
   @override
   String get rechargeStatusCancelled => 'Cancelled';
@@ -3220,7 +3220,7 @@ class AppLocalizationsGu extends AppLocalizations {
   String get rechargeStatusRefunded => 'Refunded';
 
   @override
-  String get rechargeAwaitingConfirmation => 'Awaiting payment confirmation';
+  String get rechargeAwaitingConfirmation => 'Your payment is being verified.';
 
   @override
   String get rechargeNotStarted =>
@@ -3240,4 +3240,186 @@ class AppLocalizationsGu extends AppLocalizations {
   @override
   String get rechargeNoApplePaymentFound =>
       'No completed Apple payment was found for this recharge. No amount was charged.';
+
+  @override
+  String get payStatusNoInternetTitle => 'Internet Connection Unavailable';
+
+  @override
+  String get payStatusNoInternetBeforePaymentMessage =>
+      'Your internet connection is unavailable. Please reconnect to the internet and try again.';
+
+  @override
+  String get payStatusServiceUnavailableTitle =>
+      'Payment Service Temporarily Unavailable';
+
+  @override
+  String get payStatusServiceUnavailableMessage =>
+      'We are currently unable to connect to our payment service. Please try again shortly.';
+
+  @override
+  String get payStatusNotStartedTitle => 'Recharge Not Started';
+
+  @override
+  String get payStatusNotStartedMessage =>
+      'Your recharge could not be started, so no money was deducted. Please try again.';
+
+  @override
+  String get apiErrBadRequest =>
+      'Invalid request. Please check the provided information and try again.';
+
+  @override
+  String get apiErrUnauthorized =>
+      'Your session has expired. Please log in again.';
+
+  @override
+  String get apiErrForbidden =>
+      'You do not have permission to access this content.';
+
+  @override
+  String get apiErrNotFound =>
+      'The requested information is currently unavailable.';
+
+  @override
+  String get apiErrConflict =>
+      'This request could not be completed due to a conflict. Please check the current status.';
+
+  @override
+  String get apiErrValidation =>
+      'Please check the provided information and try again.';
+
+  @override
+  String get apiErrTooManyRequests =>
+      'Too many requests. Please wait a moment and try again.';
+
+  @override
+  String get apiErrServer =>
+      'Something went wrong on our server. Please try again shortly.';
+
+  @override
+  String get apiErrBadGateway =>
+      'Our service is temporarily unavailable. Please try again shortly.';
+
+  @override
+  String get apiErrServiceUnavailable =>
+      'The service is temporarily unavailable. Please try again later.';
+
+  @override
+  String get apiErrGatewayTimeout =>
+      'The server is taking longer than expected to respond. Please try again.';
+
+  @override
+  String get apiErrNoInternet =>
+      'Your internet connection is unavailable. Please check your connection and try again.';
+
+  @override
+  String get apiErrTimeout =>
+      'The request is taking longer than expected. Please try again.';
+
+  @override
+  String get apiErrServerUnreachable =>
+      'We are unable to connect to our server at the moment. Please try again shortly.';
+
+  @override
+  String get apiErrInvalidResponse =>
+      'We received an unexpected response from the server. Please try again.';
+
+  @override
+  String get apiErrUnexpected => 'Something went wrong. Please try again.';
+
+  @override
+  String get apiErrTitle => 'Unable to Load';
+
+  @override
+  String get apiErrTryAgain => 'Try Again';
+
+  @override
+  String get payStatusStillProcessing =>
+      'Your payment is still being processed. We will continue checking its status automatically.';
+
+  @override
+  String get walletTabCompleted => 'Completed';
+
+  @override
+  String get walletTabPending => 'Pending';
+
+  @override
+  String get walletCompletedTransactions => 'Completed Transactions';
+
+  @override
+  String get walletPendingTransactions => 'Pending Transactions';
+
+  @override
+  String get walletActivePayments => 'Active Payments';
+
+  @override
+  String get walletPreviousAttempts => 'Previous Attempts';
+
+  @override
+  String get walletNoCompletedTransactions => 'No Completed Transactions';
+
+  @override
+  String get walletNoPendingPayments => 'No Payments In Progress';
+
+  @override
+  String walletPendingCountLabel(int count) {
+    return '$count active pending payments';
+  }
+
+  @override
+  String get rechargeGatewayRazorpay => 'Payment gateway: Razorpay';
+
+  @override
+  String rechargeOrderReference(String reference) {
+    return 'Razorpay order: $reference';
+  }
+
+  @override
+  String get rechargeDescCancelled =>
+      'Cancelled before completion. No amount was charged.';
+
+  @override
+  String get rechargeDescFailed => 'This payment attempt failed.';
+
+  @override
+  String get rechargeDescUnderReview => 'Our team is reviewing this payment.';
+
+  @override
+  String get rechargeDescRefunded => 'This payment was refunded.';
+
+  @override
+  String get walletTabInProgress => 'In Progress';
+
+  @override
+  String walletTabInProgressCount(int count) {
+    return 'In Progress ($count)';
+  }
+
+  @override
+  String get walletInProgressTransactions => 'In Progress Transactions';
+
+  @override
+  String get walletLastUpdatedBalance => 'Last Updated Balance';
+
+  @override
+  String get payStatusAppleAccountTitle => 'Apple Account Verification Failed';
+
+  @override
+  String get payStatusAppleAccountMessage =>
+      'We couldn\'t verify your Apple Account. Please check your Apple Account settings and internet connection, then try again.';
+
+  @override
+  String get payStatusConfirmationPendingTitle =>
+      'Payment Confirmation Pending';
+
+  @override
+  String get payStatusConfirmationPendingMessage =>
+      'Your purchase confirmation is pending. We will continue checking your payment status automatically.';
+
+  @override
+  String get rechargeAwaitingApple =>
+      'Waiting for Apple to complete the purchase.';
+
+  @override
+  String get rechargeDescAppleAccount =>
+      'Apple Account verification failed. No amount was charged.';
 }

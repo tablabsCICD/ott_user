@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:ott/app/provider/onboarding_tour_provider.dart';
 import 'package:ott/app/provider/ticketProvider.dart';
+import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:ott/app/widgets/customtextfield.dart';
 import 'package:ott/app/widgets/show_toast.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
@@ -23,12 +24,27 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
   @override
   void initState() {
     super.initState();
-    _fetchData();
+    // After the first frame: the provider notifies listeners synchronously
+    // when the request starts.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _fetchData();
+    });
   }
 
   Future<void> _fetchData() async {
     await Provider.of<TicketProvider>(context, listen: false)
         .getRaisedTicketByUserId();
+  }
+
+  Future<void> _pickAttachment(TicketProvider provider) async {
+    final failure = await provider.pickImage();
+    if (failure == null || !mounted) return;
+    CustomToast.show(
+      context,
+      failure.message(AppLocalizations.of(context)!),
+      isSuccess: false,
+    );
   }
 
   @override
@@ -73,6 +89,17 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
                       child: _buildTicketsHeader(theme, lang),
                     ),
                   ),
+                  // Failed refresh with tickets shown: non-blocking notice.
+                  if (provider.ticketsFailure != null &&
+                      provider.ticketList.isNotEmpty &&
+                      !provider.isLoadingTickets)
+                    SliverToBoxAdapter(
+                      child: ApiErrorView(
+                        failure: provider.ticketsFailure!,
+                        compact: true,
+                        onRetry: _fetchData,
+                      ),
+                    ),
                   SliverList(
                     delegate: SliverChildBuilderDelegate(
                       (context, index) {
@@ -101,7 +128,10 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
                       childCount: provider.ticketList.length,
                     ),
                   ),
-                  if (provider.isLoadingTickets)
+                  if (provider.ticketList.isEmpty &&
+                      (provider.isLoadingTickets ||
+                          (!provider.hasLoadedTickets &&
+                              provider.ticketsFailure == null)))
                     SliverToBoxAdapter(
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 28),
@@ -109,6 +139,18 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
                           child: CircularProgressIndicator(
                             color: theme.primaryColor,
                           ),
+                        ),
+                      ),
+                    )
+                  else if (provider.ticketList.isEmpty &&
+                      provider.ticketsFailure != null)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                        child: ApiErrorView(
+                          failure: provider.ticketsFailure!,
+                          compact: true,
+                          onRetry: _fetchData,
                         ),
                       ),
                     )
@@ -308,7 +350,7 @@ class _HelpSupportPageState extends State<HelpSupportPage> {
                   : OutlinedButton.icon(
                       onPressed: provider.isUploading
                           ? null
-                          : () => provider.pickImage(),
+                          : () => _pickAttachment(provider),
                       style: OutlinedButton.styleFrom(
                         foregroundColor: theme.primaryColor,
                         side: BorderSide(color: theme.primaryColor),

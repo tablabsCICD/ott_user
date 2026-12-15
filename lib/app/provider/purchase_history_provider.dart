@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:ott/app/core/constant/api_constant.dart';
+import 'package:ott/app/core/network/api_error.dart';
 import 'package:ott/app/core/network/api_helper.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/data/models/response/purchase_history_response.dart';
@@ -14,7 +15,12 @@ class PurchaseHistoryProvider extends BaseProvider {
   final ApiHelper _apiHelper = ApiHelper();
 
   bool _isLoading = false;
+  bool _hasLoaded = false;
   String? _error;
+
+  /// The query (dates + type) [_items] belongs to; a failed refresh of the
+  /// same query keeps them.
+  String? _itemsQuery;
   DateTime _selectedToDate = DateTime.now();
   DateTime _selectedFromDate =
       DateTime.now().subtract(const Duration(days: 30));
@@ -24,6 +30,10 @@ class PurchaseHistoryProvider extends BaseProvider {
   List<PurchaseHistoryItem> _items = <PurchaseHistoryItem>[];
 
   bool get isLoading => _isLoading;
+
+  /// False until the first request has completed (success or failure), so
+  /// "No purchase history" is never shown before anything was fetched.
+  bool get hasLoaded => _hasLoaded;
   String? get error => _error;
   DateTime get selectedFromDate => _selectedFromDate;
   DateTime get selectedToDate => _selectedToDate;
@@ -46,7 +56,9 @@ class PurchaseHistoryProvider extends BaseProvider {
     if (!_isValidDateRange(_selectedFromDate, _selectedToDate)) {
       _isLoading = false;
       _items = <PurchaseHistoryItem>[];
+      _itemsQuery = null;
       _error = appL10n().startDateBeforeEndDate;
+      _hasLoaded = true;
       notifyListeners();
       return {'success': false, 'message': _error!};
     }
@@ -54,11 +66,13 @@ class PurchaseHistoryProvider extends BaseProvider {
     _isLoading = true;
     _error = null;
     notifyListeners();
+    final query = '$_selectedFromDate|$_selectedToDate|$selectedType';
 
     try {
       final user = await LocalSharePreferences.localSharePreferences.getUser();
       if (user?.id == null) {
         _items = <PurchaseHistoryItem>[];
+        _itemsQuery = null;
         _error = appL10n().msgUserNotFoundPeriod;
         return {'success': false, 'message': _error!};
       }
@@ -79,6 +93,7 @@ class PurchaseHistoryProvider extends BaseProvider {
         _logResponseShape(body);
         final parsed = PurchaseHistoryResponse.fromJson(body);
         _items = parsed.data;
+        _itemsQuery = query;
         _log('[PURCHASE_HISTORY]', 'PARSED ITEMS: ${_items.length}');
         return {
           'success': true,
@@ -86,19 +101,32 @@ class PurchaseHistoryProvider extends BaseProvider {
         };
       }
 
-      _items = <PurchaseHistoryItem>[];
-      _error = appL10n().msgFailedToLoadPurchaseHistory;
+      _clearItemsUnlessSameQuery(query);
+      _error = ApiErrors.extractMessage(response.body) ??
+          appL10n().msgFailedToLoadPurchaseHistory;
       return {'success': false, 'message': _error!};
     } catch (error, stackTrace) {
       _log('[PURCHASE_HISTORY]',
           'EXCEPTION ${error.runtimeType}: $error\n${stackTrace.toString().split('\n').take(5).join('\n')}');
-      _items = <PurchaseHistoryItem>[];
-      _error = appL10n().msgFailedToLoadPurchaseHistory;
+      _clearItemsUnlessSameQuery(query);
+      final failure = ApiErrors.fromException(error, source: 'purchaseHistory');
+      _error = failure.isConnectivity
+          ? failure.message(appL10n())
+          : appL10n().msgFailedToLoadPurchaseHistory;
       return {'success': false, 'message': _error!};
     } finally {
       _isLoading = false;
+      _hasLoaded = true;
       notifyListeners();
     }
+  }
+
+  /// Items of a different filter/date range are never shown after a failure;
+  /// those of the same query stay (failed refresh).
+  void _clearItemsUnlessSameQuery(String query) {
+    if (_itemsQuery == query) return;
+    _items = <PurchaseHistoryItem>[];
+    _itemsQuery = null;
   }
 
   void _log(String tag, String message) {
@@ -116,14 +144,17 @@ class PurchaseHistoryProvider extends BaseProvider {
     final data = body['data'];
     final list = data is List
         ? data
-        : (data is Map && data['items'] is List ? data['items'] as List : const []);
+        : (data is Map && data['items'] is List
+            ? data['items'] as List
+            : const []);
     _log('[PURCHASE_HISTORY]',
         'ENVELOPE KEYS: ${body.keys.toList()} | data type: ${data.runtimeType} | items: ${list.length}');
-    String shape(Map m) => (m.keys.map((k) => '$k:${m[k].runtimeType}').toList()
-          ..sort())
-        .join(', ');
-    final candidate =
-        RegExp(r'gift|sender|from|expir|valid|access|dateto|enddate|remaining', caseSensitive: false);
+    String shape(Map m) =>
+        (m.keys.map((k) => '$k:${m[k].runtimeType}').toList()..sort())
+            .join(', ');
+    final candidate = RegExp(
+        r'gift|sender|from|expir|valid|access|dateto|enddate|remaining',
+        caseSensitive: false);
     for (var i = 0; i < list.length && i < 30; i++) {
       final item = list[i];
       if (item is! Map) continue;
@@ -132,7 +163,8 @@ class PurchaseHistoryProvider extends BaseProvider {
         _log('[PURCHASE_HISTORY]',
             'ITEM[$i].${nested.key} FIELDS: ${shape(nested.value as Map)}');
       }
-      final giftKeys = item.keys.where((k) => candidate.hasMatch('$k')).toList();
+      final giftKeys =
+          item.keys.where((k) => candidate.hasMatch('$k')).toList();
       _log('[PURCHASE_HISTORY_GIFT_DETAILS]',
           'ITEM[$i] gift/sender-like fields: ${giftKeys.where((k) => RegExp(r'gift|sender|from', caseSensitive: false).hasMatch('$k')).toList()}');
       _log('[PURCHASE_HISTORY_EXPIRY]',

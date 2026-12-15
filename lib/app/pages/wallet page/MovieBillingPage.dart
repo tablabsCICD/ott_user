@@ -1,3 +1,6 @@
+import 'package:ott/app/widgets/api_error_view.dart';
+import 'package:ott/app/widgets/wallet_balance_state.dart';
+import 'dart:async';
 // ignore: file_names
 import 'package:ott/app/core/payment/payment_result_message.dart';
 import 'package:ott/l10n/app_localizations.dart';
@@ -137,14 +140,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                             color: Colors.white38,
                           ),
                           const SizedBox(height: 10),
-                          Text(
-                            "₹ ${walletProvider.walletBalance.toStringAsFixed(2)}",
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 36,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
+                          WalletBalanceAmount(provider: walletProvider),
                           Text(
                             lang.availableBalance,
                             style: const TextStyle(color: Colors.white70),
@@ -238,7 +234,10 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                             const SizedBox(height: 16),
                           ],
 
-                          /// Wallet Status
+                          /// Wallet Status (only once the balance is known)
+                          if (!provider.balanceLoaded)
+                            WalletBalancePending(provider: provider)
+                          else ...[
                           Card(
                             color: provider.walletBalance >= totalCoins
                                 ? Colors.green.shade50
@@ -320,6 +319,7 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                                   ),
                                   onPressed: () => _showRechargeDialog(context),
                                 ),
+                          ],
 
                           const SizedBox(height: 10),
 
@@ -391,7 +391,19 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                           fontSize: 20, fontWeight: FontWeight.bold)),
                   const Divider(),
                   Expanded(
-                    child: transactions.isEmpty
+                    child: transactions.isEmpty &&
+                            !walletProvider.historyLoaded &&
+                            walletProvider.historyError == null
+                        ? const Center(child: CircularProgressIndicator())
+                        : transactions.isEmpty &&
+                                walletProvider.historyError != null
+                            ? ApiErrorView(
+                                compact: true,
+                                failure: walletProvider.historyError!,
+                                onRetry: () =>
+                                    walletProvider.retryHistory(),
+                              )
+                        : transactions.isEmpty
                         ? Center(
                             child: Text(lang.walletNoTransactionsYet,
                                 style: const TextStyle(color: Colors.grey)),
@@ -509,7 +521,15 @@ class _MovieBillingPageState extends State<MovieBillingPage> {
                               _showPurchaseLoader(pageContext);
 
                               try {
-                                await provider.getBalance();
+                                final balanceResult =
+                                    await provider.getBalance();
+                                // A balance that failed to load is reported
+                                // as such, never as "insufficient balance".
+                                if (balanceResult['success'] != true) {
+                                  throw Exception(
+                                      balanceResult['message']?.toString() ??
+                                          lang.apiErrUnexpected);
+                                }
                                 MovieWalletPurchaseLog.context(
                                   movieId: widget.movie.id,
                                   originalAmount: moviePrice *

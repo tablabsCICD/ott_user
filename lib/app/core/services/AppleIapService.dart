@@ -169,6 +169,7 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     bool Function()? isStoreKit2,
     ValueListenable<int>? sessionChanges,
     Future<bool> Function()? isOnline,
+    this.allowLocalStoreKitTransactions = false,
   })  : _iap = inAppPurchase ?? InAppPurchase.instance,
         _walletService = walletService ?? WalletService(),
         _receiptService =
@@ -254,6 +255,20 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
   int? _scopedUserId;
 
   final Future<bool> Function() _isOnline;
+
+  /// Local StoreKit testing (Xcode StoreKit configuration / StoreKitTest)
+  /// signs its own transactions (environment `Xcode`); they are not App
+  /// Store transactions and are never sent to the Filmytell backend. Only an
+  /// automated test that injects its own fake backend sets this.
+  final bool allowLocalStoreKitTransactions;
+
+  /// Apple's environment value for transactions made with a local StoreKit
+  /// configuration (Xcode / StoreKitTest). Never seen in App Store builds.
+  static const String localStoreKitEnvironment = 'Xcode';
+
+  bool _isLocalStoreKit(String? environment) =>
+      !allowLocalStoreKitTransactions &&
+      environment == localStoreKitEnvironment;
 
   /// Credited attempts stay in the local history this long (the backend
   /// wallet history is the lasting record).
@@ -375,9 +390,14 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     final busy = _attemptBusy(attempt);
     switch (attempt.stage) {
       case AppleRechargeStage.initiated:
-      case AppleRechargeStage.purchasing:
         return busy
             ? AppleRechargeUiStatus.processing
+            : AppleRechargeUiStatus.interrupted;
+      case AppleRechargeStage.purchasing:
+        // The Apple sheet (or Apple's own sign-in) is open: nothing has been
+        // paid yet, so this is "pending", not "processing a payment".
+        return busy
+            ? AppleRechargeUiStatus.pending
             : AppleRechargeUiStatus.interrupted;
       case AppleRechargeStage.deferred:
         return AppleRechargeUiStatus.pending;
@@ -667,6 +687,7 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
         AppleIapDialogType.notStarted,
         'Sign in required',
         'Please sign in to your Filmytell account before buying wallet credits.',
+        notice: 'not_started',
       );
       return;
     }
@@ -729,6 +750,7 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
         'Purchase could not start',
         'We could not prepare your Apple purchase. You have not been '
             'charged. Please check your connection and try again.',
+        notice: await _notStartedNotice(error),
       );
       return;
     }
@@ -757,6 +779,7 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
           AppleIapDialogType.notStarted,
           'Purchase could not start',
           'Apple could not start this purchase. Please try again.',
+          notice: 'not_started',
         );
       }
     } catch (error) {
@@ -785,17 +808,52 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
         );
         return;
       }
+      if (isStoreKitUserCancellation(error)) {
+        // StoreKit may throw the cancellation instead of returning a
+        // cancelled result: nothing was charged either way.
+        AppleIapLog.event('PURCHASE_CANCELLED', {
+          'productId': product.id,
+          'thrown': true,
+        });
+        _phase = AppleIapPurchasePhase.cancelled;
+        await _closeAttempt(
+            attempt.localId, AppleRechargeStage.cancelled, 'storekit_cancelled');
+        _setMessage(
+          AppleIapDialogType.cancelled,
+          'Purchase cancelled',
+          'Your purchase was cancelled.',
+        );
+        return;
+      }
+      final accountError = isAppleAccountError(error);
       AppleIapLog.event('PURCHASE_START_FAILED', {
         'productId': product.id,
-        'error': error is PlatformException ? error.code : error.runtimeType,
+        // Domain and code only: Apple account errors can carry account
+        // details in their description.
+        'error': storeKitErrorSummary(error),
+        'appleAccount': accountError,
       });
       _phase = AppleIapPurchasePhase.failed;
+      if (accountError) {
+        // Apple could not verify the Apple Account before the purchase:
+        // nothing was charged and no transaction exists.
+        await _closeAttempt(attempt.localId, AppleRechargeStage.failed,
+            'apple_account_verification');
+        _setMessage(
+          AppleIapDialogType.notStarted,
+          'Apple Account Verification Failed',
+          "We couldn't verify your Apple Account.",
+          notice: 'apple_account_verification',
+        );
+        return;
+      }
       await _closeAttempt(
           attempt.localId, AppleRechargeStage.notStarted, 'start_failed');
       _setMessage(
         AppleIapDialogType.notStarted,
         'Purchase failed',
         'Unable to start Apple purchase. Please try again.',
+        notice: 'not_started',
       );
     }
   }
@@ -984,6 +1042,16 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
       }
       return;
     }
+    if (_isLocalStoreKit(_evidenceEnvironment(
+        purchase.verificationData.localVerificationData,
+        purchase.verificationData.serverVerificationData))) {
+      await _ignoreLocalStoreKitTransaction(
+        transactionId: transactionId,
+        productId: productId,
+        interactive: interactive,
+      );
+      return;
+    }
     if (transactionId.isEmpty) {
       if (interactive) {
         _isPurchasing = false;
@@ -1072,6 +1140,15 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
         try {
           for (final transaction in await _fetchUnfinished()) {
             if (_walletAmountFor(transaction.productId) <= 0) continue;
+            if (_isLocalStoreKit(_evidenceEnvironment(
+                transaction.jsonRepresentation, transaction.receiptData))) {
+              await _ignoreLocalStoreKitTransaction(
+                transactionId: transaction.id,
+                productId: transaction.productId,
+                interactive: false,
+              );
+              continue;
+            }
             AppleIapLog.event('UNFINISHED_FOUND', {
               'transactionId': transaction.id,
               'productId': transaction.productId,
@@ -1386,8 +1463,17 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
         'rejections': record.rejections,
         'nextAttemptAt': record.nextAttemptAt?.toIso8601String(),
       });
+      // Only a lost connection is "interrupted"; a timeout or server error
+      // stays "processing" with a could-not-check note (never presented as
+      // an internet problem).
+      final connectionLost = failure.reason == 'network';
       return _notCredited(record, interactive, showFailures, quiet,
-          network: failure.kind == AppleIapFailureKind.transient);
+          network: connectionLost,
+          notice: failure.kind != AppleIapFailureKind.transient
+              ? null
+              : connectionLost
+                  ? 'no_internet'
+                  : 'timeout');
     } finally {
       _verificationInProgress.remove(transactionId);
       _isVerifying = false;
@@ -1567,6 +1653,7 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     bool showFailures,
     bool quiet, {
     bool network = false,
+    String? notice,
   }) async {
     if (interactive) {
       _isPurchasing = false;
@@ -1578,14 +1665,18 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
         : AppleIapPurchasePhase.verificationPending;
     final message = review
         ? _reviewMessageFor(record.transactionId)
-        : _pendingMessageFor(record.transactionId, network: network);
+        : _pendingMessageFor(record.transactionId,
+            network: network, notice: notice);
     if (showFailures && !quiet) {
       _setMessage(
         message.type,
         message.title,
         message.message,
         reference: message.reference,
-        notice: message.notice,
+        // "Interrupted" already says the connection dropped.
+        notice: message.type == AppleIapDialogType.network
+            ? null
+            : message.notice,
       );
     }
     _scheduleRetry(await _store.all());
@@ -1634,7 +1725,7 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     String? notice,
   }) =>
       AppleIapUserMessage(
-        notice: notice ?? (network ? 'timeout' : null),
+        notice: notice,
         type: network
             ? AppleIapDialogType.network
             : AppleIapDialogType.verificationPending,
@@ -1795,6 +1886,54 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
       _environmentOfJson(purchase.verificationData.localVerificationData);
 
   String? _environmentOfJson(String? json) => _jsonField(json, 'environment');
+
+  /// The transaction's environment from its JSON, else from the signed
+  /// transaction's payload (the JWS middle part).
+  String? _evidenceEnvironment(String? json, String? jws) {
+    final fromJson = _environmentOfJson(json);
+    if (fromJson != null) return fromJson;
+    final parts = (jws ?? '').split('.');
+    if (parts.length != 3) return null;
+    try {
+      final payload =
+          utf8.decode(base64Url.decode(base64Url.normalize(parts[1])));
+      return _jsonField(payload, 'environment');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// A local StoreKit (Xcode) transaction: never sent to the backend, never
+  /// recorded as a pending wallet payment, and left as it is in StoreKit
+  /// (local testing tools own it). An attempt this session started for it
+  /// is closed without any wallet credit.
+  Future<void> _ignoreLocalStoreKitTransaction({
+    required String transactionId,
+    required String productId,
+    required bool interactive,
+  }) async {
+    AppleIapLog.event('LOCAL_STOREKIT_TRANSACTION_IGNORED', {
+      'transactionId': transactionId.isEmpty ? '(none)' : transactionId,
+      'productId': productId,
+    });
+    _signedTransactions.remove(transactionId);
+    if (!interactive) return;
+    final attemptId = _activeAttemptId;
+    _isPurchasing = false;
+    _activeProductId = null;
+    _phase = AppleIapPurchasePhase.idle;
+    if (attemptId != null) {
+      await _closeAttempt(
+          attemptId, AppleRechargeStage.notStarted, 'local_storekit_test');
+    }
+    _setMessage(
+      AppleIapDialogType.notStarted,
+      'Local StoreKit test purchase',
+      'This purchase was made with a local StoreKit test configuration. It '
+          'was not sent to Filmytell and no wallet credit was added.',
+      notice: 'local_storekit',
+    );
+  }
 
   String? _jsonField(String? json, String field) {
     if (json == null || json.isEmpty) return null;
@@ -2116,6 +2255,60 @@ class AppleIapService extends ChangeNotifier with WidgetsBindingObserver {
     final message = await checkTransaction(attempt.transactionId!);
     await _refreshVisiblePending();
     return message;
+  }
+
+  /// A StoreKit purchase error raised by Apple Account authentication
+  /// (Apple's "Verification Failed" sign-in), before any transaction exists.
+  /// The plugin passes the native error's description as the code.
+  @visibleForTesting
+  static bool isAppleAccountError(Object error) {
+    if (error is! PlatformException) return false;
+    final text = '${error.code} ${error.message} ${error.details}';
+    return RegExp(
+      r'AKAuthenticationError|AMSErrorDomain Code=6\b|'
+      r'Authentication ?Failed|authenticationFailed',
+      caseSensitive: false,
+    ).hasMatch(text);
+  }
+
+  /// StoreKit reported the customer's cancellation as an error
+  /// (`StoreKitError.userCancelled` / `SKErrorPaymentCancelled`).
+  @visibleForTesting
+  static bool isStoreKitUserCancellation(Object error) {
+    if (error is! PlatformException) return false;
+    final text = '${error.code} ${error.message}';
+    return text.contains('userCancelled') ||
+        RegExp(r'SKErrorDomain Code=2\b').hasMatch(text);
+  }
+
+  /// `Domain/Code` of a StoreKit error for logs (never its description).
+  @visibleForTesting
+  static String storeKitErrorSummary(Object error) {
+    if (error is! PlatformException) return error.runtimeType.toString();
+    final text = '${error.code} ${error.message}';
+    final match =
+        RegExp(r'Error Domain=([A-Za-z0-9_.]+) Code=(-?\d+)').firstMatch(text);
+    if (match != null) return '${match[1]}/${match[2]}';
+    final code = error.code;
+    return code.length <= 40 && !code.contains(' ') ? code : 'PlatformException';
+  }
+
+  /// Why a purchase could not start (nothing was charged), for the
+  /// customer message: offline, the payment service unreachable or
+  /// failing, or another reason.
+  Future<String> _notStartedNotice(Object error) async {
+    if (!await _isOnline()) return 'offline_before_payment';
+    final reason = error is AppleIapAccountTokenException ? error.reason : '';
+    final status = int.tryParse(reason.replaceFirst('http_', '')) ?? 0;
+    if (error is TimeoutException ||
+        error is SocketException ||
+        error is http.ClientException ||
+        status >= 500 ||
+        status == 408 ||
+        status == 429) {
+      return 'service_unavailable';
+    }
+    return 'not_started';
   }
 
   AppleIapUserMessage _interruptedMessage(String localId, {String? notice}) =>

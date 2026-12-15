@@ -5551,13 +5551,13 @@ abstract class AppLocalizations {
   /// No description provided for @payStatusPendingTitle.
   ///
   /// In en, this message translates to:
-  /// **'Payment Confirmation Pending'**
+  /// **'Payment Processing'**
   String get payStatusPendingTitle;
 
   /// No description provided for @payStatusPendingMessage.
   ///
   /// In en, this message translates to:
-  /// **'If the amount has been deducted from your account but is not reflected in your Filmytell wallet, please do not make another payment for the same recharge.\n\nWe are verifying your transaction and aim to resolve your payment issue within 24 hours. Once confirmed, the amount will be automatically credited to your wallet.\n\nThank you for your patience.'**
+  /// **'Your Apple purchase is being verified. If the amount has been deducted, please do not make another payment for the same recharge.'**
   String get payStatusPendingMessage;
 
   /// No description provided for @payStatusFailedTitle.
@@ -5581,7 +5581,7 @@ abstract class AppLocalizations {
   /// No description provided for @payStatusCancelledMessage.
   ///
   /// In en, this message translates to:
-  /// **'Your wallet recharge was cancelled.'**
+  /// **'Your purchase was cancelled before completion. You can try again whenever you are ready.'**
   String get payStatusCancelledMessage;
 
   /// No description provided for @payStatusSuccessTitle.
@@ -5701,7 +5701,7 @@ abstract class AppLocalizations {
   /// No description provided for @payStatusInterruptedMessage.
   ///
   /// In en, this message translates to:
-  /// **'Your recharge was interrupted due to a connection or technical issue. Your transaction has been saved. We will check its status when your internet connection is restored.'**
+  /// **'Your recharge was interrupted due to a connection issue. Your transaction has been saved. We will check its status when your internet connection is restored.'**
   String get payStatusInterruptedMessage;
 
   /// No description provided for @payStatusNoInternetMessage.
@@ -5713,7 +5713,7 @@ abstract class AppLocalizations {
   /// No description provided for @payStatusTimeoutMessage.
   ///
   /// In en, this message translates to:
-  /// **'We are unable to confirm your payment status at the moment. Your transaction is saved. Please try again shortly.'**
+  /// **'We could not check your payment status at this time. Your transaction is saved, and we will continue checking its status. Please try again shortly.'**
   String get payStatusTimeoutMessage;
 
   /// No description provided for @rechargeHistoryTitle.
@@ -5743,7 +5743,7 @@ abstract class AppLocalizations {
   /// No description provided for @rechargeStatusConfirmationPending.
   ///
   /// In en, this message translates to:
-  /// **'Payment Confirmation Pending'**
+  /// **'Processing'**
   String get rechargeStatusConfirmationPending;
 
   /// No description provided for @rechargeStatusSuccessful.
@@ -5755,7 +5755,7 @@ abstract class AppLocalizations {
   /// No description provided for @rechargeStatusUnsuccessful.
   ///
   /// In en, this message translates to:
-  /// **'Payment Unsuccessful'**
+  /// **'Failed'**
   String get rechargeStatusUnsuccessful;
 
   /// No description provided for @rechargeStatusCancelled.
@@ -5779,7 +5779,7 @@ abstract class AppLocalizations {
   /// No description provided for @rechargeAwaitingConfirmation.
   ///
   /// In en, this message translates to:
-  /// **'Awaiting payment confirmation'**
+  /// **'Your payment is being verified.'**
   String get rechargeAwaitingConfirmation;
 
   /// No description provided for @rechargeNotStarted.
@@ -5811,6 +5811,306 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No completed Apple payment was found for this recharge. No amount was charged.'**
   String get rechargeNoApplePaymentFound;
+
+  /// No description provided for @payStatusNoInternetTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Internet Connection Unavailable'**
+  String get payStatusNoInternetTitle;
+
+  /// No description provided for @payStatusNoInternetBeforePaymentMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Your internet connection is unavailable. Please reconnect to the internet and try again.'**
+  String get payStatusNoInternetBeforePaymentMessage;
+
+  /// No description provided for @payStatusServiceUnavailableTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Payment Service Temporarily Unavailable'**
+  String get payStatusServiceUnavailableTitle;
+
+  /// No description provided for @payStatusServiceUnavailableMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'We are currently unable to connect to our payment service. Please try again shortly.'**
+  String get payStatusServiceUnavailableMessage;
+
+  /// No description provided for @payStatusNotStartedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Recharge Not Started'**
+  String get payStatusNotStartedTitle;
+
+  /// No description provided for @payStatusNotStartedMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Your recharge could not be started, so no money was deducted. Please try again.'**
+  String get payStatusNotStartedMessage;
+
+  /// No description provided for @apiErrBadRequest.
+  ///
+  /// In en, this message translates to:
+  /// **'Invalid request. Please check the provided information and try again.'**
+  String get apiErrBadRequest;
+
+  /// No description provided for @apiErrUnauthorized.
+  ///
+  /// In en, this message translates to:
+  /// **'Your session has expired. Please log in again.'**
+  String get apiErrUnauthorized;
+
+  /// No description provided for @apiErrForbidden.
+  ///
+  /// In en, this message translates to:
+  /// **'You do not have permission to access this content.'**
+  String get apiErrForbidden;
+
+  /// No description provided for @apiErrNotFound.
+  ///
+  /// In en, this message translates to:
+  /// **'The requested information is currently unavailable.'**
+  String get apiErrNotFound;
+
+  /// No description provided for @apiErrConflict.
+  ///
+  /// In en, this message translates to:
+  /// **'This request could not be completed due to a conflict. Please check the current status.'**
+  String get apiErrConflict;
+
+  /// No description provided for @apiErrValidation.
+  ///
+  /// In en, this message translates to:
+  /// **'Please check the provided information and try again.'**
+  String get apiErrValidation;
+
+  /// No description provided for @apiErrTooManyRequests.
+  ///
+  /// In en, this message translates to:
+  /// **'Too many requests. Please wait a moment and try again.'**
+  String get apiErrTooManyRequests;
+
+  /// No description provided for @apiErrServer.
+  ///
+  /// In en, this message translates to:
+  /// **'Something went wrong on our server. Please try again shortly.'**
+  String get apiErrServer;
+
+  /// No description provided for @apiErrBadGateway.
+  ///
+  /// In en, this message translates to:
+  /// **'Our service is temporarily unavailable. Please try again shortly.'**
+  String get apiErrBadGateway;
+
+  /// No description provided for @apiErrServiceUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The service is temporarily unavailable. Please try again later.'**
+  String get apiErrServiceUnavailable;
+
+  /// No description provided for @apiErrGatewayTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'The server is taking longer than expected to respond. Please try again.'**
+  String get apiErrGatewayTimeout;
+
+  /// No description provided for @apiErrNoInternet.
+  ///
+  /// In en, this message translates to:
+  /// **'Your internet connection is unavailable. Please check your connection and try again.'**
+  String get apiErrNoInternet;
+
+  /// No description provided for @apiErrTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'The request is taking longer than expected. Please try again.'**
+  String get apiErrTimeout;
+
+  /// No description provided for @apiErrServerUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'We are unable to connect to our server at the moment. Please try again shortly.'**
+  String get apiErrServerUnreachable;
+
+  /// No description provided for @apiErrInvalidResponse.
+  ///
+  /// In en, this message translates to:
+  /// **'We received an unexpected response from the server. Please try again.'**
+  String get apiErrInvalidResponse;
+
+  /// No description provided for @apiErrUnexpected.
+  ///
+  /// In en, this message translates to:
+  /// **'Something went wrong. Please try again.'**
+  String get apiErrUnexpected;
+
+  /// No description provided for @apiErrTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Unable to Load'**
+  String get apiErrTitle;
+
+  /// No description provided for @apiErrTryAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Try Again'**
+  String get apiErrTryAgain;
+
+  /// No description provided for @payStatusStillProcessing.
+  ///
+  /// In en, this message translates to:
+  /// **'Your payment is still being processed. We will continue checking its status automatically.'**
+  String get payStatusStillProcessing;
+
+  /// No description provided for @walletTabCompleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Completed'**
+  String get walletTabCompleted;
+
+  /// No description provided for @walletTabPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Pending'**
+  String get walletTabPending;
+
+  /// No description provided for @walletCompletedTransactions.
+  ///
+  /// In en, this message translates to:
+  /// **'Completed Transactions'**
+  String get walletCompletedTransactions;
+
+  /// No description provided for @walletPendingTransactions.
+  ///
+  /// In en, this message translates to:
+  /// **'Pending Transactions'**
+  String get walletPendingTransactions;
+
+  /// No description provided for @walletActivePayments.
+  ///
+  /// In en, this message translates to:
+  /// **'Active Payments'**
+  String get walletActivePayments;
+
+  /// No description provided for @walletPreviousAttempts.
+  ///
+  /// In en, this message translates to:
+  /// **'Previous Attempts'**
+  String get walletPreviousAttempts;
+
+  /// No description provided for @walletNoCompletedTransactions.
+  ///
+  /// In en, this message translates to:
+  /// **'No Completed Transactions'**
+  String get walletNoCompletedTransactions;
+
+  /// No description provided for @walletNoPendingPayments.
+  ///
+  /// In en, this message translates to:
+  /// **'No Payments In Progress'**
+  String get walletNoPendingPayments;
+
+  /// No description provided for @walletPendingCountLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} active pending payments'**
+  String walletPendingCountLabel(int count);
+
+  /// No description provided for @rechargeGatewayRazorpay.
+  ///
+  /// In en, this message translates to:
+  /// **'Payment gateway: Razorpay'**
+  String get rechargeGatewayRazorpay;
+
+  /// No description provided for @rechargeOrderReference.
+  ///
+  /// In en, this message translates to:
+  /// **'Razorpay order: {reference}'**
+  String rechargeOrderReference(String reference);
+
+  /// No description provided for @rechargeDescCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancelled before completion. No amount was charged.'**
+  String get rechargeDescCancelled;
+
+  /// No description provided for @rechargeDescFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'This payment attempt failed.'**
+  String get rechargeDescFailed;
+
+  /// No description provided for @rechargeDescUnderReview.
+  ///
+  /// In en, this message translates to:
+  /// **'Our team is reviewing this payment.'**
+  String get rechargeDescUnderReview;
+
+  /// No description provided for @rechargeDescRefunded.
+  ///
+  /// In en, this message translates to:
+  /// **'This payment was refunded.'**
+  String get rechargeDescRefunded;
+
+  /// No description provided for @walletTabInProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'In Progress'**
+  String get walletTabInProgress;
+
+  /// No description provided for @walletTabInProgressCount.
+  ///
+  /// In en, this message translates to:
+  /// **'In Progress ({count})'**
+  String walletTabInProgressCount(int count);
+
+  /// No description provided for @walletInProgressTransactions.
+  ///
+  /// In en, this message translates to:
+  /// **'In Progress Transactions'**
+  String get walletInProgressTransactions;
+
+  /// No description provided for @walletLastUpdatedBalance.
+  ///
+  /// In en, this message translates to:
+  /// **'Last Updated Balance'**
+  String get walletLastUpdatedBalance;
+
+  /// No description provided for @payStatusAppleAccountTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Account Verification Failed'**
+  String get payStatusAppleAccountTitle;
+
+  /// No description provided for @payStatusAppleAccountMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'We couldn\'t verify your Apple Account. Please check your Apple Account settings and internet connection, then try again.'**
+  String get payStatusAppleAccountMessage;
+
+  /// No description provided for @payStatusConfirmationPendingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Payment Confirmation Pending'**
+  String get payStatusConfirmationPendingTitle;
+
+  /// No description provided for @payStatusConfirmationPendingMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Your purchase confirmation is pending. We will continue checking your payment status automatically.'**
+  String get payStatusConfirmationPendingMessage;
+
+  /// No description provided for @rechargeAwaitingApple.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for Apple to complete the purchase.'**
+  String get rechargeAwaitingApple;
+
+  /// No description provided for @rechargeDescAppleAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Account verification failed. No amount was charged.'**
+  String get rechargeDescAppleAccount;
 }
 
 class _AppLocalizationsDelegate

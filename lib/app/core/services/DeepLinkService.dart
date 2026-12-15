@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:ott/app/core/constant/prefrense_constant.dart';
+import 'package:ott/app/core/network/api_error.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/app/core/services/gift_deep_link_service.dart';
 import 'package:ott/app/core/services/referral_service.dart';
@@ -138,6 +139,43 @@ class DeepLinkService {
   DateTime? _lastProcessedTime;
   DeepLinkTarget? _lastProcessedTarget;
   DateTime? _lastTargetTime;
+
+  /// A persisted content link older than this is dropped instead of opened,
+  /// so an old shared link cannot reopen on every launch.
+  static const Duration pendingLinkMaxAge = Duration(days: 7);
+  static const String _receivedAtKey = 'receivedAt';
+
+  /// Live main-shell (NavigationPage) instances. iOS: content links open only
+  /// on top of the shell, never over the splash / onboarding routes (a details
+  /// page pushed over the splash stopped the splash from ever moving on).
+  int _navigationShells = 0;
+  bool _consuming = false;
+  bool _consumeAgain = false;
+
+  bool get _waitsForShell =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+
+  bool get isNavigationShellReady => _navigationShells > 0;
+
+  /// Called by the main shell when it is mounted.
+  void attachNavigationShell() => _navigationShells++;
+
+  /// Called by the main shell when it is disposed.
+  void detachNavigationShell() {
+    if (_navigationShells > 0) _navigationShells--;
+  }
+
+  @visibleForTesting
+  void resetForTest() {
+    _navigationShells = 0;
+    _consuming = false;
+    _consumeAgain = false;
+    _pendingTarget = null;
+    _lastProcessedUri = null;
+    _lastProcessedTime = null;
+    _lastProcessedTarget = null;
+    _lastTargetTime = null;
+  }
 
   bool get hasPendingNavigation => _pendingTarget != null;
 
@@ -465,7 +503,10 @@ class DeepLinkService {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(
         SharedPreferencesConstant.pendingDeepLinkUri,
-        jsonEncode(target.toJson()),
+        jsonEncode(<String, dynamic>{
+          ...target.toJson(),
+          _receivedAtKey: DateTime.now().millisecondsSinceEpoch,
+        }),
       );
       developer.log(
         'Persisted pending deep link target: $target',
@@ -485,6 +526,21 @@ class DeepLinkService {
       final raw = prefs.getString(SharedPreferencesConstant.pendingDeepLinkUri);
       if (raw == null || raw.trim().isEmpty) return null;
       final map = jsonDecode(raw) as Map<String, dynamic>;
+      final receivedAt = map[_receivedAtKey];
+      if (receivedAt is int &&
+          DateTime.now().difference(
+                DateTime.fromMillisecondsSinceEpoch(receivedAt),
+              ) >
+              pendingLinkMaxAge) {
+        developer.log(
+          'Dropping stale pending deep link target (older than '
+          '${pendingLinkMaxAge.inDays} days)',
+          name: 'DeepLinkService',
+        );
+        await prefs.remove(SharedPreferencesConstant.pendingDeepLinkUri);
+        _pendingTarget = null;
+        return null;
+      }
       final target = DeepLinkTarget.fromJson(map);
       _pendingTarget ??= target;
       return target;
@@ -695,6 +751,25 @@ class DeepLinkService {
   }
 
   Future<void> consumePendingNavigation() async {
+    // main.dart, the splash and the shell all call this on start-up; only one
+    // run at a time, so one link never opens twice.
+    // A call made meanwhile is not lost: it runs once the current one ends.
+    if (_consuming) {
+      _consumeAgain = true;
+      return;
+    }
+    _consuming = true;
+    try {
+      do {
+        _consumeAgain = false;
+        await _consumePendingNavigation();
+      } while (_consumeAgain);
+    } finally {
+      _consuming = false;
+    }
+  }
+
+  Future<void> _consumePendingNavigation() async {
     var target = _pendingTarget;
     target ??= await getPendingDeepLinkTarget();
     if (target == null) {
@@ -873,6 +948,18 @@ class DeepLinkService {
       return;
     }
 
+    if (_waitsForShell && _isContentTarget(target) && !isNavigationShellReady) {
+      // Splash / language / login still on screen: keep the link; the shell
+      // opens it once it is mounted (after login and OTP when needed).
+      _pendingTarget = target;
+      await savePendingDeepLinkTarget(target);
+      developer.log(
+        'Main shell not ready. Queued ${target.typeName} id=${target.id}',
+        name: 'DeepLinkService',
+      );
+      return;
+    }
+
     final now = DateTime.now();
     if (_lastProcessedTarget == target &&
         _lastTargetTime != null &&
@@ -911,13 +998,15 @@ class DeepLinkService {
         await clearPendingDeepLinkTarget();
         return;
       case DeepLinkContentType.series:
-        await _openSeriesDetails(navigator, target.id!);
-        await clearPendingDeepLinkTarget();
+        if (await _openSeriesDetails(navigator, target)) {
+          await clearPendingDeepLinkTarget();
+        }
         return;
       case DeepLinkContentType.miniSeries:
       case DeepLinkContentType.short:
-        await _openShortDetails(navigator, target.id!);
-        await clearPendingDeepLinkTarget();
+        if (await _openShortDetails(navigator, target)) {
+          await clearPendingDeepLinkTarget();
+        }
         return;
       case DeepLinkContentType.gift:
         if (WalletPlatform.isIOS) {
@@ -993,27 +1082,9 @@ class DeepLinkService {
     required String source,
     required String contentType,
   }) async {
-    final dashboardProvider =
-        Provider.of<DashboardProvider>(navigator.context, listen: false);
-    await dashboardProvider.getContentById(movieId);
-    final content = dashboardProvider.content;
-
-    if (content.id == null || content.id! <= 0) {
-      developer.log(
-        'Movie content could not be loaded for id=$movieId',
-        name: 'DeepLinkService',
-        level: 900,
-      );
-      if (navigator.mounted) {
-        CustomToast.show(
-          navigator.context,
-          appL10n().sysDeepLinkMovieUnavailable,
-          isSuccess: false,
-        );
-      }
-      return;
-    }
-
+    // The details page loads the title itself: it shows the loader, the API
+    // message with Retry (5xx, timeout, offline) and "Content Unavailable"
+    // for a removed title. Purchase / rental / playback checks stay there.
     navigator.push(
       MaterialPageRoute<void>(
         settings: RouteSettings(
@@ -1032,31 +1103,38 @@ class DeepLinkService {
     );
   }
 
-  Future<void> _openSeriesDetails(
+  /// Opens the series. Returns false only when a temporary failure kept the
+  /// link pending (the customer chose neither Retry nor Cancel yet).
+  Future<bool> _openSeriesDetails(
     NavigatorState navigator,
-    int seriesId,
+    DeepLinkTarget target,
   ) async {
+    final seriesId = target.id!;
     final dashboardProvider =
         Provider.of<DashboardProvider>(navigator.context, listen: false);
-    await dashboardProvider.getContentById(seriesId);
-    final content = dashboardProvider.content;
+    final content = await _withLoader(
+      navigator,
+      () => dashboardProvider.getContentById(seriesId),
+    );
 
-    if (content.id == null || content.id! <= 0) {
+    if (content == null || content.id != seriesId) {
+      final failure = dashboardProvider.contentErrorFor(seriesId);
       developer.log(
-        'Series content could not be loaded for id=$seriesId',
+        'Series content could not be loaded for id=$seriesId failure=$failure',
         name: 'DeepLinkService',
         level: 900,
       );
-      if (navigator.mounted) {
-        CustomToast.show(
-          navigator.context,
-          appL10n().sysDeepLinkSeriesUnavailable,
-          isSuccess: false,
-        );
+      if (_isTemporary(failure)) {
+        return _offerRetry(navigator, target, failure!);
       }
-      return;
+      _showToast(
+        navigator,
+        failure?.backendMessage ?? appL10n().sysDeepLinkSeriesUnavailable,
+      );
+      return true;
     }
 
+    if (!navigator.mounted) return false;
     navigator.push(
       MaterialPageRoute<void>(
         settings: RouteSettings(
@@ -1069,33 +1147,41 @@ class DeepLinkService {
         ),
       ),
     );
+    return true;
   }
 
-  Future<void> _openShortDetails(
+  /// Opens the mini series / short. Same contract as [_openSeriesDetails].
+  Future<bool> _openShortDetails(
     NavigatorState navigator,
-    int shortId,
+    DeepLinkTarget target,
   ) async {
+    final shortId = target.id!;
     final shortProvider =
         Provider.of<ShortProvider>(navigator.context, listen: false);
-    await shortProvider.fetchShortDetail(shortId, 1);
+    await _withLoader(
+      navigator,
+      () => shortProvider.fetchShortDetail(shortId, 1),
+    );
     final ShortDetailModel? detail = shortProvider.shortDetail;
 
-    if (detail == null || detail.id <= 0) {
+    if (detail == null || detail.id != shortId) {
+      final failure = shortProvider.detailFailure;
       developer.log(
-        'Short content could not be loaded for id=$shortId',
+        'Short content could not be loaded for id=$shortId failure=$failure',
         name: 'DeepLinkService',
         level: 900,
       );
-      if (navigator.mounted) {
-        CustomToast.show(
-          navigator.context,
-          appL10n().sysDeepLinkContentUnavailable,
-          isSuccess: false,
-        );
+      if (_isTemporary(failure)) {
+        return _offerRetry(navigator, target, failure!);
       }
-      return;
+      _showToast(
+        navigator,
+        failure?.backendMessage ?? appL10n().sysDeepLinkContentUnavailable,
+      );
+      return true;
     }
 
+    if (!navigator.mounted) return false;
     navigator.push(
       MaterialPageRoute<void>(
         settings: RouteSettings(
@@ -1105,6 +1191,102 @@ class DeepLinkService {
         builder: (_) => ShortsPlayerPage(short: detail),
       ),
     );
+    return true;
+  }
+
+  /// HTTP 5xx / 429, timeout, offline or unreachable: worth retrying, so the
+  /// shared link is kept.
+  static bool _isTemporary(ApiFailure? failure) {
+    if (failure == null) return false;
+    if (failure.isConnectivity) return true;
+    switch (failure.kind) {
+      case ApiErrorKind.serverError:
+      case ApiErrorKind.badGateway:
+      case ApiErrorKind.serviceUnavailable:
+      case ApiErrorKind.gatewayTimeout:
+      case ApiErrorKind.tooManyRequests:
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /// Runs [load] with a full-screen loader over the current page (an overlay
+  /// entry, so no route can be popped by mistake).
+  Future<T> _withLoader<T>(
+    NavigatorState navigator,
+    Future<T> Function() load,
+  ) async {
+    OverlayEntry? entry;
+    final overlay = navigator.overlay;
+    if (overlay != null) {
+      entry = OverlayEntry(
+        builder: (context) => ColoredBox(
+          color: Colors.black54,
+          child: Center(
+            child: CircularProgressIndicator(
+              color: Theme.of(context).primaryColor,
+            ),
+          ),
+        ),
+      );
+      overlay.insert(entry);
+    }
+    try {
+      return await load();
+    } finally {
+      entry?.remove();
+    }
+  }
+
+  /// Temporary failure: show the API message with Retry. Cancel is a
+  /// deliberate dismissal and clears the link; Retry tries again.
+  Future<bool> _offerRetry(
+    NavigatorState navigator,
+    DeepLinkTarget target,
+    ApiFailure failure,
+  ) async {
+    _pendingTarget = target;
+    await savePendingDeepLinkTarget(target);
+    final dialogContext = navigator.overlay?.context;
+    if (dialogContext == null || !dialogContext.mounted) return false;
+    final l10n = appL10n();
+    final retry = await showDialog<bool>(
+      context: dialogContext,
+      useRootNavigator: true,
+      builder: (context) => AlertDialog(
+        content: Text(failure.message(l10n)),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: Text(l10n.cancel),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: Text(l10n.retry),
+          ),
+        ],
+      ),
+    );
+    if (retry == true) {
+      // Retry is a fresh attempt, not a duplicate tap.
+      _lastProcessedTarget = null;
+      _lastTargetTime = null;
+      _pendingTarget = null;
+      await _navigateToTarget(target, source: 'deep_link_retry');
+      return false; // the retry run clears the link itself on success
+    }
+    if (retry == false) return true; // dismissed
+    return false; // dialog closed some other way: keep the link
+  }
+
+  void _showToast(NavigatorState navigator, String message) {
+    // The toast goes into the navigator's overlay: the navigator's own
+    // context sits above it (Overlay.of would throw).
+    final toastContext = navigator.overlay?.context;
+    if (toastContext != null && toastContext.mounted) {
+      CustomToast.show(toastContext, message, isSuccess: false);
+    }
   }
 
   DeepLinkContentType? _typeFromString(String? rawType) {

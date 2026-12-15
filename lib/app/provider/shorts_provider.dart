@@ -2,8 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:ott/app/core/utils/mini_series_api_log.dart';
 import 'dart:convert';
 import 'dart:developer';
-import 'package:http/http.dart' as http;
 import 'package:ott/app/core/constant/api_constant.dart';
+import 'package:ott/app/core/network/api_error.dart';
 import 'package:ott/app/core/network/api_helper.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/data/models/shorts.dart';
@@ -30,6 +30,28 @@ class ShortProvider extends BaseProvider {
   ShortDetailModel? shortDetail;
   bool isLoading = false;
   String? errorMessage;
+
+  ApiFailure? _libraryFailure;
+
+  /// Why the last library load failed; null after a success.
+  ApiFailure? get libraryFailure => _libraryFailure;
+
+  ApiFailure? _detailFailure;
+
+  /// Why the last [fetchShortDetail] failed; null after a success.
+  ApiFailure? get detailFailure => _detailFailure;
+
+  ApiFailure? _likeFailure;
+
+  /// Why the last like/unlike failed (null when it succeeded or was ignored
+  /// because another like request was in progress).
+  ApiFailure? get likeFailure => _likeFailure;
+
+  ApiFailure? _purchaseFailure;
+
+  /// Why the last [purchaseShortPart] returned null (message only; the
+  /// purchase result itself is unchanged).
+  ApiFailure? get purchaseFailure => _purchaseFailure;
 
   Future<void> fetchShorts() async {
     await fetchShortsByLanguages(const ["English"]);
@@ -87,18 +109,20 @@ class ShortProvider extends BaseProvider {
               '(not shown on the card)');
         }
       }
+      _libraryFailure = null;
     } catch (e, stackTrace) {
       if (kDebugMode) {
-        debugPrint('[MINI_SERIES_LIBRARY] Load failed: ${e.runtimeType}: $e');
+        debugPrint('[MINI_SERIES_LIBRARY] Load failed: ${e.runtimeType}');
         debugPrintStack(stackTrace: stackTrace, maxFrames: 6);
       }
-      _shortSections = [];
-      shorts = [];
+      // Keep previously loaded sections; the page shows the error with retry.
+      _libraryFailure = ApiException.failureOf(e,
+          source: 'ShortProvider.fetchShortsByLanguages');
       errorMessage = appL10n().msgUnableToLoadMiniSeries;
+    } finally {
+      isLoading = false;
+      notifyListeners();
     }
-
-    isLoading = false;
-    notifyListeners();
   }
 
   Future<MiniSeriesPage> getLatestMiniSeries({
@@ -137,9 +161,10 @@ class ShortProvider extends BaseProvider {
     }
 
     if (response.statusCode != 200) {
-      throw http.ClientException(
-        'Mini Series $type request failed (${response.statusCode})',
-        url,
+      throw ApiException(
+        ApiErrors.fromResponse(response, source: 'ShortProvider.$type') ??
+            ApiFailure(
+                kind: ApiErrorKind.otherHttp, statusCode: response.statusCode),
       );
     }
 
@@ -161,6 +186,7 @@ class ShortProvider extends BaseProvider {
       isLoading = true;
       errorMessage = null;
       shortDetail = null;
+      _detailFailure = null;
       notifyListeners();
 
       final url = Uri.parse(ApiConstant.shortsDetails(id, userId));
@@ -195,12 +221,22 @@ class ShortProvider extends BaseProvider {
         elapsed: stopwatch.elapsed,
       );
       if (response.statusCode != 200) {
-        throw http.ClientException(
-          'Mini Series detail request failed (${response.statusCode})',
-          url,
+        throw ApiException(
+          ApiErrors.fromResponse(response,
+                  source: 'ShortProvider.fetchShortDetail') ??
+              ApiFailure(
+                  kind: ApiErrorKind.otherHttp,
+                  statusCode: response.statusCode),
         );
       }
       final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic> && decoded['success'] == false) {
+        throw ApiException(ApiFailure(
+          kind: ApiErrorKind.businessFailure,
+          statusCode: response.statusCode as int,
+          backendMessage: ApiErrors.extractMessage(decoded),
+        ));
+      }
       if (decoded is! Map<String, dynamic> ||
           decoded['success'] != true ||
           decoded['data'] is! Map<String, dynamic>) {
@@ -231,10 +267,12 @@ class ShortProvider extends BaseProvider {
     } catch (e) {
       _engagementLog('MINI_SERIES_ENGAGEMENT_MAPPING',
           'detail $id failed: ${e.runtimeType}');
+      _detailFailure =
+          ApiException.failureOf(e, source: 'ShortProvider.fetchShortDetail');
+    } finally {
+      isLoading = false;
+      notifyListeners();
     }
-
-    isLoading = false;
-    notifyListeners();
   }
 
   /// like short
@@ -265,12 +303,17 @@ class ShortProvider extends BaseProvider {
     if (_isLiking) {
       _engagementLog('MINI_SERIES_LIKE_ACTION',
           '$action ignored (request in progress) partId=$partId');
+      _likeFailure = null; // ignored, not failed
       return false;
     }
+    _likeFailure = null;
     final User? user =
         await LocalSharePreferences.localSharePreferences.getUser();
 
-    if (user == null) return false;
+    if (user == null) {
+      _likeFailure = const ApiFailure(kind: ApiErrorKind.unauthorized);
+      return false;
+    }
 
     try {
       _isLiking = true;
@@ -292,15 +335,28 @@ class ShortProvider extends BaseProvider {
         final ok = body is Map && body["success"] == true;
         _engagementLog('MINI_SERIES_LIKE_ACTION',
             '$action partId=$partId status=200 success=$ok');
+        if (!ok) {
+          _likeFailure = ApiFailure(
+            kind: ApiErrorKind.businessFailure,
+            statusCode: 200,
+            backendMessage: ApiErrors.extractMessage(body),
+          );
+        }
         return ok;
       }
 
       _engagementLog('MINI_SERIES_LIKE_ACTION',
           '$action partId=$partId status=${response.statusCode} (not applied)');
+      _likeFailure = ApiErrors.fromResponse(response,
+              source: 'ShortProvider.$action') ??
+          ApiFailure(
+              kind: ApiErrorKind.otherHttp, statusCode: response.statusCode);
       return false;
     } catch (e) {
       _engagementLog('MINI_SERIES_LIKE_ACTION',
           '$action partId=$partId failed: ${e.runtimeType}');
+      _likeFailure =
+          ApiErrors.fromException(e, source: 'ShortProvider.$action');
       return false;
     } finally {
       _isLiking = false;
@@ -341,8 +397,12 @@ class ShortProvider extends BaseProvider {
     String? couponCode,
     String? idempotencyKey,
   }) async {
+    _purchaseFailure = null;
     final user = await LocalSharePreferences.localSharePreferences.getUser();
-    if (user == null) return null;
+    if (user == null) {
+      _purchaseFailure = const ApiFailure(kind: ApiErrorKind.unauthorized);
+      return null;
+    }
     final url = ApiConstant.purchaseShort(
       partId,
       user.id!,
@@ -374,10 +434,23 @@ class ShortProvider extends BaseProvider {
             "shortPartId": partId,
           };
         }
+        // Message only: keep the backend's reason for the user.
+        _purchaseFailure = ApiFailure(
+          kind: ApiErrorKind.businessFailure,
+          statusCode: 200,
+          backendMessage: ApiErrors.extractMessage(body),
+        );
+      } else {
+        _purchaseFailure = ApiErrors.fromResponse(response,
+                source: 'ShortProvider.purchaseShortPart') ??
+            ApiFailure(
+                kind: ApiErrorKind.otherHttp, statusCode: response.statusCode);
       }
 
       return null;
     } catch (e) {
+      _purchaseFailure =
+          ApiErrors.fromException(e, source: 'ShortProvider.purchaseShortPart');
       return null;
     }
   }

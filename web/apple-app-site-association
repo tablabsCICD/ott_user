@@ -8,23 +8,23 @@
           "/movie/*",
           "/movies/*",
           "/series/*",
+          "/miniseries/*",
+          "/mini-series/*",
           "/short/*",
           "/shorts/*",
           "/short-film/*",
           "/short-films/*",
-          "/gift/*",
-          "/gifts/*",
           "/register*",
           "/login*",
           "/ott/movie/*",
           "/ott/movies/*",
           "/ott/series/*",
+          "/ott/miniseries/*",
+          "/ott/mini-series/*",
           "/ott/short/*",
           "/ott/shorts/*",
           "/ott/short-film/*",
           "/ott/short-films/*",
-          "/ott/gift/*",
-          "/ott/gifts/*",
           "/ott/register*",
           "/ott/login*"
         ],
@@ -39,6 +39,12 @@
             "/": "/series/*"
           },
           {
+            "/": "/miniseries/*"
+          },
+          {
+            "/": "/mini-series/*"
+          },
+          {
             "/": "/short/*"
           },
           {
@@ -49,12 +55,6 @@
           },
           {
             "/": "/short-films/*"
-          },
-          {
-            "/": "/gift/*"
-          },
-          {
-            "/": "/gifts/*"
           },
           {
             "/": "/register*"
@@ -72,6 +72,12 @@
             "/": "/ott/series/*"
           },
           {
+            "/": "/ott/miniseries/*"
+          },
+          {
+            "/": "/ott/mini-series/*"
+          },
+          {
             "/": "/ott/short/*"
           },
           {
@@ -82,12 +88,6 @@
           },
           {
             "/": "/ott/short-films/*"
-          },
-          {
-            "/": "/ott/gift/*"
-          },
-          {
-            "/": "/ott/gifts/*"
           },
           {
             "/": "/ott/register*"

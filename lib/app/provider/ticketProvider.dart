@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:developer';
 
@@ -11,6 +12,7 @@ import '../../data/models/response/raiseTicketResponse.dart';
 
 import '../../data/models/user.dart';
 import '../core/constant/api_constant.dart';
+import '../core/network/api_error.dart';
 import '../core/network/api_helper.dart';
 import '../core/utils/sharepreferences.dart';
 import 'dart:io' as io;
@@ -30,6 +32,16 @@ class TicketProvider extends BaseProvider {
   int? _deletingTicketId;
 
   bool get isLoadingTickets => _isLoadingTickets;
+
+  bool _hasLoadedTickets = false;
+
+  /// True once the ticket list was fetched successfully ("no tickets" is
+  /// shown only then).
+  bool get hasLoadedTickets => _hasLoadedTickets;
+  ApiFailure? _ticketsFailure;
+
+  /// Why the last ticket list fetch failed (null = ok / not fetched yet).
+  ApiFailure? get ticketsFailure => _ticketsFailure;
   bool get isSubmitting => _isSubmitting;
   int? get deletingTicketId => _deletingTicketId;
 
@@ -101,12 +113,15 @@ class TicketProvider extends BaseProvider {
       } else {
         return {
           'failure': true,
-          'message': appL10n().msgSomethingWentWrongExclaim
+          'message': _httpFailure(response, 'raiseTicket').message(appL10n())
         };
-        // throw Exception('Failed to add user. Status code: ${response.statusCode}');
       }
     } catch (error) {
-      return {'success': false, 'message': appL10n().msgErrorAddingUser};
+      return {
+        'success': false,
+        'message': ApiErrors.fromException(error, source: 'raiseTicket')
+            .message(appL10n())
+      };
     } finally {
       _isSubmitting = false;
       notifyListeners();
@@ -114,19 +129,26 @@ class TicketProvider extends BaseProvider {
   }
 
   Future<Map<String, Object>> getRaisedTicketByUserId() async {
-    User? user = await LocalSharePreferences.localSharePreferences.getUser();
-    if (user == null || user.id == null) {
-      return {'success': false, 'message': appL10n().msgUserDetailsNotFound};
-    }
-
+    // Loading starts before the first await so the list never reads as
+    // "no tickets" while the request is pending. Existing tickets stay until
+    // a successful response replaces them.
     _isLoadingTickets = true;
+    _ticketsFailure = null;
     notifyListeners();
 
-    String apiUrl = ApiConstant.getRaisedTicketByUserId(user.id!);
-
-    ApiHelper apiHelper = ApiHelper();
-
     try {
+      User? user = await LocalSharePreferences.localSharePreferences.getUser();
+      if (user == null || user.id == null) {
+        _ticketsFailure = ApiFailure(
+          kind: ApiErrorKind.unauthorized,
+          backendMessage: appL10n().msgUserDetailsNotFound,
+        );
+        return {'success': false, 'message': appL10n().msgUserDetailsNotFound};
+      }
+
+      String apiUrl = ApiConstant.getRaisedTicketByUserId(user.id!);
+      ApiHelper apiHelper = ApiHelper();
+
       var response = await apiHelper.getApi(apiUrl);
       if (response.statusCode == 200) {
         Map<String, dynamic> responseBody = json.decode(response.body);
@@ -137,14 +159,15 @@ class TicketProvider extends BaseProvider {
             _ticketList.clear();
             _ticketList.addAll(getRaiseTicketListResponse.data!.ticketRaised!);
             _sortTicketsByLatest();
-            notifyListeners();
+            _hasLoadedTickets = true;
             return {
               'success': true,
-              'message': getRaiseTicketListResponse.message!
+              'message': getRaiseTicketListResponse.message ?? ''
             };
           } else {
+            // Answered with data but no tickets: genuinely empty.
             _ticketList.clear();
-            notifyListeners();
+            _hasLoadedTickets = true;
             return {
               'success': false,
               'message': getRaiseTicketListResponse.message ??
@@ -152,8 +175,12 @@ class TicketProvider extends BaseProvider {
             };
           }
         } else {
-          _ticketList.clear();
-          notifyListeners();
+          _ticketsFailure = ApiFailure(
+            kind: ApiErrorKind.businessFailure,
+            statusCode: response.statusCode,
+            backendMessage:
+                ApiErrors.safeMessage(getRaiseTicketListResponse.message),
+          );
           return {
             'success': false,
             'message': getRaiseTicketListResponse.message ??
@@ -161,19 +188,27 @@ class TicketProvider extends BaseProvider {
           };
         }
       } else {
+        _ticketsFailure = _httpFailure(response, 'getTickets');
         return {
           'failure': true,
-          'message': appL10n().msgSomethingWentWrongExclaim
+          'message': _ticketsFailure!.message(appL10n())
         };
-        // throw Exception('Failed to add user. Status code: ${response.statusCode}');
       }
     } catch (error) {
-      return {'success': false, 'message': appL10n().msgErrorAddingUser};
+      _ticketsFailure = ApiErrors.fromException(error, source: 'getTickets');
+      return {'success': false, 'message': _ticketsFailure!.message(appL10n())};
     } finally {
       _isLoadingTickets = false;
       notifyListeners();
     }
   }
+
+  ApiFailure _httpFailure(dynamic response, String source) =>
+      ApiErrors.fromResponse(response, source: source) ??
+      ApiFailure(
+        kind: ApiErrors.kindForStatus(response.statusCode),
+        statusCode: response.statusCode,
+      );
 
   Future<Map<String, Object>> deleteTicket(int ticketId) async {
     _deletingTicketId = ticketId;
@@ -199,9 +234,19 @@ class TicketProvider extends BaseProvider {
         return {'success': true, 'message': message};
       }
 
-      return {'success': false, 'message': appL10n().msgUnableToDeleteTicket};
+      return {
+        'success': false,
+        'message': ApiErrors.extractMessage(response.body) ??
+            appL10n().msgUnableToDeleteTicket
+      };
     } catch (error) {
-      return {'success': false, 'message': appL10n().msgErrorDeletingTicket};
+      final failure = ApiErrors.fromException(error, source: 'deleteTicket');
+      return {
+        'success': false,
+        'message': failure.isConnectivity
+            ? failure.message(appL10n())
+            : appL10n().msgErrorDeletingTicket
+      };
     } finally {
       _deletingTicketId = null;
       notifyListeners();
@@ -223,7 +268,9 @@ class TicketProvider extends BaseProvider {
   bool get isUploading => _isUploading;
 
   // Pick Image
-  Future<void> pickImage() async {
+  /// Picks and uploads an attachment. Completes with the upload failure (null
+  /// when nothing was picked or the upload succeeded).
+  Future<ApiFailure?> pickImage() async {
     if (kIsWeb) {
       // Web file picker
       final html.FileUploadInputElement uploadInput =
@@ -231,30 +278,42 @@ class TicketProvider extends BaseProvider {
       uploadInput.accept = 'image/*';
       uploadInput.click();
 
+      final completer = Completer<ApiFailure?>();
       uploadInput.onChange.listen((event) async {
         if (uploadInput.files != null && uploadInput.files!.isNotEmpty) {
           _webFile = uploadInput.files!.first;
-          await uploadImage();
+          final failure = await uploadImage();
+          if (failure != null) _webFile = null;
           notifyListeners();
+          if (!completer.isCompleted) completer.complete(failure);
+        } else if (!completer.isCompleted) {
+          completer.complete(null);
         }
       });
+      return completer.future;
     } else {
       // Mobile/desktop file picker
       final picker = ImagePicker();
       final pickedFile = await picker.pickImage(source: ImageSource.gallery);
       if (pickedFile != null) {
         _imageFile = io.File(pickedFile.path);
-        await uploadImage();
+        final failure = await uploadImage();
+        // Do not show an attachment that will not be sent.
+        if (failure != null) _imageFile = null;
         notifyListeners();
+        return failure;
       }
     }
+    return null;
   }
 
   // Upload Image
-  Future<void> uploadImage() async {
+  /// Returns the failure, or null when the attachment was uploaded.
+  Future<ApiFailure?> uploadImage() async {
     if ((!kIsWeb && _imageFile == null) || (kIsWeb && _webFile == null)) {
-      return; // No file selected
+      return null; // No file selected
     }
+    ApiFailure? failure;
 
     final url = Uri.parse(ApiConstant.uploadImg);
     _isUploading = true;
@@ -278,10 +337,22 @@ class TicketProvider extends BaseProvider {
         request.files.add(multipartFile);
         final response = await request.send();
 
+        final responseBody = await response.stream.bytesToString();
         if (response.statusCode == 200) {
-          final responseBody = await response.stream.bytesToString();
-          _setUploadedImageUrl(responseBody);
+          if (!_setUploadedImageUrl(responseBody)) {
+            failure = ApiFailure(
+              kind: ApiErrorKind.invalidResponse,
+              statusCode: response.statusCode,
+              backendMessage: ApiErrors.extractMessage(responseBody),
+            );
+          }
           notifyListeners();
+        } else {
+          failure = ApiFailure(
+            kind: ApiErrors.kindForStatus(response.statusCode),
+            statusCode: response.statusCode,
+            backendMessage: ApiErrors.extractMessage(responseBody),
+          );
         }
       } else if (!kIsWeb && _imageFile != null) {
         // Mobile/desktop upload logic
@@ -293,21 +364,36 @@ class TicketProvider extends BaseProvider {
         ));
         final response = await request.send();
 
+        final responseBody = await response.stream.bytesToString();
         if (response.statusCode == 200) {
-          final responseBody = await response.stream.bytesToString();
-          _setUploadedImageUrl(responseBody);
+          if (!_setUploadedImageUrl(responseBody)) {
+            failure = ApiFailure(
+              kind: ApiErrorKind.invalidResponse,
+              statusCode: response.statusCode,
+              backendMessage: ApiErrors.extractMessage(responseBody),
+            );
+          }
           notifyListeners();
+        } else {
+          failure = ApiFailure(
+            kind: ApiErrors.kindForStatus(response.statusCode),
+            statusCode: response.statusCode,
+            backendMessage: ApiErrors.extractMessage(responseBody),
+          );
         }
       }
     } catch (e) {
       log('Error uploading image: $e');
+      failure = ApiErrors.fromException(e, source: 'ticketAttachment');
     } finally {
       _isUploading = false;
       notifyListeners();
     }
+    return failure;
   }
 
-  void _setUploadedImageUrl(String responseBody) {
+  /// True when the response carried the uploaded file URL.
+  bool _setUploadedImageUrl(String responseBody) {
     final decoded = jsonDecode(responseBody);
     String? fileUrl;
 
@@ -326,9 +412,10 @@ class TicketProvider extends BaseProvider {
     if (fileUrl != null && fileUrl.isNotEmpty) {
       _uploadedImageUrl = fileUrl;
       imgUrl = fileUrl;
-    } else {
-      log('Upload success but fileUrl missing: $responseBody');
+      return true;
     }
+    log('Upload success but fileUrl missing: $responseBody');
+    return false;
   }
 
   void clearAttachment({bool notify = true}) {

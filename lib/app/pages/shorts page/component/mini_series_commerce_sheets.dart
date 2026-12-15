@@ -1,3 +1,4 @@
+import 'package:ott/app/widgets/wallet_balance_state.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -274,8 +275,15 @@ class _MiniSeriesCommerceSheetState extends State<_MiniSeriesCommerceSheet> {
 
     final wallet = context.read<WalletProvider>();
     setState(() => _submitting = true);
-    await wallet.getBalance();
+    final balanceResult = await wallet.getBalance();
     if (!mounted) return;
+    if (balanceResult['success'] != true) {
+      // The balance could not be checked: say why, never "insufficient".
+      setState(() => _submitting = false);
+      CustomToast.show(context, balanceResult['message']?.toString() ?? '',
+          isSuccess: false);
+      return;
+    }
     if (wallet.walletBalance < amount) {
       setState(() => _submitting = false);
       await _showInsufficientBalance();
@@ -504,6 +512,9 @@ class _MiniSeriesCommerceSheetState extends State<_MiniSeriesCommerceSheet> {
         builder: (_, wallet, __) {
           final amount = _payableAmount;
           final enough = amount != null && wallet.walletBalance >= amount;
+          if (!wallet.balanceLoaded) {
+            return WalletBalancePending(provider: wallet);
+          }
           return Text(
             lang.billingWalletAmount(wallet.walletBalance.toStringAsFixed(2)),
             style: TextStyle(
