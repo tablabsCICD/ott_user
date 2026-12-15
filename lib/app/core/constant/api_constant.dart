@@ -1,8 +1,26 @@
 class ApiConstant {
-  static const String baseUrl = "https://filmytell.com/ott/";
+  /// Production backend.
+  static const String productionBaseUrl = "https://filmytell.com/ott/";
 
-  // static const String baseUrl =
-  //     "http://ec2-13-201-27-141.ap-south-1.compute.amazonaws.com:8080/ott/";
+  /// Test server. The Mini-Series v2 episodes API and the playback
+  /// preparation API are deployed here only (not on production).
+  static const String testServerBaseUrl =
+      "http://ec2-13-201-27-141.ap-south-1.compute.amazonaws.com:8080/ott/";
+
+  /// Backend chosen at build time:
+  ///   --dart-define=FILMYTELL_API_ENV=production | test
+  /// Without the define, release builds always use production, so a store
+  /// build can never point at the test server by accident. Debug and profile
+  /// builds keep the test server, as this working copy did before (its
+  /// intended environment is still to be confirmed).
+  static const String apiEnvironment =
+      String.fromEnvironment('FILMYTELL_API_ENV');
+  static const bool _isReleaseBuild = bool.fromEnvironment('dart.vm.product');
+  static const bool usesTestServer = apiEnvironment == 'test' ||
+      (apiEnvironment != 'production' && !_isReleaseBuild);
+
+  static const String baseUrl =
+      usesTestServer ? testServerBaseUrl : productionBaseUrl;
 
   static String legacyLogin = "${baseUrl}user/email/login2";
   static String sessionLogout = "${baseUrl}auth/session/logout";
@@ -119,12 +137,11 @@ class ApiConstant {
   /// Public (anonymous) detail of one title; returns the object directly.
   /// [type]: MOVIE, SERIES, SHORT_FILM or MINI_SERIES.
   static String publicContentDetail({required String type, required int id}) {
-    return Uri.parse("${baseUrl}api/forUser/public/Content/Detail")
-        .replace(queryParameters: {'type': type, 'id': id.toString()})
-        .toString();
+    return Uri.parse("${baseUrl}api/forUser/public/Content/Detail").replace(
+        queryParameters: {'type': type, 'id': id.toString()}).toString();
   }
 
-  static String uploadImg ="${baseUrl}api/other/upload-file";
+  static String uploadImg = "${baseUrl}api/other/upload-file";
 
   // get all languges
   static String fetchLang = "${baseUrl}api/Languages/getAll";
