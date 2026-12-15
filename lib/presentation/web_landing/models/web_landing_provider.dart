@@ -35,6 +35,15 @@ class WebLandingProvider extends ChangeNotifier {
 
   WebLandingProvider();
 
+  /// Drops the shared landing cache (tests; a forced refresh).
+  static void clearCache() {
+    _cacheLoadedAt = null;
+    _cachedTopTen = null;
+    _cachedLatestContent = null;
+    _cachedLatestPage = 0;
+    _cachedHasMoreLatest = true;
+  }
+
   bool get isLoading => _isLoading;
   String? get errorMessage => _errorMessage;
   List<Content> get topTen => List.unmodifiable(_topTen);
@@ -499,7 +508,7 @@ class WebLandingProvider extends ChangeNotifier {
       for (final raw in _extractContentList(decoded, const ['LatestContent'])) {
         if (raw is! Map) continue;
         final item = Map<String, dynamic>.from(raw);
-        if (int.tryParse('${item['id']}') != id) continue;
+        if (int.tryParse('${item['id'] ?? item['contentId']}') != id) continue;
         final mapped = _contentFromTopTenItem(item);
         final itemType = PublicContentType.tryParse(mapped.type);
         // Same id, other table: skip. Items of the mini-series list are
@@ -624,7 +633,11 @@ class WebLandingProvider extends ChangeNotifier {
     return value.toUpperCase();
   }
 
-  Content _contentFromTopTenItem(Map<String, dynamic> json) {
+  Content _contentFromTopTenItem(Map<String, dynamic> source) {
+    // Public lists may name the id `contentId` (Mini-Series use `id`).
+    final json = source['id'] == null && source['contentId'] != null
+        ? {...source, 'id': source['contentId']}
+        : source;
     final content = Content.fromJson(json);
     final posterUrls = _posterUrlsFromJson(json);
     if ((content.posterUrlList?.isEmpty ?? true) && posterUrls.isNotEmpty) {

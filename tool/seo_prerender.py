@@ -258,7 +258,9 @@ def normalise(raw: dict, forced_type: str | None = None) -> dict | None:
     if kind not in TYPES:
         return None
     try:
-        content_id = int(text(raw.get("id")))
+        # Lists may name it contentId (Mini-Series use id).
+        raw_id = raw.get("id") if raw.get("id") is not None else raw.get("contentId")
+        content_id = int(text(raw_id))
     except ValueError:
         return None
     if content_id <= 0:
@@ -396,14 +398,23 @@ def apply_detail(title: dict, detail: dict) -> dict:
     return t
 
 
-def enrich_with_detail(titles: list[dict], api: str, timeout: float) -> tuple[list[dict], dict]:
-    """One detail request per listed title (the lists stay the source of
-    which titles exist). Unavailable titles are dropped. When the endpoint is
-    not deployed the list data is kept and no lastmod is written."""
-    stats = {"mode": "used", "ok": 0, "unavailable": 0, "error": 0}
+DETAIL_MAX = 300  # bounded per run; the paginated lists stay the source of titles
+
+
+def enrich_with_detail(titles: list[dict], api: str, timeout: float,
+                       max_requests: int = DETAIL_MAX) -> tuple[list[dict], dict]:
+    """At most one detail request per listed title, and at most max_requests
+    per run (the lists stay the source of which titles exist; titles past the
+    cap keep their list data). Unavailable titles are dropped. When the
+    endpoint is not deployed the list data is kept and no lastmod is written."""
+    stats = {"mode": "used", "ok": 0, "unavailable": 0, "error": 0, "skipped_cap": 0}
     out: list[dict] = []
     consecutive_errors = 0
     for i, title in enumerate(titles):
+        if i >= max_requests:
+            stats["skipped_cap"] = len(titles) - i
+            out.extend(titles[i:])
+            return out, stats
         status, detail = fetch_detail(api, timeout, title["type"], title["id"])
         if status == DETAIL_NO_ENDPOINT:
             stats["mode"] = "not-deployed"
@@ -691,7 +702,8 @@ def title_pages_in(files: list[str]) -> int:
 
 
 def build(web_dir: str, api: str, timeout: float, robots_ai: str,
-          allow_large_removal: bool = False, detail: str = "auto") -> dict:
+          allow_large_removal: bool = False, detail: str = "auto",
+          detail_max: int = DETAIL_MAX) -> dict:
     index_path = os.path.join(web_dir, "index.html")
     template_path = os.path.join(web_dir, ".seo-template.html")
     # The pristine built index.html is kept as the template, so re-running
@@ -710,7 +722,7 @@ def build(web_dir: str, api: str, timeout: float, robots_ai: str,
 
     titles, trending_keys = fetch_catalogue(api, timeout)  # raises before any write
     if detail == "auto":
-        titles, detail_stats = enrich_with_detail(titles, api, timeout)
+        titles, detail_stats = enrich_with_detail(titles, api, timeout, detail_max)
     else:
         detail_stats = {"mode": "off"}
 
@@ -831,11 +843,14 @@ def main(argv=None) -> int:
                         help="robots.txt policy for AI crawlers (default allow: unchanged from today)")
     parser.add_argument("--detail", choices=["auto", "off"], default="auto",
                         help="use the public Content Detail API per title (auto: when deployed)")
+    parser.add_argument("--detail-max", type=int, default=DETAIL_MAX,
+                        help=f"cap on detail requests per run (default {DETAIL_MAX})")
     args = parser.parse_args(argv)
     api = args.api_base if args.api_base.endswith("/") else args.api_base + "/"
     try:
         result = build(args.web_dir, api, args.timeout, args.ai_crawlers,
-                       allow_large_removal=args.allow_large_removal, detail=args.detail)
+                       allow_large_removal=args.allow_large_removal, detail=args.detail,
+                       detail_max=max(0, args.detail_max))
     except CatalogueError as error:
         print(f"seo_prerender: catalogue unavailable, nothing changed: {error}", file=sys.stderr)
         return 2

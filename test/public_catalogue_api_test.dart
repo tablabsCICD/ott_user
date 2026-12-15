@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +7,7 @@ import 'package:http/testing.dart';
 import 'package:ott/app/core/services/public_catalogue_service.dart';
 import 'package:ott/data/models/content.dart';
 import 'package:ott/data/models/public_content_detail.dart';
+import 'package:ott/data/models/response/getRatingsAndReview.dart';
 import 'package:ott/presentation/web_landing/models/web_landing_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -139,6 +141,31 @@ void main() {
       expect(d.lastModified, isNull);
     });
 
+    test('contentId alias, single posterUrl and repeated cast are handled', () {
+      final d = PublicContentDetail.tryParse({
+        'contentId': 12,
+        'type': 'MINI_SERIES',
+        'title': 'Vertical',
+        'posterUrl': 'https://cdn.example/v.jpg',
+        'castList': [
+          {'name': 'Asha', 'role': 'Actor', 'image': null},
+          {'name': 'Asha', 'role': 'Actor', 'image': null},
+          {'name': 'Asha', 'role': 'Actor', 'image': null},
+        ],
+        'crewList': [],
+        'durationSeconds': null,
+        'price': null,
+        'releaseDate': null,
+        'coinsPerPart': 4,
+      })!;
+      expect(d.id, 12);
+      expect(d.posterUrlList, ['https://cdn.example/v.jpg']);
+      expect(d.castList, hasLength(1));
+      expect(d.runtimeMinutes, isNull, reason: 'missing duration is not 0');
+      expect(d.price, isNull);
+      expect(d.coinsPerPart, 4);
+    });
+
     test('rejects enveloped or incomplete payloads', () {
       expect(PublicContentDetail.tryParse({'success': true, 'data': dawn}), isNull);
       expect(PublicContentDetail.tryParse({'id': 7, 'type': 'MOVIE'}), isNull);
@@ -251,7 +278,8 @@ void main() {
       SharedPreferences.setMockInitialValues({'authToken': 'user-jwt'});
       requests = [];
       now = DateTime(2026, 12, 14, 12);
-      service = PublicCatalogueService(clock: () => now);
+      service = PublicCatalogueService(
+          clock: () => now, delay: (_) async {}, enabled: true);
       answers = {
         'MOVIE_7': () => http.Response(jsonEncode(dawn), 200),
         'MINI_SERIES_7': () => http.Response(jsonEncode(mini7), 200),
@@ -280,14 +308,92 @@ void main() {
           'Seven Nights');
     });
 
-    test('cache expires after the TTL', () async {
+    test('fresh for the TTL, then stale-while-revalidate, then a blocking reload',
+        () async {
       await fetch(PublicContentType.movie, 7);
       now = now.add(const Duration(minutes: 4));
       await fetch(PublicContentType.movie, 7);
-      expect(requests, hasLength(1));
-      now = now.add(const Duration(minutes: 2));
+      expect(requests, hasLength(1), reason: 'fresh: no request');
+
+      now = now.add(const Duration(minutes: 2)); // 6 min: stale
+      final stale = await fetch(PublicContentType.movie, 7);
+      expect(stale.detail!.title, 'Dawn', reason: 'answered from cache at once');
+      await http.runWithClient(() => Future<void>.delayed(Duration.zero), client);
+      await Future<void>.delayed(Duration.zero);
+      expect(requests, hasLength(2), reason: 'one background refresh');
+
+      now = now.add(const Duration(hours: 2)); // past the stale window
       await fetch(PublicContentType.movie, 7);
-      expect(requests, hasLength(2));
+      expect(requests, hasLength(3));
+    });
+
+    test('a failed refresh keeps the last good answer', () async {
+      await fetch(PublicContentType.movie, 7);
+      answers['MOVIE_7'] = () => http.Response('oops', 503);
+      final again = await http.runWithClient(
+          () => service.fetchDetail(PublicContentType.movie, 7, forceRefresh: true),
+          client);
+      expect(again.isFound, isTrue);
+      expect(again.detail!.title, 'Dawn');
+    });
+
+    test('cache is bounded (least recently used evicted)', () async {
+      final small = PublicCatalogueService(
+          clock: () => now, delay: (_) async {}, enabled: true, maxEntries: 3);
+      for (var id = 1; id <= 3; id++) {
+        answers['MOVIE_$id'] = () => http.Response(jsonEncode({...dawn, 'id': id}), 200);
+      }
+      answers['MOVIE_4'] = () => http.Response(jsonEncode({...dawn, 'id': 4}), 200);
+      Future<void> get(int id) =>
+          http.runWithClient(() => small.fetchDetail(PublicContentType.movie, id), client);
+      await get(1);
+      await get(2);
+      await get(3);
+      await get(1); // 1 is now most recent; 2 is the oldest
+      await get(4);
+      expect(small.cachedEntryCount, 3);
+      expect(small.cachedDetail(PublicContentType.movie, 2), isNull);
+      expect(small.cachedDetail(PublicContentType.movie, 1), isNotNull);
+      expect(small.cachedDetail(PublicContentType.movie, 4), isNotNull);
+    });
+
+    test('a response that arrives after clear() is not cached', () async {
+      final gate = Completer<void>();
+      final slow = MockClient((request) async {
+        requests.add(request);
+        await gate.future;
+        return http.Response(jsonEncode(dawn), 200);
+      });
+      final pending = http.runWithClient(
+          () => service.fetchDetail(PublicContentType.movie, 7), () => slow);
+      await Future<void>.delayed(Duration.zero);
+      service.clear(); // e.g. sign-out / language change
+      gate.complete();
+      expect((await pending).isFound, isTrue);
+      expect(service.cachedDetail(PublicContentType.movie, 7), isNull);
+    });
+
+    test('an older lastModified never replaces newer metadata', () async {
+      answers['MOVIE_7'] = () => http.Response(
+          jsonEncode({...dawn, 'title': 'Dawn (new)', 'lastModified': '2026-03-01T00:00:00Z'}),
+          200);
+      await fetch(PublicContentType.movie, 7);
+      answers['MOVIE_7'] = () => http.Response(
+          jsonEncode({...dawn, 'title': 'Dawn (old)', 'lastModified': '2026-01-01T00:00:00Z'}),
+          200);
+      final r = await http.runWithClient(
+          () => service.fetchDetail(PublicContentType.movie, 7, forceRefresh: true),
+          client);
+      expect(r.detail!.title, 'Dawn (new)');
+    });
+
+    test('ENABLE_PUBLIC_CONTENT_DETAIL=false never calls the endpoint', () async {
+      final off = PublicCatalogueService(clock: () => now, enabled: false);
+      final r = await http.runWithClient(
+          () => off.fetchDetail(PublicContentType.movie, 7), client);
+      expect(r.status, PublicDetailStatus.notDeployed);
+      expect(off.endpointKnownMissing, isTrue, reason: 'callers use the list path');
+      expect(requests, isEmpty);
     });
 
     test('concurrent requests (widget rebuilds) share one call', () async {
@@ -310,7 +416,7 @@ void main() {
       expect(requests, hasLength(1));
     });
 
-    test('server errors and timeouts are not cached', () async {
+    test('server errors and timeouts: one bounded retry, never cached', () async {
       var calls = 0;
       answers['MOVIE_8'] = () {
         calls++;
@@ -320,8 +426,9 @@ void main() {
           PublicDetailStatus.error);
       expect((await fetch(PublicContentType.movie, 8)).status,
           PublicDetailStatus.error);
-      expect(calls, 2);
-      final timeout = PublicCatalogueService(clock: () => now);
+      expect(calls, 4, reason: 'each lookup = first try + one retry');
+      final timeout = PublicCatalogueService(
+          clock: () => now, delay: (_) async {}, enabled: true);
       final result = await http.runWithClient(
         () => timeout.fetchDetail(PublicContentType.movie, 9),
         () => MockClient((_) async => throw http.ClientException('timeout')),
@@ -444,6 +551,76 @@ void main() {
       expect(provider.topTen.single.title, 'Title 7');
     });
 
+    test('contentId-only items and the documented MINI_SERIES filter', () async {
+      WebLandingProvider.clearCache();
+      final requests = <http.Request>[];
+      final provider = WebLandingProvider();
+      final client = MockClient((request) async {
+        requests.add(request);
+        if (request.url.path.endsWith('/TopTen')) {
+          return http.Response(jsonEncode({'success': true, 'data': {'TopTenContent': []}}), 200);
+        }
+        final mini = request.url.queryParameters['type'] == 'MINI_SERIES';
+        final items = mini
+            ? [
+                {
+                  'id': 3,
+                  'title': 'Mini Three',
+                  'totalParts': 8,
+                  'posterUrl': 'https://cdn.example/m3.jpg',
+                  'coinsPerPart': 4,
+                  'castList': [
+                    {'name': 'Ravi', 'role': 'Lead', 'image': null}
+                  ],
+                  'crewList': [],
+                  'languageList': ['Marathi'],
+                }
+              ]
+            : [
+                {
+                  ...item(0, 'SHORT_FILM'),
+                  'id': null,
+                  'contentId': 21,
+                }
+              ];
+        return http.Response(
+            jsonEncode({
+              'success': true,
+              'data': {
+                'LatestContent': items,
+                'currentPage': 0,
+                'totalPages': 1,
+                'totalElements': 1,
+                'hasNext': false,
+                'hasPrevious': false,
+              },
+            }),
+            200);
+      });
+      await http.runWithClient(() async {
+        await provider.loadLandingContent();
+        expect(provider.latestContent.map(catalogueIdentity), ['SHORT_FILM_21']);
+        expect(provider.hasMoreLatest, isFalse, reason: 'hasNext=false stops paging');
+        await provider.loadMoreLatestContent();
+        await provider.loadLatestContentByType('MINI SERIES');
+      }, () => client);
+      final latest = provider.latestContent;
+      provider.dispose();
+
+      final miniCall = requests.lastWhere((r) => r.url.path.endsWith('/Latest'));
+      expect(miniCall.url.queryParameters['type'], 'MINI_SERIES');
+      expect(
+          requests.where((r) =>
+              r.url.path.endsWith('/Latest') && r.url.queryParameters['page'] != '0'),
+          isEmpty,
+          reason: 'no next-page request after hasNext=false');
+      expect(latest.single.title, 'Mini Three');
+      expect(catalogueIdentity(latest.single), 'MINI_SERIES_3');
+      expect(latest.single.posterUrlList, isNotEmpty);
+      expect(latest.single.price, isNull);
+      expect(latest.single.trailerUrl, isNull);
+    });
+
     test('empty catalogue page is an empty state, not an error', () {
       expect(
         isEmptyCataloguePage({
@@ -536,5 +713,21 @@ void main() {
       provider.dispose();
       expect(found, isNull);
     });
+  });
+
+  test('public review (getAll/pages) without userId parses safely', () {
+    final page = {
+      'content': [
+        {'reviewId': 30, 'contentId': 33, 'rating': 5, 'title': '', 'comment': 'Nice', 'createdAt': 1797231011000},
+      ],
+      'last': true,
+      'totalElements': 1,
+    };
+    final review = Review.fromJson(
+        Map<String, dynamic>.from((page['content'] as List).single as Map));
+    expect(review.reviewId, 30);
+    expect(review.userId, isNull, reason: 'removed from the public projection');
+    expect(review.username, isNull);
+    expect(review.comment, 'Nice');
   });
 }

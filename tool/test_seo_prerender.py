@@ -256,7 +256,7 @@ class SeoPrerenderTest(unittest.TestCase):
                         ("MINI_SERIES", 39): (sp.DETAIL_OK, detail_mini)}
         # SERIES 9 is not in self.details -> "unavailable" -> no page
         result = self.run_build([(MOVIE, None), (SERIES, None), (mini7, "MINI_SERIES")])
-        self.assertEqual(result["detail"], {"mode": "used", "ok": 2, "unavailable": 1, "error": 0})
+        self.assertEqual(result["detail"], {"mode": "used", "ok": 2, "unavailable": 1, "error": 0, "skipped_cap": 0})
         self.assertEqual(sorted(self.detail_calls),
                          [("MINI_SERIES", 39), ("MOVIE", 39), ("SERIES", 9)], "one call per title")
         self.assertFalse(os.path.exists(os.path.join(self.dir, "series/9")),
@@ -295,6 +295,19 @@ class SeoPrerenderTest(unittest.TestCase):
         self.assertEqual(result["detail"]["mode"], "failing")
         self.assertEqual(len(self.detail_calls), 3)
         self.assertEqual(result["titles"], 8, "list data kept on transient errors")
+
+    def test_detail_requests_are_capped_per_run(self):
+        titles = [sp.normalise(dict(MOVIE, id=100 + n)) for n in range(5)]
+        self.details = {("MOVIE", 100 + n): (sp.DETAIL_OK, dict(MOVIE, id=100 + n)) for n in range(5)}
+        out, stats = sp.enrich_with_detail(titles, "https://api.invalid/", 1, max_requests=2)
+        self.assertEqual(len(self.detail_calls), 2)
+        self.assertEqual(stats["skipped_cap"], 3)
+        self.assertEqual(len(out), 5, "titles past the cap keep their list data")
+
+    def test_content_id_alias(self):
+        raw = dict(MOVIE)
+        raw["contentId"] = raw.pop("id")
+        self.assertEqual(sp.normalise(raw)["id"], MOVIE["id"])
 
     def test_fetch_detail_status_mapping(self):
         import http.server

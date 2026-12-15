@@ -107,7 +107,9 @@ class ApiConstant {
     final query = <String, String>{
       'page': page.toString(),
       'size': size.toString(),
-      if ((type ?? '').trim().isNotEmpty) 'type': type!.trim(),
+      // The documented value is MINI_SERIES; the app labels it "MINI SERIES".
+      if ((type ?? '').trim().isNotEmpty)
+        'type': type!.trim().toUpperCase().replaceAll(RegExp(r'[\s-]+'), '_'),
     };
     return Uri.parse("${baseUrl}api/forUser/public/Content/Latest")
         .replace(queryParameters: query)

@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 import 'package:ott/app/core/constant/api_constant.dart';
+import 'package:ott/app/core/constant/feature_flags.dart';
 import 'package:ott/app/core/network/api_helper.dart';
 import 'package:ott/data/models/public_content_detail.dart';
 
@@ -42,9 +43,15 @@ class PublicDetailResult {
 /// Public (anonymous) catalogue metadata from
 /// `GET api/forUser/public/Content/Detail?type=&id=`.
 ///
-/// - Cached per type + id (`MOVIE_7` and `MINI_SERIES_7` are different titles).
-/// - Found results live [ttl]; 400/404 answers [negativeTtl] (no retry loop);
-///   errors are not cached. Concurrent requests for one title share a call.
+/// - Cached per type + id (`MOVIE_7` and `MINI_SERIES_7` are different titles),
+///   bounded to [maxEntries] (least recently used is evicted).
+/// - Found results are fresh for [ttl]; for a further [staleFor] the cached
+///   value is returned at once and refreshed in the background, and it is
+///   kept if a refresh fails. 400/404 answers are cached [negativeTtl] and
+///   never retried in between. Timeouts and 5xx are retried once.
+/// - Concurrent requests for one title share a call; responses that arrive
+///   after [clear] are dropped, and a refresh never replaces a detail with
+///   an older `lastModified`.
 /// - Never sends the user's token (see [ApiHelper.getPublicApi]).
 /// - Holds public metadata only. It never decides purchase, rental, gift,
 ///   playback-attempt or availability-to-play questions: those stay with the
@@ -53,29 +60,49 @@ class PublicCatalogueService {
   PublicCatalogueService({
     ApiHelper? apiHelper,
     DateTime Function()? clock,
+    Future<void> Function(Duration)? delay,
+    this.enabled = FeatureFlags.publicContentDetail,
     this.ttl = const Duration(minutes: 5),
+    this.staleFor = const Duration(minutes: 30),
     this.negativeTtl = const Duration(minutes: 10),
     this.notDeployedTtl = const Duration(minutes: 10),
+    this.retryDelay = const Duration(milliseconds: 400),
+    this.maxEntries = 200,
   })  : _api = apiHelper ?? ApiHelper(),
-        _now = clock ?? DateTime.now;
+        _now = clock ?? DateTime.now,
+        _delay = delay ?? Future<void>.delayed;
 
   static final PublicCatalogueService instance = PublicCatalogueService();
 
   final ApiHelper _api;
   final DateTime Function() _now;
+  final Future<void> Function(Duration) _delay;
+
+  /// `ENABLE_PUBLIC_CONTENT_DETAIL`; when false the endpoint is never called
+  /// and callers take their catalogue-list path.
+  final bool enabled;
   final Duration ttl;
+  final Duration staleFor;
   final Duration negativeTtl;
   final Duration notDeployedTtl;
+  final Duration retryDelay;
+  final int maxEntries;
 
+  // Insertion order = recency (entries are re-inserted on use).
   final Map<String, _Entry> _cache = {};
   final Map<String, Future<PublicDetailResult>> _inFlight = {};
   DateTime? _notDeployedUntil;
+  int _generation = 0;
 
-  /// True while a recent answer showed the endpoint is not deployed.
+  /// True while the endpoint is switched off or a recent answer showed it is
+  /// not deployed.
   bool get endpointKnownMissing {
+    if (!enabled) return true;
     final until = _notDeployedUntil;
     return until != null && _now().isBefore(until);
   }
+
+  int get cachedEntryCount => _cache.length;
 
   Future<PublicDetailResult> fetchDetail(
     PublicContentType type,
@@ -86,9 +113,13 @@ class PublicCatalogueService {
       return Future.value(const PublicDetailResult(PublicDetailStatus.invalid));
     }
     final key = publicContentKey(type, id);
-    if (!forceRefresh) {
-      final cached = _cache[key];
-      if (cached != null && _now().isBefore(cached.expiresAt)) {
+    final cached = _touch(key);
+    if (!forceRefresh && cached != null) {
+      if (_now().isBefore(cached.expiresAt)) return Future.value(cached.result);
+      if (cached.result.isFound &&
+          _now().isBefore(cached.expiresAt.add(staleFor))) {
+        // Stale but recent: answer now, refresh quietly.
+        if (!endpointKnownMissing) unawaited(_start(type, id, key));
         return Future.value(cached.result);
       }
     }
@@ -96,15 +127,7 @@ class PublicCatalogueService {
       return Future.value(
           const PublicDetailResult(PublicDetailStatus.notDeployed));
     }
-    final running = _inFlight[key];
-    if (running != null) return running;
-    // Block body: returning the removed future here would make the
-    // future wait for itself.
-    final future = _load(type, id).whenComplete(() {
-      _inFlight.remove(key);
-    });
-    _inFlight[key] = future;
-    return future;
+    return _start(type, id, key);
   }
 
   /// The cached detail, if still fresh (no request).
@@ -115,31 +138,87 @@ class PublicCatalogueService {
   }
 
   void clear() {
+    _generation++;
     _cache.clear();
+    _inFlight.clear();
     _notDeployedUntil = null;
   }
 
-  Future<PublicDetailResult> _load(PublicContentType type, int id) async {
-    final http.Response response;
+  Future<PublicDetailResult> _start(
+      PublicContentType type, int id, String key) {
+    final running = _inFlight[key];
+    if (running != null) return running;
+    final generation = _generation;
+    // Block body: returning the removed future here would make the
+    // future wait for itself.
+    final future = _load(type, id, key, generation).whenComplete(() {
+      if (generation == _generation) _inFlight.remove(key);
+    });
+    _inFlight[key] = future;
+    return future;
+  }
+
+  _Entry? _touch(String key) {
+    final entry = _cache.remove(key);
+    if (entry != null) _cache[key] = entry;
+    return entry;
+  }
+
+  void _put(String key, _Entry entry) {
+    _cache.remove(key);
+    _cache[key] = entry;
+    while (_cache.length > maxEntries) {
+      _cache.remove(_cache.keys.first);
+    }
+  }
+
+  Future<PublicDetailResult> _request(PublicContentType type, int id) async {
     try {
-      response = await _api.getPublicApi(
+      final response = await _api.getPublicApi(
         ApiConstant.publicContentDetail(type: type.apiValue, id: id),
       );
+      return classify(response, type);
     } catch (_) {
       return const PublicDetailResult(PublicDetailStatus.error);
     }
-    final result = classify(response, type);
-    final key = publicContentKey(type, id);
+  }
+
+  Future<PublicDetailResult> _load(
+    PublicContentType type,
+    int id,
+    String key,
+    int generation,
+  ) async {
+    var result = await _request(type, id);
+    if (result.status == PublicDetailStatus.error &&
+        generation == _generation) {
+      // One bounded retry for timeouts / 5xx / malformed bodies only.
+      await _delay(retryDelay);
+      if (generation == _generation) result = await _request(type, id);
+    }
+    // Cleared while in flight: answer the caller, but do not cache.
+    if (generation != _generation) return result;
+
+    final previous = _cache[key];
     switch (result.status) {
       case PublicDetailStatus.found:
-        _cache[key] = _Entry(result, _now().add(ttl));
+        final older = previous?.result.detail?.lastModified;
+        final newer = result.detail?.lastModified;
+        if (older != null && newer != null && newer.isBefore(older)) {
+          // Out-of-order response: keep the newer metadata.
+          result = previous!.result;
+        }
+        _put(key, _Entry(result, _now().add(ttl)));
       case PublicDetailStatus.unavailable:
       case PublicDetailStatus.invalid:
-        _cache[key] = _Entry(result, _now().add(negativeTtl));
+        _put(key, _Entry(result, _now().add(negativeTtl)));
       case PublicDetailStatus.notDeployed:
         _notDeployedUntil = _now().add(notDeployedTtl);
       case PublicDetailStatus.error:
-        break;
+        // Keep showing a recent good answer if the refresh failed.
+        if (previous != null && previous.result.isFound) {
+          return previous.result;
+        }
     }
     return result;
   }

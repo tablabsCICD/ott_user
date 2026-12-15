@@ -115,6 +115,6 @@ void main() {
       reason: 'MOVIE 7 is a different title',
     );
     final scans = requests.where((u) => u.path.contains('/Content/Latest'));
-    expect(scans.every((u) => u.queryParameters['type'] == 'MINI SERIES'), isTrue);
+    expect(scans.every((u) => u.queryParameters['type'] == 'MINI_SERIES'), isTrue);
   });
 }

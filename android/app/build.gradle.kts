@@ -105,3 +105,13 @@ dependencies {
 flutter {
     source = "../.."
 }
+
+// Size: lucide_icons_flutter bundles six weight fonts (Lucide100–Lucide600,
+// ~3.3 MB raw / ~1.5 MB compressed) that the app never uses; it only uses the
+// base "Lucide" family (lucide.ttf), which is kept and icon-tree-shaken.
+// Flutter loads a font file only when its family is requested. Android only.
+tasks.withType<Copy>().configureEach {
+    if (name.startsWith("copyFlutterAssets")) {
+        exclude("**/packages/lucide_icons_flutter/assets/build_font/**")
+    }
+}

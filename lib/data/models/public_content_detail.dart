@@ -150,7 +150,8 @@ class PublicContentDetail {
   }) {
     if (json is! Map) return null;
     if (json.containsKey('success') || json.containsKey('data')) return null;
-    final id = _asInt(json['id']);
+    // Lists name it contentId, the detail object id.
+    final id = _asInt(json['id'] ?? json['contentId']);
     final title = _cleanString(json['title']);
     final type = PublicContentType.tryParse(json['type']?.toString()) ?? fallbackType;
     if (id == null || id <= 0 || title == null || type == null) return null;
@@ -162,7 +163,11 @@ class PublicContentDetail {
       description: _cleanString(json['description']),
       releaseDate: _asDate(json['releaseDate']),
       releaseTime: _cleanString(json['releaseTime']),
-      posterUrlList: _stringList(json['posterUrlList'])
+      // Mini-Series records carry a single posterUrl.
+      posterUrlList: [
+        ..._stringList(json['posterUrlList']),
+        ..._stringList(json['posterUrl']),
+      ]
           .map(_cleanHttpsUrl)
           .whereType<String>()
           .toSet()
@@ -274,6 +279,10 @@ DateTime? _asInstant(dynamic value) {
 }
 
 List<String> _stringList(dynamic value) {
+  if (value is String) {
+    final s = _cleanString(value);
+    return s == null ? const [] : [s];
+  }
   if (value is! List) return const [];
   final out = <String>[];
   for (final item in value) {
@@ -287,5 +296,12 @@ List<String> _stringList(dynamic value) {
 
 List<PublicPerson> _people(dynamic value) {
   if (value is! List) return const [];
-  return value.map(PublicPerson.tryParse).whereType<PublicPerson>().toList();
+  // Production lists repeat the same person many times; keep one per
+  // name + role.
+  final seen = <String>{};
+  return value
+      .map(PublicPerson.tryParse)
+      .whereType<PublicPerson>()
+      .where((p) => seen.add('${p.name.toLowerCase()}|${(p.role ?? '').toLowerCase()}'))
+      .toList();
 }

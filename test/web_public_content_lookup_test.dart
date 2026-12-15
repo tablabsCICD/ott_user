@@ -61,7 +61,7 @@ void main() {
     final found = await http.runWithClient(
         () => provider.findPublicContent(1, miniSeries: true), () => client);
     provider.dispose();
-    expect(type, 'MINI SERIES');
+    expect(type, 'MINI_SERIES');
     expect(found?.title, 'Yeshu');
   });
 
