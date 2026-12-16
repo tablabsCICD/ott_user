@@ -11,9 +11,10 @@ class PaymentResult {
     this.signature,
     this.errorCode,
     this.gateway,
-    this.sessionId,
     this.cancelled = false,
     this.pendingVerification = false,
+    this.underReview = false,
+    this.creditedAmount,
   });
 
   /// Message used for a cancelled payment when the gateway gives no reason.
@@ -27,7 +28,6 @@ class PaymentResult {
   final String? signature;
   final int? errorCode;
   final PaymentGatewayType? gateway;
-  final String? sessionId;
 
   /// True when the user closed/cancelled checkout (not a failed or
   /// successful payment). A cancelled result is never verified.
@@ -38,6 +38,14 @@ class PaymentResult {
   /// kept and verified again automatically.
   final bool pendingVerification;
 
+  /// The payment needs manual verification (rejected verification,
+  /// LEGACY_REVIEW, mismatched callback). Never shown as a credit.
+  final bool underReview;
+
+  /// Rupees the backend credited to the wallet, from recharge-status. Set
+  /// only for a backend-confirmed credit; never computed in the app.
+  final double? creditedAmount;
+
   Map<String, Object?> toMap() {
     return {
       'success': success,
@@ -47,9 +55,10 @@ class PaymentResult {
       if (signature != null) 'signature': signature,
       if (errorCode != null) 'errorCode': errorCode,
       if (gateway != null) 'gateway': gateway!.name,
-      if (sessionId != null) 'sessionId': sessionId,
       'cancelled': cancelled,
       if (pendingVerification) 'pendingVerification': true,
+      if (underReview) 'underReview': true,
+      if (creditedAmount != null) 'creditedAmount': creditedAmount,
     };
   }
 
@@ -66,7 +75,8 @@ class PaymentResult {
       try {
         final decoded = jsonDecode(text);
         if (decoded is Map) {
-          final error = decoded['error'] is Map ? decoded['error'] as Map : decoded;
+          final error =
+              decoded['error'] is Map ? decoded['error'] as Map : decoded;
           return readableGatewayMessage(
             (error['description'] ?? error['message'])?.toString(),
           );

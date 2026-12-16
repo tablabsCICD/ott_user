@@ -1,4 +1,11 @@
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:ott/app/core/payment/razorpay/razorpay_wallet_verification.dart';
+import 'package:ott/app/core/payment/razorpay/wallet_api_debug_log.dart';
+import 'package:ott/app/core/payment/razorpay/wallet_order_diagnostics.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:ott/app/core/services/PaymentService.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
@@ -12,20 +19,28 @@ class PaymentPage extends StatefulWidget {
     required this.amount,
     this.description = 'Add Money to Wallet',
     this.plan = 0,
+    this.paymentService,
   });
 
   final double amount;
   final String description;
   final int plan;
 
+  /// Defaults to a new [PaymentService]; tests pass one that records calls.
+  final PaymentService? paymentService;
+
   @override
   State<PaymentPage> createState() => _PaymentPageState();
 }
 
 class _PaymentPageState extends State<PaymentPage> {
-  final PaymentService _paymentService = PaymentService();
+  late final PaymentService _paymentService =
+      widget.paymentService ?? PaymentService();
   bool _isLoading = true;
   String? _status;
+
+  /// Razorpay reported success and the backend is confirming the credit.
+  bool _confirming = false;
   bool _checkoutStarted = false;
 
   @override
@@ -79,26 +94,35 @@ class _PaymentPageState extends State<PaymentPage> {
         return;
       }
 
-      final userCountry = (user?.location?.country ?? '').trim();
-      final country = userCountry.isNotEmpty
-          ? userCountry
-          : WidgetsBinding.instance.platformDispatcher.locale.countryCode;
-
-      // Matches the gateway PaymentService will actually use (Razorpay for
-      // everyone while Stripe is disabled).
-      final isRazorpay = PaymentGatewaySelector.selectGateway(country: country) ==
-          PaymentGatewayType.razorpay;
+      // Razorpay is the wallet gateway for every country; the user's
+      // country, locale or mobile code never changes the gateway.
+      if (RazorpayWalletVerificationService.isSupportedPlatform) {
+        // Android: never ask for a second payment while an earlier one
+        // that Razorpay already took is still being credited.
+        final unresolved = await RazorpayWalletVerificationService.instance
+            .unresolvedPaymentFor(user!.id!);
+        if (!mounted) return;
+        if (unresolved != null) {
+          _finish(
+            PaymentResult(
+              success: false,
+              pendingVerification: true,
+              message: lang.walletPreviousPaymentPending,
+              orderId: unresolved.orderId,
+              paymentId: unresolved.paymentId,
+            ),
+          );
+          return;
+        }
+      }
 
       setState(() {
-        _status = isRazorpay
-            ? lang.payCreatingRazorpayOrder
-            : lang.payCreatingStripeCheckoutSession;
+        _status = lang.payCreatingRazorpayOrder;
       });
 
       final order = await _paymentService.createOrder(
         amount: widget.amount,
         userId: user!.id!,
-        country: country,
       );
 
       if (!mounted) {
@@ -106,9 +130,7 @@ class _PaymentPageState extends State<PaymentPage> {
       }
 
       setState(() {
-        _status = isRazorpay
-            ? lang.payOpeningRazorpayCheckout
-            : lang.payOpeningStripeCheckout;
+        _status = lang.payOpeningRazorpayCheckout;
       });
 
       final result = await _paymentService.openCheckout(
@@ -116,10 +138,30 @@ class _PaymentPageState extends State<PaymentPage> {
         amount: widget.amount,
         description: widget.description,
         plan: widget.plan,
-        country: country,
+        onConfirming: () {
+          if (!mounted) return;
+          setState(() {
+            _confirming = true;
+            _status = lang.payStatusConfirmingMessage;
+          });
+        },
       );
 
       _finish(result);
+    } on WalletOrderException catch (error) {
+      // Order creation failed: checkout was never opened. Keep the HTTP
+      // status; the full report goes to the debug console only.
+      if (kDebugMode) {
+        final report = await _buildDebugReport(error);
+        if (report != null) WalletApiDebugLog.block(report);
+      }
+      _finish(
+        PaymentResult(
+          success: false,
+          message: _orderFailureMessage(lang, error),
+          errorCode: error.httpStatus,
+        ),
+      );
     } catch (error) {
       _finish(
         PaymentResult(
@@ -132,6 +174,45 @@ class _PaymentPageState extends State<PaymentPage> {
     }
   }
 
+  String _orderFailureMessage(
+    AppLocalizations lang,
+    WalletOrderException error,
+  ) {
+    switch (error.kind) {
+      case WalletOrderFailureKind.network:
+        return lang.walletOrderFailedNetwork;
+      case WalletOrderFailureKind.invalidOrder:
+        return lang.walletOrderFailedInvalid;
+      case WalletOrderFailureKind.authentication:
+        return lang.walletOrderFailedSignIn;
+      case WalletOrderFailureKind.requestRejected:
+      case WalletOrderFailureKind.backendError:
+      case WalletOrderFailureKind.upstreamOrGateway:
+        return lang.walletOrderFailedHttp('${error.httpStatus ?? '-'}');
+    }
+  }
+
+  Future<String?> _buildDebugReport(WalletOrderException error) async {
+    try {
+      var appVersion = 'unknown';
+      try {
+        final info = await PackageInfo.fromPlatform();
+        appVersion = '${info.version} (build ${info.buildNumber})';
+      } catch (_) {}
+      final platform = kIsWeb ? 'Web' : Platform.operatingSystem;
+      final device = kIsWeb
+          ? 'Browser'
+          : '${Platform.operatingSystem} ${Platform.operatingSystemVersion}';
+      return error.buildReport(
+        appVersion: appVersion,
+        platform: platform,
+        device: device,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   void _finish(PaymentResult result) {
     if (!mounted) {
       return;
@@ -139,6 +220,7 @@ class _PaymentPageState extends State<PaymentPage> {
 
     setState(() {
       _isLoading = false;
+      _confirming = false;
       _status = result.message;
     });
 
@@ -164,8 +246,17 @@ class _PaymentPageState extends State<PaymentPage> {
 
   @override
   Widget build(BuildContext context) {
-    if (ResponsiveWidget.isAndroidTv(context)) return _buildTv(context);
+    // No leaving (and paying again) while the payment is being confirmed;
+    // on TV this also blocks the remote's Back key.
+    return PopScope(
+      canPop: !_confirming,
+      child: ResponsiveWidget.isAndroidTv(context)
+          ? _buildTv(context)
+          : _buildStandard(context),
+    );
+  }
 
+  Widget _buildStandard(BuildContext context) {
     final isTvLayout = ResponsiveWidget.isTabletOrTv(context);
     final theme = Theme.of(context);
     final lang = AppLocalizations.of(context)!;
@@ -196,6 +287,17 @@ class _PaymentPageState extends State<PaymentPage> {
                     if (_isLoading)
                       CircularProgressIndicator(color: theme.primaryColor),
                     if (_isLoading) const SizedBox(height: 16),
+                    if (_confirming) ...[
+                      Text(
+                        lang.payStatusConfirmingTitle,
+                        key: const ValueKey('payment-confirming-title'),
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
                     Text(
                       _status ?? lang.payPreparingSecureCheckout,
                       textAlign: TextAlign.center,
@@ -359,6 +461,14 @@ class _PaymentPageState extends State<PaymentPage> {
                   ),
                 ),
                 const SizedBox(height: 14),
+                if (_confirming) ...[
+                  Text(
+                    lang.payStatusConfirmingTitle,
+                    key: const ValueKey('payment-confirming-title'),
+                    style: TvDesign.sectionTitle(theme),
+                  ),
+                  const SizedBox(height: 6),
+                ],
                 Row(
                   children: [
                     if (_isLoading) ...[
@@ -375,7 +485,7 @@ class _PaymentPageState extends State<PaymentPage> {
                     Expanded(
                       child: Text(
                         _status ?? lang.payPreparingSecureCheckout,
-                        maxLines: 3,
+                        maxLines: _confirming ? 5 : 3,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           color: theme.canvasColor.withValues(alpha: 0.85),

@@ -1,6 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:ott/app/core/payment/payment_result_message.dart';
+import 'package:ott/app/core/payment/razorpay/razorpay_wallet_verification.dart';
 import 'package:ott/l10n/app_localizations.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -9,6 +11,8 @@ import 'package:ott/app/provider/themeProvider.dart';
 import 'package:ott/app/provider/wallet_provider.dart';
 import 'package:ott/app/widgets/customtextfield.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
+import 'package:ott/app/widgets/payment_status_dialog.dart';
+import 'package:ott/app/widgets/pending_recharge_section.dart';
 import 'package:ott/app/widgets/tv/tv_design.dart';
 import 'package:ott/data/models/response/walletHistory.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
@@ -232,6 +236,19 @@ class _WalletPageState extends State<WalletPage> {
 
           Consumer<WalletProvider>(
             builder: (_, p, __) => _buildWalletSummarySliver(theme, p),
+          ),
+
+          /// -------- Pending recharges (unconfirmed payments) --------
+          SliverPadding(
+            padding: EdgeInsets.fromLTRB(horizontal, 16, horizontal, 0),
+            sliver: SliverToBoxAdapter(
+              child: PendingRechargeSection(
+                onCredited: () => unawaited(
+                  Provider.of<WalletProvider>(context, listen: false)
+                      .refreshWalletData(),
+                ),
+              ),
+            ),
           ),
 
           /// -------- Header + Filter --------
@@ -944,33 +961,28 @@ class _WalletPageState extends State<WalletPage> {
 
     if (!mounted) return;
     if (paymentResult is Map && paymentResult['success'] == true) {
+      // The backend already confirmed this order's credit: reload only.
       _showWalletReflectLoader(pageContext);
-      final result = await provider
-          .onPaymentVerified(
-        expectedAmount: amt,
-      )
-          .whenComplete(() {
+      await provider.onPaymentVerified().whenComplete(() {
         if (mounted) {
           Navigator.of(pageContext, rootNavigator: true).pop();
         }
       });
       if (!mounted) return;
-      CustomToast.show(
-        pageContext,
-        result['message']?.toString() ?? lang.walletRechargedSuccessfully,
-        isSuccess: result['success'] == true,
-      );
-    } else {
-      CustomToast.show(
-        pageContext,
-        paymentFailureMessage(
-          pageContext,
-          paymentResult,
-          fallback: lang.rechargeFailedTryAgain,
-        ),
-        isSuccess: false,
-      );
+    } else if (paymentResult is Map &&
+        paymentResult['pendingVerification'] == true) {
+      // Paid but not confirmed yet: it is verified again automatically.
+      // Refresh now in case the backend has already credited it.
+      unawaited(provider.refreshWalletData());
     }
+    if (!pageContext.mounted) return;
+    await showPaymentStatusDialog(
+      pageContext,
+      result: paymentResult,
+      checkStatus:
+          RazorpayWalletVerificationService.instance.checkRechargeStatus,
+      onCredited: () => unawaited(provider.refreshWalletData()),
+    );
   }
 
   void _showWalletReflectLoader(BuildContext context) {
@@ -1147,6 +1159,13 @@ class _WalletPageState extends State<WalletPage> {
             if (i > 1) const SizedBox(height: 8),
             _tvMetricRow(theme, metrics[i]),
           ],
+          // Paid (or possibly paid) recharges not yet confirmed as credited.
+          // Empty (no space taken) when there are none.
+          PendingRechargeSection(
+            key: const ValueKey('wallet-tv-pending-recharges'),
+            padding: const EdgeInsets.only(top: 14),
+            onCredited: () => unawaited(provider.refreshWalletData()),
+          ),
         ],
       ),
     );

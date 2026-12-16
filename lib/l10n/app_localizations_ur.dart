@@ -2012,15 +2012,8 @@ class AppLocalizationsUr extends AppLocalizations {
   String get payCreatingRazorpayOrder => 'Razorpay آرڈر بنایا جا رہا ہے...';
 
   @override
-  String get payCreatingStripeCheckoutSession =>
-      'Stripe چیک آؤٹ سیشن بنایا جا رہا ہے...';
-
-  @override
   String get payOpeningRazorpayCheckout =>
       'Razorpay چیک آؤٹ کھولا جا رہا ہے...';
-
-  @override
-  String get payOpeningStripeCheckout => 'Stripe چیک آؤٹ کھولا جا رہا ہے...';
 
   @override
   String get payOpenCheckout => 'چیک آؤٹ کھولیں';
@@ -2651,24 +2644,6 @@ class AppLocalizationsUr extends AppLocalizations {
       'سرور کی خرابی۔ براہ کرم بعد میں دوبارہ کوشش کریں۔';
 
   @override
-  String get sysPaymentStripeCheckoutUnsupportedPlatform =>
-      'Stripe چیک آؤٹ صرف ویب، Android اور iOS پر دستیاب ہے۔';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutUrl =>
-      'سرور سے غلط Stripe چیک آؤٹ URL موصول ہوا۔';
-
-  @override
-  String get sysPaymentInvalidStripeCheckoutLink => 'غلط Stripe چیک آؤٹ لنک۔';
-
-  @override
-  String get sysPaymentUnableLaunchStripeCheckout =>
-      'Stripe چیک آؤٹ شروع نہیں ہو سکا۔';
-
-  @override
-  String get sysPaymentStripeCheckoutError => 'Stripe چیک آؤٹ میں خرابی۔';
-
-  @override
   String get sysPaymentVerifiedSuccessfully =>
       'ادائیگی کی کامیابی سے تصدیق ہو گئی۔';
 
@@ -2684,6 +2659,27 @@ class AppLocalizationsUr extends AppLocalizations {
   String walletPaymentNeedsSupport(String reference) {
     return 'We could not confirm this payment automatically. If money was deducted, please contact support with reference $reference. Please do not pay again for this recharge.';
   }
+
+  @override
+  String walletOrderFailedHttp(String status) {
+    return 'Wallet recharge could not start: the server returned error $status while creating the payment order. No money was deducted. Please try again later.';
+  }
+
+  @override
+  String get walletOrderFailedNetwork =>
+      'Wallet recharge could not start because the server could not be reached. Check your internet connection and try again. No money was deducted.';
+
+  @override
+  String get walletOrderFailedInvalid =>
+      'Wallet recharge could not start because the server returned an invalid payment order. No money was deducted.';
+
+  @override
+  String get walletOrderFailedSignIn =>
+      'Wallet recharge could not start because your session has expired. Please sign in again. No money was deducted.';
+
+  @override
+  String get walletPreviousPaymentPending =>
+      'Your previous wallet payment is still being confirmed. Your wallet will be updated automatically, so you do not need to pay again. Please try a new recharge after it completes.';
 
   @override
   String get sysPaymentVerificationInvalidResponse =>
@@ -3210,4 +3206,92 @@ class AppLocalizationsUr extends AppLocalizations {
 
   @override
   String get purchaseNoExpiry => 'کوئی میعاد نہیں';
+
+  @override
+  String get payStatusConfirmingTitle => 'Confirming Your Payment';
+
+  @override
+  String get payStatusConfirmingMessage =>
+      'We are verifying your payment. Please wait while we confirm your transaction and update your Filmytell wallet.';
+
+  @override
+  String get payStatusPendingTitle => 'Payment Confirmation Pending';
+
+  @override
+  String get payStatusPendingMessage =>
+      'If the amount has been deducted from your bank account but is not reflected in your Filmytell wallet, please do not make another payment for the same recharge.\n\nWe are verifying your transaction and aim to resolve your payment issue within 24 hours. Once confirmed, the amount will be automatically credited to your wallet.\n\nThank you for your patience.';
+
+  @override
+  String get payStatusFailedTitle => 'Payment Unsuccessful';
+
+  @override
+  String get payStatusFailedMessage =>
+      'We couldn\'t complete your payment. If any amount has been deducted from your bank account, please check your recharge status before attempting another payment.\n\nOur payment verification system will review your transaction. We aim to resolve the issue within 24 hours.';
+
+  @override
+  String get payStatusCancelledTitle => 'Payment Cancelled';
+
+  @override
+  String get payStatusCancelledMessage =>
+      'Your payment was cancelled. If any amount has been deducted from your bank account, please check your recharge status before trying again.';
+
+  @override
+  String get payStatusSuccessTitle => 'Wallet Recharge Successful';
+
+  @override
+  String payStatusSuccessMessage(String amount) {
+    return 'Your payment has been successfully verified, and ₹$amount has been credited to your Filmytell wallet.';
+  }
+
+  @override
+  String get payStatusSuccessNoAmountMessage =>
+      'Your payment has been successfully verified, and the amount has been credited to your Filmytell wallet.';
+
+  @override
+  String get payStatusReviewTitle => 'Payment Under Review';
+
+  @override
+  String get payStatusReviewMessage =>
+      'Your transaction requires additional verification. Please do not make another payment for the same recharge. We aim to resolve your payment issue within 24 hours. You can check your recharge status or contact our support team using the transaction reference below.';
+
+  @override
+  String payStatusReference(String reference) {
+    return 'Transaction reference: $reference';
+  }
+
+  @override
+  String get payStatusCheckButton => 'Check Recharge Status';
+
+  @override
+  String get payStatusChecking => 'Checking recharge status…';
+
+  @override
+  String get payStatusClose => 'Close';
+
+  @override
+  String get payStatusDone => 'Done';
+
+  @override
+  String get payStatusContactSupport => 'Contact Support';
+
+  @override
+  String get payStatusRetryPayment => 'Retry Payment';
+
+  @override
+  String get walletPendingSectionTitle => 'Pending recharges';
+
+  @override
+  String get walletPendingConfirming => 'Confirming payment';
+
+  @override
+  String get walletPendingUnderReview => 'Under review';
+
+  @override
+  String get walletPendingNeedsSupport =>
+      'Unresolved for over 24 hours. Please contact support.';
+
+  @override
+  String walletPendingAmount(String amount) {
+    return '₹$amount';
+  }
 }

@@ -125,23 +125,34 @@ class ApiConstant {
   static String getLatestVersion = "${baseUrl}api/GetLatestVaersion";
   static String legalDocumentUrls = "${baseUrl}api/legal/document-urls";
 
-  static String addMoneyToWallet = "${baseUrl}add-amount";
-  static String createWalletOrder(double amount, int userId) {
+  /// Wallet recharge order. [amount] is in rupees; the backend returns the
+  /// order amount in paise. [operatingSystem] is `Android` or `WEB`.
+  static String createWalletOrder(
+    double amount,
+    int userId, {
+    String? operatingSystem,
+  }) {
     final normalizedAmount =
         amount == amount.truncateToDouble() ? amount.toInt() : amount;
-    return "${baseUrl}api/razorpay/create-order?amount=$normalizedAmount&customerId=$userId";
+    final query = <String, String>{
+      'amount': normalizedAmount.toString(),
+      'purpose': 'WALLET_RECHARGE',
+      'customerId': userId.toString(),
+      if (operatingSystem != null) 'operatingSystem': operatingSystem,
+    };
+    return "${baseUrl}api/razorpay/create-order?${Uri(queryParameters: query).query}";
   }
 
   static String verifyWalletPayment = "${baseUrl}api/razorpay/verify-payment";
 
-  static String createStripeCheckoutSession(double amount, int userId,
-      {String currency = 'USD'}) {
-    final normalizedAmount =
-        amount == amount.truncateToDouble() ? amount.toInt() : amount;
-    return "${baseUrl}api/stripe/create-checkout-session?amount=$normalizedAmount&customerId=$userId&currency=$currency";
-  }
+  /// GET: read the order's payment and wallet-credit state.
+  /// POST (same URL): ask the backend to reconcile the order with Razorpay
+  /// and credit it if captured. Recovery only, always the original order.
+  static String walletRechargeStatus(String orderId) =>
+      "${baseUrl}api/razorpay/recharge-status?${Uri(queryParameters: {
+            'orderId': orderId
+          }).query}";
 
-  static String verifyStripePayment = "${baseUrl}api/stripe/verify-payment";
   static String withdrawMoneyFromWallet(userId, amount, contentId) =>
       "${baseUrl}deduct?userId=$userId&amount=$amount&contentId=$contentId";
   static String getWalletBalanceByUserId(userId) =>

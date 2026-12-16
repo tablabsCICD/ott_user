@@ -3758,23 +3758,11 @@ abstract class AppLocalizations {
   /// **'Creating Razorpay order...'**
   String get payCreatingRazorpayOrder;
 
-  /// No description provided for @payCreatingStripeCheckoutSession.
-  ///
-  /// In en, this message translates to:
-  /// **'Creating Stripe checkout session...'**
-  String get payCreatingStripeCheckoutSession;
-
   /// No description provided for @payOpeningRazorpayCheckout.
   ///
   /// In en, this message translates to:
   /// **'Opening Razorpay checkout...'**
   String get payOpeningRazorpayCheckout;
-
-  /// No description provided for @payOpeningStripeCheckout.
-  ///
-  /// In en, this message translates to:
-  /// **'Opening Stripe checkout...'**
-  String get payOpeningStripeCheckout;
 
   /// No description provided for @payOpenCheckout.
   ///
@@ -4815,36 +4803,6 @@ abstract class AppLocalizations {
   /// **'Server error. Please try again later.'**
   String get msgServerErrorTryAgainLater;
 
-  /// No description provided for @sysPaymentStripeCheckoutUnsupportedPlatform.
-  ///
-  /// In en, this message translates to:
-  /// **'Stripe checkout is only available on web, Android, and iOS.'**
-  String get sysPaymentStripeCheckoutUnsupportedPlatform;
-
-  /// No description provided for @sysPaymentInvalidStripeCheckoutUrl.
-  ///
-  /// In en, this message translates to:
-  /// **'Invalid Stripe checkout URL returned from server.'**
-  String get sysPaymentInvalidStripeCheckoutUrl;
-
-  /// No description provided for @sysPaymentInvalidStripeCheckoutLink.
-  ///
-  /// In en, this message translates to:
-  /// **'Invalid Stripe checkout link.'**
-  String get sysPaymentInvalidStripeCheckoutLink;
-
-  /// No description provided for @sysPaymentUnableLaunchStripeCheckout.
-  ///
-  /// In en, this message translates to:
-  /// **'Unable to launch Stripe checkout.'**
-  String get sysPaymentUnableLaunchStripeCheckout;
-
-  /// No description provided for @sysPaymentStripeCheckoutError.
-  ///
-  /// In en, this message translates to:
-  /// **'Stripe checkout error.'**
-  String get sysPaymentStripeCheckoutError;
-
   /// No description provided for @sysPaymentVerifiedSuccessfully.
   ///
   /// In en, this message translates to:
@@ -4868,6 +4826,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'We could not confirm this payment automatically. If money was deducted, please contact support with reference {reference}. Please do not pay again for this recharge.'**
   String walletPaymentNeedsSupport(String reference);
+
+  /// Wallet recharge order creation failed with an HTTP error status.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallet recharge could not start: the server returned error {status} while creating the payment order. No money was deducted. Please try again later.'**
+  String walletOrderFailedHttp(String status);
+
+  /// No description provided for @walletOrderFailedNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallet recharge could not start because the server could not be reached. Check your internet connection and try again. No money was deducted.'**
+  String get walletOrderFailedNetwork;
+
+  /// No description provided for @walletOrderFailedInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallet recharge could not start because the server returned an invalid payment order. No money was deducted.'**
+  String get walletOrderFailedInvalid;
+
+  /// No description provided for @walletOrderFailedSignIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallet recharge could not start because your session has expired. Please sign in again. No money was deducted.'**
+  String get walletOrderFailedSignIn;
+
+  /// No description provided for @walletPreviousPaymentPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Your previous wallet payment is still being confirmed. Your wallet will be updated automatically, so you do not need to pay again. Please try a new recharge after it completes.'**
+  String get walletPreviousPaymentPending;
 
   /// No description provided for @sysPaymentVerificationInvalidResponse.
   ///
@@ -5727,6 +5715,156 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No expiry'**
   String get purchaseNoExpiry;
+
+  /// No description provided for @payStatusConfirmingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirming Your Payment'**
+  String get payStatusConfirmingTitle;
+
+  /// No description provided for @payStatusConfirmingMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'We are verifying your payment. Please wait while we confirm your transaction and update your Filmytell wallet.'**
+  String get payStatusConfirmingMessage;
+
+  /// No description provided for @payStatusPendingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Payment Confirmation Pending'**
+  String get payStatusPendingTitle;
+
+  /// No description provided for @payStatusPendingMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'If the amount has been deducted from your bank account but is not reflected in your Filmytell wallet, please do not make another payment for the same recharge.\n\nWe are verifying your transaction and aim to resolve your payment issue within 24 hours. Once confirmed, the amount will be automatically credited to your wallet.\n\nThank you for your patience.'**
+  String get payStatusPendingMessage;
+
+  /// No description provided for @payStatusFailedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Payment Unsuccessful'**
+  String get payStatusFailedTitle;
+
+  /// No description provided for @payStatusFailedMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'We couldn\'t complete your payment. If any amount has been deducted from your bank account, please check your recharge status before attempting another payment.\n\nOur payment verification system will review your transaction. We aim to resolve the issue within 24 hours.'**
+  String get payStatusFailedMessage;
+
+  /// No description provided for @payStatusCancelledTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Payment Cancelled'**
+  String get payStatusCancelledTitle;
+
+  /// No description provided for @payStatusCancelledMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Your payment was cancelled. If any amount has been deducted from your bank account, please check your recharge status before trying again.'**
+  String get payStatusCancelledMessage;
+
+  /// No description provided for @payStatusSuccessTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallet Recharge Successful'**
+  String get payStatusSuccessTitle;
+
+  /// No description provided for @payStatusSuccessMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Your payment has been successfully verified, and ₹{amount} has been credited to your Filmytell wallet.'**
+  String payStatusSuccessMessage(String amount);
+
+  /// No description provided for @payStatusSuccessNoAmountMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Your payment has been successfully verified, and the amount has been credited to your Filmytell wallet.'**
+  String get payStatusSuccessNoAmountMessage;
+
+  /// No description provided for @payStatusReviewTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Payment Under Review'**
+  String get payStatusReviewTitle;
+
+  /// No description provided for @payStatusReviewMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Your transaction requires additional verification. Please do not make another payment for the same recharge. We aim to resolve your payment issue within 24 hours. You can check your recharge status or contact our support team using the transaction reference below.'**
+  String get payStatusReviewMessage;
+
+  /// No description provided for @payStatusReference.
+  ///
+  /// In en, this message translates to:
+  /// **'Transaction reference: {reference}'**
+  String payStatusReference(String reference);
+
+  /// No description provided for @payStatusCheckButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Check Recharge Status'**
+  String get payStatusCheckButton;
+
+  /// No description provided for @payStatusChecking.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking recharge status…'**
+  String get payStatusChecking;
+
+  /// No description provided for @payStatusClose.
+  ///
+  /// In en, this message translates to:
+  /// **'Close'**
+  String get payStatusClose;
+
+  /// No description provided for @payStatusDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Done'**
+  String get payStatusDone;
+
+  /// No description provided for @payStatusContactSupport.
+  ///
+  /// In en, this message translates to:
+  /// **'Contact Support'**
+  String get payStatusContactSupport;
+
+  /// No description provided for @payStatusRetryPayment.
+  ///
+  /// In en, this message translates to:
+  /// **'Retry Payment'**
+  String get payStatusRetryPayment;
+
+  /// No description provided for @walletPendingSectionTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Pending recharges'**
+  String get walletPendingSectionTitle;
+
+  /// No description provided for @walletPendingConfirming.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirming payment'**
+  String get walletPendingConfirming;
+
+  /// No description provided for @walletPendingUnderReview.
+  ///
+  /// In en, this message translates to:
+  /// **'Under review'**
+  String get walletPendingUnderReview;
+
+  /// No description provided for @walletPendingNeedsSupport.
+  ///
+  /// In en, this message translates to:
+  /// **'Unresolved for over 24 hours. Please contact support.'**
+  String get walletPendingNeedsSupport;
+
+  /// No description provided for @walletPendingAmount.
+  ///
+  /// In en, this message translates to:
+  /// **'₹{amount}'**
+  String walletPendingAmount(String amount);
 }
 
 class _AppLocalizationsDelegate
