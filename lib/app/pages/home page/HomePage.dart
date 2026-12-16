@@ -2,7 +2,11 @@ import 'dart:async';
 import 'dart:developer';
 import 'dart:math' as math;
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:ott/app/widgets/content_type_chip.dart';
+import 'package:ott/app/core/network/api_error.dart';
+import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:ott/app/core/constant/image_constant.dart';
@@ -23,6 +27,7 @@ import 'package:ott/app/provider/dashboardProvider.dart';
 import 'package:ott/app/route/route_observer.dart';
 import 'package:ott/app/provider/wallet_provider.dart';
 import 'package:ott/app/widgets/continueWatchMovieCard.dart';
+import 'package:ott/app/widgets/continue_watching_banner.dart';
 import 'package:ott/app/widgets/customtextfield.dart';
 import 'package:ott/app/widgets/feature_tour.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
@@ -30,6 +35,7 @@ import 'package:ott/app/widgets/shimmer%20loader/home_shimmer.dart';
 import 'package:ott/app/widgets/shimmer%20loader/shimmer_loader.dart';
 import 'package:ott/app/widgets/show_toast.dart';
 import 'package:ott/data/models/content.dart';
+import 'package:ott/data/models/user.dart';
 import 'package:ott/data/models/response/get_dashboard_data.dart';
 import 'package:ott/l10n/app_localizations.dart';
 import 'package:provider/provider.dart';
@@ -41,8 +47,10 @@ import 'package:ott/app/widgets/tv/tv_design.dart';
 import 'package:ott/app/widgets/ott_tv_app_shell.dart';
 import 'package:ott/app/widgets/filmytell_poster_image.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
-import 'package:geolocator/geolocator.dart';
+import 'package:ott/app/widgets/edit_address_dialog.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:ott/app/core/services/gifted_content_info_service.dart';
 import '../../core/services/referral_service.dart';
 import '../../core/services/staged_registration_service.dart';
 import '../../widgets/month_year_picker_dialog.dart';
@@ -86,10 +94,9 @@ class _HomePageState extends State<HomePage>
   final Map<int, List<Content>> _rowItems = {};
   final Map<int, GlobalKey> _rowKeys = {};
   final ScrollController _verticalController = ScrollController();
+
+  /// Android TV continue-watching row (the banner is used elsewhere).
   final ScrollController _continueWatchController = ScrollController();
-  final ValueNotifier<int?> _continueWatchActiveIndex = ValueNotifier<int?>(0);
-  int _continueWatchItemCount = 0;
-  List<Content> _continueWatchItems = const <Content>[];
   bool _continueWatchListenerAttached = false;
   final GlobalKey _continueWatchKey = GlobalKey();
   bool _visibleUpdateScheduled = false;
@@ -105,8 +112,10 @@ class _HomePageState extends State<HomePage>
     selectedType = widget.initialSelectedType;
 
     _verticalController.addListener(_updateVisibleRows);
-    _connectivitySubscription =
-        Connectivity().onConnectivityChanged.listen(_setConnectionStatus);
+    try {
+      _connectivitySubscription =
+          Connectivity().onConnectivityChanged.listen(_setConnectionStatus);
+    } catch (_) {}
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!_dataLoaded) {
@@ -119,12 +128,28 @@ class _HomePageState extends State<HomePage>
     });
   }
 
+  void _resetRowState() {
+    _clearHomeAutoPlay('category changed');
+    for (final controller in _rowControllers.values) {
+      controller.dispose();
+    }
+    for (final notifier in _rowActiveIndexes.values) {
+      notifier.dispose();
+    }
+    _rowControllers.clear();
+    _rowActiveIndexes.clear();
+    _rowItemCounts.clear();
+    _rowItems.clear();
+    _rowKeys.clear();
+  }
+
   @override
   void didUpdateWidget(covariant HomePage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.initialSelectedType != widget.initialSelectedType &&
         selectedType != widget.initialSelectedType) {
       selectedType = widget.initialSelectedType;
+      _resetRowState();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
           unawaited(_initializeData());
@@ -186,9 +211,8 @@ class _HomePageState extends State<HomePage>
     _rowKeys.clear();
 
     _verticalController.dispose();
-    _pageController.dispose();
     _continueWatchController.dispose();
-    _continueWatchActiveIndex.dispose();
+    _pageController.dispose();
     _connectivitySubscription?.cancel();
     super.dispose();
   }
@@ -217,12 +241,13 @@ class _HomePageState extends State<HomePage>
       await _updateConnectionStatus();
       await _fetchUserData();
     } catch (e) {
-      log('Error initializing home data: $e');
+      log('HomePage initialization warning: $e');
     } finally {
       if (mounted) {
         setState(() {
           isLoading = false;
         });
+        // The staged profile pop-ups are not shown on TV.
         if (!ResponsiveWidget.isTv(context)) {
           confirmDetails(context);
         }
@@ -231,8 +256,16 @@ class _HomePageState extends State<HomePage>
   }
 
   Future<void> _updateConnectionStatus() async {
-    final connectivityResults = await Connectivity().checkConnectivity();
-    _setConnectionStatus(connectivityResults);
+    try {
+      final connectivityResults =
+          await Connectivity().checkConnectivity().timeout(
+                const Duration(milliseconds: 500),
+                onTimeout: () => [ConnectivityResult.wifi],
+              );
+      _setConnectionStatus(connectivityResults);
+    } catch (e) {
+      _setConnectionStatus([ConnectivityResult.wifi]);
+    }
   }
 
   void _setConnectionStatus(List<ConnectivityResult> connectivityResults) {
@@ -270,8 +303,7 @@ class _HomePageState extends State<HomePage>
   }
 
   void confirmDetails(BuildContext context) {
-    final userProvider =
-        Provider.of<UserProvider>(context, listen: false);
+    final userProvider = Provider.of<UserProvider>(context, listen: false);
     final user = userProvider.userObject;
 
     final stagedService = StagedRegistrationService.instance;
@@ -292,7 +324,7 @@ class _HomePageState extends State<HomePage>
         stage2ProfilePopUp(context);
         break;
       case StagedRegistrationStep.location:
-        userLocationPopUp(context);
+        _startLocationStep(context);
         break;
       case StagedRegistrationStep.none:
         break;
@@ -354,16 +386,18 @@ class _HomePageState extends State<HomePage>
     if (realItemCount <= 0) return null;
 
     final viewStart = controller.offset;
+    final extent = MovieCard.cardExtentFor(context);
+    final cardW = MovieCard.cardWidthFor(context);
     final viewEnd = viewStart + viewport;
     final firstCandidate = math.max(
       0,
-      (viewStart / MovieCard.itemExtent).floor(),
+      (viewStart / extent).floor(),
     );
     final lastCandidate = math.min(
       realItemCount - 1,
       math.max(
         firstCandidate,
-        ((viewEnd - 0.001) / MovieCard.itemExtent).floor(),
+        ((viewEnd - 0.001) / extent).floor(),
       ),
     );
     final isAtEnd =
@@ -375,18 +409,17 @@ class _HomePageState extends State<HomePage>
     for (int candidate = firstCandidate;
         candidate <= lastCandidate;
         candidate++) {
-      final overlap = _visibleOverlap(viewStart, viewEnd, candidate);
+      final overlap = _visibleOverlap(viewStart, viewEnd, candidate, extent);
       if (overlap <= 0) continue;
 
       final hasTrailer = items != null &&
           candidate < items.length &&
-          (items[candidate].trailerUrl?.trim().isNotEmpty ?? false);
+          items[candidate].hasValidTrailer;
       if (!hasTrailer) {
         continue;
       }
 
-      final visibility =
-          (overlap / MovieCard.itemWidth).clamp(0.0, 1.0).toDouble();
+      final visibility = (overlap / cardW).clamp(0.0, 1.0).toDouble();
       _logHomeAutoPlay(
         'Visibility Percentage index=$candidate '
         '${(visibility * 100).toStringAsFixed(0)}%',
@@ -406,9 +439,9 @@ class _HomePageState extends State<HomePage>
     if (bestIndex == null && isAtEnd) {
       final lastPlayableIndex = _lastPlayableIndex(items);
       if (lastPlayableIndex != null) {
-        final overlap = _visibleOverlap(viewStart, viewEnd, lastPlayableIndex);
-        final visibility =
-            (overlap / MovieCard.itemWidth).clamp(0.0, 1.0).toDouble();
+        final overlap =
+            _visibleOverlap(viewStart, viewEnd, lastPlayableIndex, extent);
+        final visibility = (overlap / cardW).clamp(0.0, 1.0).toDouble();
         _logHomeAutoPlay(
           'End-of-list visibility index=$lastPlayableIndex '
           '${(visibility * 100).toStringAsFixed(0)}%',
@@ -425,16 +458,18 @@ class _HomePageState extends State<HomePage>
   int? _lastPlayableIndex(List<Content>? items) {
     if (items == null || items.isEmpty) return null;
     for (int index = items.length - 1; index >= 0; index--) {
-      if (items[index].trailerUrl?.trim().isNotEmpty ?? false) {
+      if (items[index].hasValidTrailer) {
         return index;
       }
     }
     return null;
   }
 
-  double _visibleOverlap(double viewStart, double viewEnd, int index) {
-    final itemStart = index * MovieCard.itemExtent;
-    final itemEnd = itemStart + MovieCard.itemExtent;
+  double _visibleOverlap(double viewStart, double viewEnd, int index,
+      [double? extent]) {
+    final itemExtent = extent ?? MovieCard.cardExtentFor(context);
+    final itemStart = index * itemExtent;
+    final itemEnd = itemStart + itemExtent;
     final overlap = math.min(viewEnd, itemEnd) - math.max(viewStart, itemStart);
     return overlap <= 0 ? 0 : overlap;
   }
@@ -544,6 +579,7 @@ class _HomePageState extends State<HomePage>
     var selectedThemeData = themeProvider.getTheme;
 
     return Scaffold(
+      backgroundColor: selectedThemeData.scaffoldBackgroundColor,
       body: isLoading
           ? HomeShimmer()
           : CustomScrollView(
@@ -552,351 +588,381 @@ class _HomePageState extends State<HomePage>
                 _buildSliverAppBar(context, selectedThemeData),
                 SliverToBoxAdapter(
                   child: LayoutBuilder(builder: (context, constraints) {
-                  // On TV the existing cards are scaled down uniformly (same
-                  // design and aspect ratio); null on mobile/tablet/web.
-                  final tvScale = ResponsiveWidget.isAndroidTv(context)
-                      ? TvCardScale.forRow(
-                          constraints.maxWidth - 16, MovieCard.itemExtent)
-                      : null;
-                  return Padding(
-                    padding: const EdgeInsets.all(8.0),
-                    child: Consumer<DashboardProvider>(
-                        builder: (context, dashboardProvider, child) {
-                      final showContentLoader = dashboardProvider.isLoading &&
-                          (ContentType.isMovieLike(selectedType) ||
-                              ContentType.isSeries(selectedType));
+                    // On TV the existing cards are scaled down uniformly (same
+                    // design and aspect ratio); null on mobile/tablet/web.
+                    final tvScale = ResponsiveWidget.isAndroidTv(context)
+                        ? TvCardScale.forRow(
+                            constraints.maxWidth - 16, MovieCard.itemExtent)
+                        : null;
+                    return Consumer<DashboardProvider>(
+                      builder: (context, dashboardProvider, child) {
+                        final showContentLoader = dashboardProvider.isLoading &&
+                            (ContentType.isMovieLike(selectedType) ||
+                                ContentType.isSeries(selectedType));
+                        final showHero =
+                            ResponsiveWidget.isTabletOrTv(context) &&
+                                selectedType != 'MINI SERIES' &&
+                                selectedType != 'MADIOO';
+                        final continueWatching = selectedType ==
+                                    'MINI SERIES' ||
+                                selectedType == 'MADIOO'
+                            ? const SizedBox.shrink()
+                            : _isOffline
+                                ? _continueWatchShimmerWidget()
+                                : continueWatchWidget(
+                                    continueWatchList:
+                                        dashboardProvider.continueWatchedMovies,
+                                    tvScale: tvScale,
+                                  );
 
-                      return Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          SizedBox(
-                            height: 5,
-                          ),
-                          if (ResponsiveWidget.isTabletOrTv(context) &&
-                              selectedType != 'MINI SERIES' &&
-                              selectedType != 'MADIOO')
-                            _buildTvHeroSlider(
-                              context,
-                              selectedThemeData,
-                              dashboardProvider,
+                        if (tvScale != null) {
+                          // Android TV: hero banner, type chips, continue
+                          // watching, then the remote-navigable rows.
+                          return Padding(
+                            padding: const EdgeInsets.all(8.0),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const SizedBox(height: 5),
+                                if (showHero)
+                                  _buildTvHeroSlider(
+                                    context,
+                                    selectedThemeData,
+                                    dashboardProvider,
+                                  ),
+                                if (!widget.lockContentType)
+                                  SingleChildScrollView(
+                                    scrollDirection: Axis.horizontal,
+                                    child: _buildFilterButtons(
+                                        context, dashboardProvider),
+                                  ),
+                                const SizedBox(height: 6),
+                                showContentLoader
+                                    ? _buildDashboardSectionLoader(
+                                        context,
+                                        selectedThemeData,
+                                      )
+                                    : Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          continueWatching,
+                                          ..._buildDashboardContent(
+                                            context,
+                                            selectedThemeData,
+                                            dashboardProvider,
+                                            tvScale,
+                                          ),
+                                        ],
+                                      ),
+                              ],
                             ),
-                          if (!widget.lockContentType)
-                            SingleChildScrollView(
-                              scrollDirection: Axis.horizontal,
-                              child: _buildFilterButtons(
-                                  context, dashboardProvider),
-                            ),
-                          SizedBox(
-                            height: tvScale != null ? 6 : 20,
-                          ),
-                          showContentLoader
-                              ? _buildDashboardSectionLoader(
-                                  context,
-                                  selectedThemeData,
-                                )
-                              : Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    selectedType == 'MINI SERIES' ||
-                                            selectedType == 'MADIOO'
-                                        ? SizedBox.shrink()
-                                        : _isOffline
-                                            ? _continueWatchShimmerWidget()
-                                            : continueWatchWidget(
-                                                continueWatchList:
-                                                    dashboardProvider
-                                                        .continueWatchedMovies,
-                                                tvScale: tvScale),
-                                    selectedType == 'MINI SERIES'
-                                        ? ShortsLibraryPage(
-                                            useParentScroll: true)
-                                        : selectedType == 'MADIOO'
-                                            ? MadiooPage(useParentScroll: true)
-                                            : ListView.builder(
-                                                shrinkWrap: true,
-                                                physics:
-                                                    NeverScrollableScrollPhysics(),
-                                                padding: EdgeInsets.zero,
-                                                scrollDirection: Axis.vertical,
-                                                itemCount: dashboardProvider
-                                                    .dashboardData.length,
-                                                itemBuilder: (context, index) {
-                                                  DashboardData dashboardData =
-                                                      dashboardProvider
-                                                          .dashboardData[index];
+                          );
+                        }
 
-                                                  _rowControllers.putIfAbsent(
-                                                      index,
-                                                      () => ScrollController());
-                                                  _rowActiveIndexes.putIfAbsent(
-                                                      index,
-                                                      () => ValueNotifier<int?>(
-                                                          null));
-                                                  _rowItemCounts[index] =
-                                                      dashboardData
-                                                              .movies?.length ??
-                                                          0;
-                                                  _rowItems[index] =
-                                                      dashboardData.movies ??
-                                                          const <Content>[];
-                                                  _scheduleVisibleUpdate();
-                                                  _rowKeys.putIfAbsent(
-                                                      index, () => GlobalKey());
-
-                                                  final controller =
-                                                      _rowControllers[index]!;
-                                                  final activeIndex =
-                                                      _rowActiveIndexes[index]!;
-                                                  final rowKey =
-                                                      _rowKeys[index]!;
-                                                  final rowIndex = index;
-
-                                                  // Attach listener only once.
-                                                  if (!controller
-                                                      .hasListeners) {
-                                                    controller.addListener(() {
-                                                      _scheduleVisibleUpdate();
-
-                                                      if (controller.position
-                                                              .pixels >=
-                                                          controller.position
-                                                                  .maxScrollExtent -
-                                                              200) {
-                                                        if (_userId != null) {
-                                                          dashboardProvider
-                                                              .loadMoreRowData(
-                                                                  dashboardData,
-                                                                  selectedType,
-                                                                  _userId!)
-                                                              .whenComplete(
-                                                                  _scheduleVisibleUpdate);
-                                                        }
-                                                      }
-                                                    });
-                                                  }
-
-                                                  return KeyedSubtree(
-                                                    key: rowKey,
-                                                    child: Column(
-                                                      crossAxisAlignment:
-                                                          CrossAxisAlignment
-                                                              .start,
-                                                      children: [
-                                                        (dashboardData.movies ==
-                                                                    null ||
-                                                                dashboardData
-                                                                    .movies!
-                                                                    .isEmpty)
-                                                            ? SizedBox.shrink()
-                                                            : tvScale != null
-                                                                // TV: plain title; "see all" is the
-                                                                // last tile of the row instead.
-                                                                ? TvSectionHeader(
-                                                                    "${dashboardData.language} - ${dashboardData.category}",
-                                                                  )
-                                                                : OttTvFocus(
-                                                                onTap: () {
-                                                                  Navigator
-                                                                      .push(
-                                                                    context,
-                                                                    MaterialPageRoute(
-                                                                      builder:
-                                                                          (_) =>
-                                                                              CategoryContentPage(
-                                                                        categoryTitle:
-                                                                            "${dashboardData.language} - ${dashboardData.category}",
-                                                                        contents:
-                                                                            dashboardData.movies ??
-                                                                                [],
-                                                                      ),
-                                                                    ),
-                                                                  );
-                                                                },
-                                                                borderRadius: 8,
-                                                                scale: 1.01,
-                                                                semanticLabel:
-                                                                    "See all ${dashboardData.language} ${dashboardData.category}",
-                                                                child: InkWell(
-                                                                  splashColor:
-                                                                      Colors
-                                                                          .transparent,
-                                                                  onTap: () {
-                                                                    Navigator
-                                                                        .push(
-                                                                      context,
-                                                                      MaterialPageRoute(
-                                                                        builder:
-                                                                            (_) =>
-                                                                                CategoryContentPage(
-                                                                          categoryTitle:
-                                                                              "${dashboardData.language} - ${dashboardData.category}",
-                                                                          contents:
-                                                                              dashboardData.movies ?? [],
-                                                                        ),
-                                                                      ),
-                                                                    );
-                                                                  },
-                                                                  child:
-                                                                      Padding(
-                                                                    padding:
-                                                                        const EdgeInsets
-                                                                            .symmetric(
-                                                                      horizontal:
-                                                                          4,
-                                                                      vertical:
-                                                                          4,
-                                                                    ),
-                                                                    child: Row(
-                                                                      children: [
-                                                                        Expanded(
-                                                                          child:
-                                                                              Text(
-                                                                            "${dashboardData.language} - ${dashboardData.category}",
-                                                                            overflow:
-                                                                                TextOverflow.ellipsis,
-                                                                            style:
-                                                                                GoogleFonts.inter(
-                                                                              fontSize: ResponsiveWidget.isMobile(context)
-                                                                                  ? 18
-                                                                                  : ResponsiveWidget.isAndroidTv(context)
-                                                                                      ? 16
-                                                                                      : 20,
-                                                                              fontWeight: FontWeight.bold,
-                                                                              color: selectedThemeData.canvasColor,
-                                                                            ),
-                                                                          ),
-                                                                        ),
-                                                                        Icon(
-                                                                          Icons
-                                                                              .arrow_forward_ios,
-                                                                          size:
-                                                                              18,
-                                                                          color:
-                                                                              selectedThemeData.primaryColor,
-                                                                        ),
-                                                                        SizedBox(
-                                                                          width:
-                                                                              3,
-                                                                        )
-                                                                      ],
-                                                                    ),
-                                                                  ),
-                                                                ),
-                                                              ),
-                                                        (dashboardData.movies ==
-                                                                    null ||
-                                                                dashboardData
-                                                                    .movies!
-                                                                    .isEmpty)
-                                                            ? SizedBox.shrink()
-                                                            : SizedBox(
-                                                                height: tvScale
-                                                                        ?.size(270) ??
-                                                                    270,
-                                                                child: ListView
-                                                                    .builder(
-                                                                  controller:
-                                                                      controller,
-                                                                  scrollDirection:
-                                                                      Axis.horizontal,
-                                                                  //padding: EdgeInsets.zero,
-                                                                  itemCount: dashboardData
-                                                                          .movies!
-                                                                          .length +
-                                                                      (dashboardData
-                                                                              .isRowLoading
-                                                                          ? 1
-                                                                          : 0) +
-                                                                      (tvScale != null ? 1 : 0),
-                                                                  itemBuilder:
-                                                                      (context,
-                                                                          i) {
-                                                                    // TV: trailing "View all" tile.
-                                                                    if (tvScale != null &&
-                                                                        i ==
-                                                                            dashboardData.movies!.length +
-                                                                                (dashboardData.isRowLoading ? 1 : 0)) {
-                                                                      return tvScale.wrap(
-                                                                        baseWidth: MovieCard.itemExtent,
-                                                                        baseHeight: 270,
-                                                                        child: _TvViewAllTile(
-                                                                          onTap: () => _openCategory(dashboardData),
-                                                                        ),
-                                                                      );
-                                                                    }
-                                                                    if (i <
-                                                                        dashboardData
-                                                                            .movies!
-                                                                            .length) {
-                                                                      final card = MovieCard(
-                                                                          movie: dashboardData.movies![
-                                                                              i],
-                                                                          index:
-                                                                              i,
-                                                                          isShortFilmTab: ContentType.normalize(selectedType) ==
-                                                                              ContentType
-                                                                                  .shortFilm,
-                                                                          // On TV the trailer preview follows the remote focus instead of scroll visibility.
-                                                                          activeIndexListenable: tvScale == null
-                                                                              ? activeIndex
-                                                                              : null);
-                                                                      return tvScale == null
-                                                                          ? card
-                                                                          : tvScale.wrap(
-                                                                              baseWidth: MovieCard.itemExtent,
-                                                                              baseHeight: 270,
-                                                                              child: card,
-                                                                            );
-                                                                    } else if (dashboardData
-                                                                        .isRowLoading) {
-                                                                      return Padding(
-                                                                        padding: const EdgeInsets
-                                                                            .all(
-                                                                            12),
-                                                                        child:
-                                                                            SizedBox(
-                                                                          width:
-                                                                              40,
-                                                                          height:
-                                                                              40,
-                                                                          child:
-                                                                              CircularProgressIndicator(strokeWidth: 2),
-                                                                        ),
-                                                                      );
-                                                                    } else {
-                                                                      return const SizedBox
-                                                                          .shrink();
-                                                                    }
-                                                                  },
-                                                                ),
-                                                              ),
-                                                        (dashboardData.movies ==
-                                                                    null ||
-                                                                dashboardData
-                                                                    .movies!
-                                                                    .isEmpty)
-                                                            ? SizedBox.shrink()
-                                                            : SizedBox(
-                                                                height: tvScale !=
-                                                                        null
-                                                                    ? 8
-                                                                    : 20),
-                                                      ],
-                                                    ),
-                                                  );
-                                                },
-                                              ),
-                                  ],
+                        return Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (!widget.lockContentType)
+                              Container(
+                                color:
+                                    selectedThemeData.scaffoldBackgroundColor,
+                                width: double.infinity,
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 8.0),
+                                child: SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 10.0),
+                                  child: _buildFilterButtons(
+                                      context, dashboardProvider),
                                 ),
-                        ],
-                      );
-                    }),
-                  );
-                }),
+                              ),
+                            const SizedBox(height: 6),
+                            continueWatching,
+                            Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 10.0),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  if (showHero)
+                                    _buildTvHeroSlider(
+                                      context,
+                                      selectedThemeData,
+                                      dashboardProvider,
+                                    ),
+                                  const SizedBox(height: 8),
+                                  showContentLoader
+                                      ? _buildDashboardSectionLoader(
+                                          context,
+                                          selectedThemeData,
+                                        )
+                                      : Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: _buildDashboardContent(
+                                            context,
+                                            selectedThemeData,
+                                            dashboardProvider,
+                                            null,
+                                          ),
+                                        ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    );
+                  }),
                 ),
               ],
             ),
+    );
+  }
+
+  /// Dashboard body under the type chips: shorts/Madioo tabs, API error
+  /// states (full-page retry, or a compact retry row above loaded rows),
+  /// the "no content in your languages" state, or the category rows.
+  List<Widget> _buildDashboardContent(
+    BuildContext context,
+    ThemeData selectedThemeData,
+    DashboardProvider dashboardProvider,
+    TvCardScale? tvScale,
+  ) {
+    final failure = _dashboardFailure(dashboardProvider);
+    final allRowsEmpty = _allDashboardRowsEmpty(dashboardProvider);
+
+    final Widget body;
+    if (selectedType == 'MINI SERIES') {
+      body = ShortsLibraryPage(useParentScroll: true);
+    } else if (selectedType == 'MADIOO') {
+      body = MadiooPage(useParentScroll: true);
+    } else if (failure != null && allRowsEmpty) {
+      body = Padding(
+        padding: const EdgeInsets.symmetric(vertical: 32),
+        child: ApiErrorView(
+          failure: failure,
+          onRetry: dashboardProvider.retryDashboard,
+        ),
+      );
+    } else if (_hasNoDashboardContent(dashboardProvider)) {
+      body = _buildNoLanguageContent(context, selectedThemeData);
+    } else {
+      body = ListView.builder(
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        padding: EdgeInsets.zero,
+        scrollDirection: Axis.vertical,
+        itemCount: dashboardProvider.dashboardData.length,
+        itemBuilder: (context, index) => _buildDashboardRow(
+          context,
+          selectedThemeData,
+          dashboardProvider,
+          index,
+          tvScale,
+        ),
+      );
+    }
+
+    return [
+      if (failure != null && !allRowsEmpty)
+        // Failed refresh: keep rows.
+        ApiErrorView(
+          failure: failure,
+          onRetry: dashboardProvider.retryDashboard,
+          compact: true,
+        ),
+      body,
+    ];
+  }
+
+  /// One category row: title (TV: plain header, the row ends with a "View
+  /// all" tile; elsewhere a focusable "See all" header) and the horizontal
+  /// list of cards with lazy loading of further pages.
+  Widget _buildDashboardRow(
+    BuildContext context,
+    ThemeData selectedThemeData,
+    DashboardProvider dashboardProvider,
+    int index,
+    TvCardScale? tvScale,
+  ) {
+    DashboardData dashboardData = dashboardProvider.dashboardData[index];
+
+    _rowControllers.putIfAbsent(index, () => ScrollController());
+    _rowActiveIndexes.putIfAbsent(index, () => ValueNotifier<int?>(null));
+    _rowItemCounts[index] = dashboardData.movies?.length ?? 0;
+    _rowItems[index] = dashboardData.movies ?? const <Content>[];
+    _scheduleVisibleUpdate();
+    _rowKeys.putIfAbsent(index, () => GlobalKey());
+
+    final controller = _rowControllers[index]!;
+    final activeIndex = _rowActiveIndexes[index]!;
+    final rowKey = _rowKeys[index]!;
+
+    // Attach listener only once.
+    if (!controller.hasListeners) {
+      controller.addListener(() {
+        _scheduleVisibleUpdate();
+
+        if (controller.position.pixels >=
+            controller.position.maxScrollExtent - 200) {
+          if (_userId != null) {
+            dashboardProvider
+                .loadMoreRowData(dashboardData, selectedType, _userId!)
+                .whenComplete(_scheduleVisibleUpdate);
+          }
+        }
+      });
+    }
+
+    final movies = dashboardData.movies;
+    if (movies == null || movies.isEmpty) {
+      return KeyedSubtree(key: rowKey, child: const SizedBox.shrink());
+    }
+
+    final rowTitle = "${dashboardData.language} - ${dashboardData.category}";
+    final lang = AppLocalizations.of(context)!;
+    final isShortFilmTab =
+        ContentType.normalize(selectedType) == ContentType.shortFilm;
+    final isGiftedRow =
+        GiftedContentInfoService.isGiftedCategory(dashboardData.category);
+
+    Widget buildCard(Content rowMovie, int i) {
+      // On TV the trailer preview follows the remote focus instead of
+      // scroll visibility.
+      final activeListenable = tvScale == null ? activeIndex : null;
+      if (isGiftedRow) {
+        // "Gifted To You": GIFTED badge + gift dates when available.
+        return ValueListenableBuilder<Map<int, GiftedContentInfo>>(
+          valueListenable: GiftedContentInfoService.instance.infoByContentId,
+          builder: (context, giftInfo, _) => MovieCard(
+            movie: rowMovie,
+            index: i,
+            isShortFilmTab: isShortFilmTab,
+            activeIndexListenable: activeListenable,
+            isGifted: true,
+            giftInfo: giftInfo[rowMovie.id],
+          ),
+        );
+      }
+      return MovieCard(
+        movie: rowMovie,
+        index: i,
+        isShortFilmTab: isShortFilmTab,
+        activeIndexListenable: activeListenable,
+      );
+    }
+
+    final header = tvScale != null
+        // TV: plain title; "see all" is the last tile of the row instead.
+        ? TvSectionHeader(rowTitle)
+        : OttTvFocus(
+            onTap: () => _openCategory(dashboardData),
+            borderRadius: 8,
+            scale: 1.01,
+            semanticLabel: "${lang.homeSeeAll} $rowTitle",
+            child: InkWell(
+              splashColor: Colors.transparent,
+              onTap: () => _openCategory(dashboardData),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 4.0, vertical: 8.0),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        rowTitle,
+                        overflow: TextOverflow.ellipsis,
+                        style: GoogleFonts.inter(
+                          fontSize:
+                              ResponsiveWidget.isMobile(context) ? 18 : 20,
+                          fontWeight: FontWeight.bold,
+                          color: selectedThemeData.canvasColor,
+                        ),
+                      ),
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          lang.homeSeeAll,
+                          style: GoogleFonts.inter(
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                            color: const Color(0xFFE50914),
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        const Icon(
+                          Icons.arrow_forward_ios_rounded,
+                          size: 12,
+                          color: Color(0xFFE50914),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+
+    final loadingCount = dashboardData.isRowLoading ? 1 : 0;
+
+    return KeyedSubtree(
+      key: rowKey,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          header,
+          SizedBox(
+            height: tvScale?.size(270) ?? MovieCard.standardHeight,
+            child: ListView.builder(
+              controller: controller,
+              scrollDirection: Axis.horizontal,
+              itemCount:
+                  movies.length + loadingCount + (tvScale != null ? 1 : 0),
+              itemBuilder: (context, i) {
+                // TV: trailing "View all" tile.
+                if (tvScale != null && i == movies.length + loadingCount) {
+                  return tvScale.wrap(
+                    baseWidth: MovieCard.itemExtent,
+                    baseHeight: 270,
+                    child: _TvViewAllTile(
+                      onTap: () => _openCategory(dashboardData),
+                    ),
+                  );
+                }
+                if (i < movies.length) {
+                  final card = buildCard(movies[i], i);
+                  return tvScale == null
+                      ? card
+                      : tvScale.wrap(
+                          baseWidth: MovieCard.itemExtent,
+                          baseHeight: 270,
+                          child: card,
+                        );
+                } else if (dashboardData.isRowLoading) {
+                  return const Padding(
+                    padding: EdgeInsets.all(12),
+                    child: SizedBox(
+                      width: 40,
+                      height: 40,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  );
+                } else {
+                  return const SizedBox.shrink();
+                }
+              },
+            ),
+          ),
+          SizedBox(height: tvScale != null ? 8 : 20),
+        ],
+      ),
     );
   }
 
@@ -905,10 +971,12 @@ class _HomePageState extends State<HomePage>
     ThemeData theme,
     DashboardProvider dashboardProvider,
   ) {
+    final normalizedSelectedType = selectedType.trim().toUpperCase();
     final heroItems = dashboardProvider.dashboardData
         .expand((row) => row.movies ?? const <Content>[])
         .where((item) =>
             item.id != null &&
+            (item.type?.trim().toUpperCase() == normalizedSelectedType) &&
             (item.posterUrlList?.isNotEmpty ?? false) &&
             (item.title?.trim().isNotEmpty ?? false))
         .toList();
@@ -924,8 +992,8 @@ class _HomePageState extends State<HomePage>
         : ResponsiveWidget.isTv(context)
             ? 380.0
             : ResponsiveWidget.isDesktop(context)
-            ? 520.0
-            : 410.0;
+                ? 520.0
+                : 410.0;
     final horizontalMargin = isTv
         ? 8.0
         : ResponsiveWidget.isDesktop(context)
@@ -1278,7 +1346,9 @@ class _HomePageState extends State<HomePage>
                         borderRadius: BorderRadius.circular(4),
                       ),
                       child: Text(
-                        '#${index + 1} TRENDING',
+                        AppLocalizations.of(context)!
+                            .homeTrendingRank(index + 1)
+                            .toUpperCase(),
                         style: const TextStyle(
                           color: Colors.white,
                           fontWeight: FontWeight.w800,
@@ -1330,9 +1400,11 @@ class _HomePageState extends State<HomePage>
                       spacing: 8,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        _tvBannerPill(Icons.play_arrow_rounded, 'Watch Now',
+                        _tvBannerPill(Icons.play_arrow_rounded,
+                            AppLocalizations.of(context)!.watchNow,
                             filled: true),
-                        _tvBannerPill(Icons.movie_filter_rounded, 'Trailer',
+                        _tvBannerPill(Icons.movie_filter_rounded,
+                            AppLocalizations.of(context)!.homeTrailer,
                             filled: false),
                       ],
                     ),
@@ -1422,7 +1494,9 @@ class _HomePageState extends State<HomePage>
       if (formatReleaseDate(item.releaseDate).isNotEmpty)
         formatReleaseDate(item.releaseDate),
       if (genres != null && genres.isNotEmpty) genres,
-      if (item.ratings != null) '${item.ratings!.toStringAsFixed(0)} star',
+      if (item.ratings != null)
+        AppLocalizations.of(context)!
+            .homeStarRating(item.ratings!.toStringAsFixed(0)),
     ].join('  -  ');
     final isTv = ResponsiveWidget.isAndroidTv(context);
     final buttonHeight = isTv ? 38.0 : 48.0;
@@ -1440,7 +1514,7 @@ class _HomePageState extends State<HomePage>
             borderRadius: BorderRadius.circular(999),
           ),
           child: Text(
-            '#${index + 1} Trending',
+            AppLocalizations.of(context)!.homeTrendingRank(index + 1),
             style: TextStyle(
               color: Colors.white,
               fontWeight: FontWeight.w800,
@@ -1504,8 +1578,8 @@ class _HomePageState extends State<HomePage>
               ),
               onPressed: () => _openContentDetails(item),
               icon: const Icon(Icons.play_arrow_rounded),
-              label: const Text(
-                'Watch Now',
+              label: Text(
+                AppLocalizations.of(context)!.watchNow,
                 style: TextStyle(fontWeight: FontWeight.w800),
               ),
             ),
@@ -1521,8 +1595,8 @@ class _HomePageState extends State<HomePage>
               ),
               onPressed: () => _openContentDetails(item),
               icon: const Icon(Icons.movie_filter_rounded),
-              label: const Text(
-                'Trailer',
+              label: Text(
+                AppLocalizations.of(context)!.homeTrailer,
                 style: TextStyle(fontWeight: FontWeight.w800),
               ),
             ),
@@ -1561,47 +1635,41 @@ class _HomePageState extends State<HomePage>
     if (items.isEmpty) {
       return const SizedBox.shrink();
     }
-    var theme = Theme.of(context);
 
-    _continueWatchItemCount = items.length;
-    _continueWatchItems = items;
-    if (!_continueWatchListenerAttached) {
-      _continueWatchListenerAttached = true;
-      _continueWatchController.addListener(() {
-        _scheduleVisibleUpdate();
-      });
+    if (tvScale == null) {
+      // Mobile/tablet/web: full-width continue-watching banner.
+      return KeyedSubtree(
+        key: _continueWatchKey,
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 20.0),
+          child: ContinueWatchingBanner(
+            items: items,
+            selectedType: selectedType,
+            onPlaybackFinished: () {
+              if (mounted) {
+                setState(() {});
+              }
+            },
+          ),
+        ),
+      );
     }
 
-    _scheduleVisibleUpdate();
+    // Android TV: a remote-navigable row of continue-watching cards (the
+    // swipeable banner is touch-only).
+    if (!_continueWatchListenerAttached) {
+      _continueWatchListenerAttached = true;
+      _continueWatchController.addListener(_scheduleVisibleUpdate);
+    }
 
     return KeyedSubtree(
       key: _continueWatchKey,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Label
-          if (tvScale != null)
-            const TvSectionHeader("Continue Watching")
-          else
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 0, vertical: 2),
-            child: Text(
-              "Continue Watching",
-              style: GoogleFonts.inter(
-                fontSize: ResponsiveWidget.isMobile(context)
-                                                                                  ? 18
-                                                                                  : ResponsiveWidget.isAndroidTv(context)
-                                                                                      ? 16
-                                                                                      : 20,
-                fontWeight: FontWeight.bold,
-                color: theme.canvasColor,
-              ),
-            ),
-          ),
-
-          // Horizontal list
+          TvSectionHeader(AppLocalizations.of(context)!.continueWatching),
           SizedBox(
-            height: tvScale?.size(220) ?? 220, //270,
+            height: tvScale.size(220),
             child: ListView.builder(
               controller: _continueWatchController,
               scrollDirection: Axis.horizontal,
@@ -1609,15 +1677,6 @@ class _HomePageState extends State<HomePage>
               itemCount: items.length,
               itemBuilder: (context, index) {
                 final item = items[index];
-
-                // return SizedBox(
-                //   width: MovieCard.itemExtent,
-                //   child: MovieCard(
-                //     movie: item,
-                //     index: index,
-                //     activeIndexListenable: _continueWatchActiveIndex,
-                //   ),
-                // );
                 final card = ContinueWatchMovieCard(
                   movie: item,
                   index: index,
@@ -1626,39 +1685,31 @@ class _HomePageState extends State<HomePage>
                   enableTrailerPreview: false,
                 );
                 // On TV the same card is scaled down uniformly.
-                if (tvScale != null) {
-                  return tvScale.wrap(
-                    baseWidth: ContinueWatchMovieCard.itemExtent,
-                    baseHeight: 220,
-                    child: card,
-                  );
-                }
-                return SizedBox(
-                  width: ContinueWatchMovieCard.itemExtent,
+                return tvScale.wrap(
+                  baseWidth: ContinueWatchMovieCard.itemExtent,
+                  baseHeight: 220,
                   child: card,
                 );
               },
             ),
           ),
-          SizedBox(height: tvScale != null ? 8 : 20),
+          const SizedBox(height: 8),
         ],
       ),
     );
   }
 
   Widget _continueWatchShimmerWidget() {
-    final theme = Theme.of(context);
-    final itemCount = ResponsiveWidget.isMobile(context)
-        ? 2
-        : ResponsiveWidget.isDesktop(context)
-            ? 5
-            : 3;
-
-    _continueWatchItemCount = 0;
-    _continueWatchItems = const <Content>[];
-    if (_continueWatchActiveIndex.value != null) {
-      _continueWatchActiveIndex.value = null;
+    if (!ResponsiveWidget.isAndroidTv(context)) {
+      return const Padding(
+        padding: EdgeInsets.only(bottom: 20.0),
+        child: ContinueWatchingBannerShimmer(),
+      );
     }
+
+    // Android TV: placeholder row shaped like the continue-watching cards.
+    final theme = Theme.of(context);
+    const itemCount = 5;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1876,7 +1927,7 @@ class _HomePageState extends State<HomePage>
             onPressed: () => Navigator.push(
               context,
               MaterialPageRoute(
-                builder: (context) => ChangeLanguage(),
+                builder: (context) => const ChangeLanguage(),
               ),
             ),
           ),
@@ -1899,7 +1950,8 @@ class _HomePageState extends State<HomePage>
                       color: useTransparentAppBar
                           ? selectedThemeData.canvasColor
                           : Colors.white),
-                  tooltip: "₹ ${walletProvider.walletBalance.toStringAsFixed(2)}",
+                  tooltip:
+                      "₹ ${walletProvider.walletBalance.toStringAsFixed(2)}",
                   style: _appBarIconStyle(useTransparentAppBar),
                   onPressed: () => Navigator.push(
                     context,
@@ -1919,14 +1971,10 @@ class _HomePageState extends State<HomePage>
                   ),
                   message:
                       "${userProvider.userObj.firstName} ${userProvider.userObj.lastName}",
-                  child: InkWell(
-                    onTap: () {
-                      Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                              builder: (context) => ProfilePage()));
-                    },
-                    child: Hero(
+                  child: Builder(builder: (context) {
+                    void openProfile() => Navigator.push(context,
+                        MaterialPageRoute(builder: (context) => ProfilePage()));
+                    final avatar = Hero(
                       tag: "profile",
                       child: Container(
                         decoration: BoxDecoration(
@@ -1972,8 +2020,18 @@ class _HomePageState extends State<HomePage>
                           ),
                         ),
                       ),
-                    ),
-                  ),
+                    );
+                    // TV: a visible remote focus ring (InkWell's highlight
+                    // is hidden behind the photo) and OK/Enter opens Profile.
+                    if (ResponsiveWidget.isAndroidTv(context)) {
+                      return OttTvFocus(
+                        onTap: openProfile,
+                        borderRadius: 999,
+                        child: avatar,
+                      );
+                    }
+                    return InkWell(onTap: openProfile, child: avatar);
+                  }),
                 ),
               ),
             ],
@@ -2243,120 +2301,206 @@ class _HomePageState extends State<HomePage>
     );
   }
 
+  /// True when the content load finished and no row has any content for the
+  /// user's selected languages (Movie / Short Film / Series tabs).
+  bool _hasNoDashboardContent(DashboardProvider dashboardProvider) {
+    if (dashboardProvider.isLoading || _isOffline) return false;
+    if (!ContentType.isMovieLike(selectedType) &&
+        !ContentType.isSeries(selectedType)) {
+      return false;
+    }
+    // Only after a successful load: never before the first fetch or after
+    // a failure (that shows the error with Try Again instead).
+    if (dashboardProvider.dashboardError != null ||
+        !dashboardProvider.hasLoadedDashboard) {
+      return false;
+    }
+    return _allDashboardRowsEmpty(dashboardProvider);
+  }
+
+  bool _allDashboardRowsEmpty(DashboardProvider dashboardProvider) =>
+      dashboardProvider.dashboardData
+          .every((row) => (row.movies ?? const <Content>[]).isEmpty);
+
+  /// The dashboard failure to show for the Movie / Short Film / Series tabs.
+  ApiFailure? _dashboardFailure(DashboardProvider dashboardProvider) {
+    if (dashboardProvider.isLoading || _isOffline) return null;
+    if (!ContentType.isMovieLike(selectedType) &&
+        !ContentType.isSeries(selectedType)) {
+      return null;
+    }
+    return dashboardProvider.dashboardError;
+  }
+
+  Widget _buildNoLanguageContent(BuildContext context, ThemeData theme) {
+    final lang = AppLocalizations.of(context)!;
+    final languages = Provider.of<UserProvider>(context, listen: false)
+            .userObject
+            .selectedLanguages ??
+        const <String>[];
+    final languageText = languages.where((l) => l.trim().isNotEmpty).join(', ');
+    final isMovies = ContentType.normalize(selectedType) == ContentType.movie;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 16),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(22),
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: theme.primaryColor.withValues(alpha: 0.1),
+                ),
+                child: Icon(
+                  Icons.movie_filter_outlined,
+                  size: 46,
+                  color: theme.primaryColor,
+                ),
+              ),
+              const SizedBox(height: 18),
+              Text(
+                isMovies
+                    ? lang.noMoviesInSelectedLanguage
+                    : lang.noContentInSelectedLanguage,
+                textAlign: TextAlign.center,
+                style: GoogleFonts.inter(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                  color: theme.canvasColor,
+                ),
+              ),
+              if (languageText.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Text(
+                  '${lang.selectedLanguagesLabel}: $languageText',
+                  textAlign: TextAlign.center,
+                  style: GoogleFonts.inter(
+                    fontSize: 13,
+                    color: theme.canvasColor.withValues(alpha: 0.65),
+                  ),
+                ),
+              ],
+              const SizedBox(height: 6),
+              Text(
+                lang.tryAnotherLanguageHint,
+                textAlign: TextAlign.center,
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  color: theme.canvasColor.withValues(alpha: 0.65),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildFilterButtons(
       BuildContext context, DashboardProvider dashboardProvider) {
     final lang = AppLocalizations.of(context)!;
     var themeProvider = Provider.of<ThemeProvider>(context, listen: true);
     var selectedThemeData = themeProvider.getTheme;
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.start,
-      children: ContentType.homeTypes.map((type) {
-        Future<void> onSelectType() async {
-          setState(() {
-            selectedType = type;
-          });
-          final selectedLanguages =
-              Provider.of<UserProvider>(context, listen: false)
-                      .userObject
-                      .selectedLanguages ??
-                  []; // Ensure it doesn't throw null
-
-          if (selectedType == 'MINI SERIES' || selectedType == 'MADIOO') {
-            return;
-          }
-          if (selectedLanguages.isEmpty) {
-            await getMovieList(
-                dashboardProvider, selectedType, ["Hindi", "English"]);
-          } else {
-            await getMovieList(
-                dashboardProvider, selectedType, selectedLanguages);
-          }
-        }
-
-        if (ResponsiveWidget.isAndroidTv(context)) {
-          // Android TV: compact pill tabs.
+    return Padding(
+      padding: ResponsiveWidget.isAndroidTv(context)
+          ? EdgeInsets.zero
+          : const EdgeInsets.symmetric(horizontal: 4.0, vertical: 4.0),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.start,
+        children: ContentType.homeTypes.map((type) {
           final isSelected = selectedType == type;
-          return Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4.0),
-            child: OttTvFocus(
-              onTap: onSelectType,
-              borderRadius: 999,
-              scale: 1.06,
-              semanticLabel: 'Filter by $type',
-              child: AnimatedContainer(
-                duration: TvDesign.focusDuration,
-                padding:
-                    const EdgeInsets.symmetric(vertical: 5, horizontal: 14),
-                decoration: BoxDecoration(
-                  color: isSelected
-                      ? selectedThemeData.primaryColor
-                      : Colors.white.withValues(alpha: 0.08),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  type == ContentType.movie
-                      ? lang.movie
-                      : type == ContentType.series
-                          ? lang.series
-                          : ContentType.displayLabel(type),
-                  style: TextStyle(
+          final label = type == ContentType.movie
+              ? lang.movie
+              : type == ContentType.series
+                  ? lang.series
+                  : type == ContentType.shortFilm
+                      ? lang.shortFilm
+                      : type == ContentType.miniSeries
+                          ? lang.minSeries
+                          : ContentType.displayLabel(type);
+
+          Future<void> onSelectType() async {
+            if (selectedType == type) return;
+            setState(() {
+              selectedType = type;
+              _resetRowState();
+            });
+            final selectedLanguages =
+                Provider.of<UserProvider>(context, listen: false)
+                        .userObject
+                        .selectedLanguages ??
+                    []; // Ensure it doesn't throw null
+
+            if (selectedType == 'MINI SERIES' || selectedType == 'MADIOO') {
+              return;
+            }
+            if (selectedLanguages.isEmpty) {
+              await getMovieList(
+                  dashboardProvider, selectedType, ["Hindi", "English"]);
+            } else {
+              await getMovieList(
+                  dashboardProvider, selectedType, selectedLanguages);
+            }
+          }
+
+          if (ResponsiveWidget.isAndroidTv(context)) {
+            // Android TV: compact pill tabs.
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4.0),
+              child: OttTvFocus(
+                onTap: onSelectType,
+                borderRadius: 999,
+                scale: 1.06,
+                semanticLabel: label,
+                child: AnimatedContainer(
+                  duration: TvDesign.focusDuration,
+                  padding:
+                      const EdgeInsets.symmetric(vertical: 5, horizontal: 14),
+                  decoration: BoxDecoration(
                     color: isSelected
-                        ? Colors.white
-                        : selectedThemeData.canvasColor
-                            .withValues(alpha: 0.78),
-                    fontSize: 11.5,
-                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                        ? selectedThemeData.primaryColor
+                        : Colors.white.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      color: isSelected
+                          ? Colors.white
+                          : selectedThemeData.canvasColor
+                              .withValues(alpha: 0.78),
+                      fontSize: 11.5,
+                      fontWeight:
+                          isSelected ? FontWeight.w700 : FontWeight.w600,
+                    ),
                   ),
                 ),
               ),
-            ),
-          );
-        }
+            );
+          }
 
-        final chip = Container(
-          decoration: BoxDecoration(
-            color: selectedType == type
-                ? selectedThemeData.primaryColor
-                : Colors.transparent,
-            border: Border.all(
-              color: selectedType == type
-                  ? selectedThemeData.primaryColor
-                  : selectedThemeData.canvasColor.withOpacity(0.6),
-            ),
-            borderRadius: BorderRadius.circular(
-              10,
-            ),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 12),
-            child: Text(
-              type == ContentType.movie
-                  ? lang.movie
-                  : type == ContentType.series
-                      ? lang.series
-                      : ContentType.displayLabel(type),
-              style: TextStyle(
-                color: selectedType == type
-                    ? Colors.white
-                    : selectedThemeData.primaryColor,
-                fontWeight:
-                    selectedType == type ? FontWeight.bold : FontWeight.w600,
+          // Mobile/tablet/web: shared content-type chip, focusable for
+          // keyboard and remote users.
+          return Padding(
+            padding: const EdgeInsets.only(right: 8.0),
+            child: OttTvFocus(
+              onTap: onSelectType,
+              borderRadius: 12,
+              scale: 1.04,
+              semanticLabel: label,
+              child: ContentTypeChip(
+                selected: isSelected,
+                label: label,
+                onTap: onSelectType,
               ),
             ),
-          ),
-        );
-
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4.0),
-          child: OttTvFocus(
-            onTap: onSelectType,
-            borderRadius: 10,
-            scale: 1.04,
-            semanticLabel: 'Filter by $type',
-            child: chip,
-          ),
-        );
-      }).toList(),
+          );
+        }).toList(),
+      ),
     );
   }
 
@@ -2386,14 +2530,14 @@ class _HomePageState extends State<HomePage>
               ),
               const SizedBox(height: 12),
               SizedBox(
-                height: 300,
+                height: MovieCard.standardHeight,
                 child: ListView.builder(
                   scrollDirection: Axis.horizontal,
                   physics: const NeverScrollableScrollPhysics(),
                   itemCount: cardCount,
                   itemBuilder: (context, index) {
                     return Container(
-                      width: MovieCard.itemWidth,
+                      width: MovieCard.cardWidthFor(context),
                       margin: const EdgeInsets.all(MovieCard.itemMargin),
                       decoration: BoxDecoration(
                         color:
@@ -2458,27 +2602,65 @@ class _HomePageState extends State<HomePage>
   Future<void> getMovieList(DashboardProvider dashBoardProvider,
       String selectedType, List<String> langList) async {
     final localSharePreferences = LocalSharePreferences();
-    final user = await localSharePreferences.getUser();
-    log('User in getMovieList method ${user?.firstName} ');
-    await dashBoardProvider.getContinueWatchedMovieList(selectedType);
+    // Show the section loader (not the previous tab's rows) from the start,
+    // while continue watching is still loading.
+    dashBoardProvider.beginDashboardLoad(selectedType);
+    final User? user;
+    try {
+      user = await localSharePreferences.getUser();
+      log('User in getMovieList method ${user?.firstName} ');
+      await dashBoardProvider.getContinueWatchedMovieList(selectedType);
+    } catch (_) {
+      dashBoardProvider.cancelDashboardLoad();
+      rethrow;
+    }
 
-    final userId = user?.id ?? 0;
-    await dashBoardProvider.getDashboardData(selectedType, langList, userId);
+    if (user?.id == null) {
+      dashBoardProvider.cancelDashboardLoad();
+    } else {
+      await dashBoardProvider.getDashboardData(
+          selectedType, langList, user!.id!);
+      // Gift dates for the "Gifted To You" row (read-only; only fetched when
+      // that row is present). Re-fetched on each dashboard reload.
+      final hasGiftedRow = dashBoardProvider.dashboardData.any((row) =>
+          GiftedContentInfoService.isGiftedCategory(row.category) &&
+          (row.movies?.isNotEmpty ?? false));
+      if (hasGiftedRow) {
+        unawaited(
+            GiftedContentInfoService.instance.load(user.id!, force: true));
+      }
+    }
   }
+
 // Compatibility alias
   Future<void> userDetailsPopUp(BuildContext context) async {
     confirmDetails(context);
   }
 
-  // STAGE 1: First Login / Minimum Information Popup (Birth Month & Year, Optional Email, Referral)
+  /// Profile dialog action as a single remote focus stop: OK/Enter runs
+  /// [onPressed] (the same callback as the button's, null = disabled).
+  Widget _tvDialogAction({
+    required VoidCallback? onPressed,
+    required Widget Function(VoidCallback? onPressed) builder,
+    bool autofocus = false,
+  }) {
+    return OttTvFocus(
+      onTap: onPressed,
+      autofocus: autofocus,
+      borderRadius: 8,
+      scale: 1.03,
+      child: builder(onPressed),
+    );
+  }
+
+  // STAGE 1: First Login / Minimum Information Popup (Email, Age based on Birth Year, Optional Referral Code)
   Future<void> stage1ProfilePopUp(BuildContext context) async {
     final formKey = GlobalKey<FormState>();
     final lang = AppLocalizations.of(context)!;
     final userProvider = Provider.of<UserProvider>(context, listen: false);
 
     if (userProvider.emailController.text.trim().isEmpty) {
-      userProvider.emailController.text =
-          userProvider.userObject.emailId ?? "";
+      userProvider.emailController.text = userProvider.userObject.emailId ?? "";
     }
     // Set age from userObject.age if present, or infer from dob if existing user has dob
     if (userProvider.ageController.text.trim().isEmpty) {
@@ -2546,390 +2728,322 @@ class _HomePageState extends State<HomePage>
             final currentMonth = DateTime.now().month;
             final birthYears = getBirthYears();
 
-            return PopScope(
-              canPop: !isSubmitting,
-              onPopInvokedWithResult: (didPop, _) {
-                if (didPop) {
-                  StagedRegistrationService.instance.setDialogActive(false);
-                  StagedRegistrationService.instance.markStepHandledForLaunch();
-                }
-              },
-              child: AlertDialog(
-                backgroundColor: selectedThemeData.scaffoldBackgroundColor,
-                title: Text(
-                  lang.enterDetails,
-                  style: TextStyle(
-                    color: selectedThemeData.canvasColor,
-                    fontWeight: FontWeight.bold,
-                  ),
+            return AlertDialog(
+              backgroundColor: selectedThemeData.scaffoldBackgroundColor,
+              title: Text(
+                lang.enterDetails,
+                style: TextStyle(
+                  color: selectedThemeData.canvasColor,
+                  fontWeight: FontWeight.bold,
                 ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                content: SingleChildScrollView(
-                  child: Form(
-                    key: formKey,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // Field 1: Birth Month and Year (Month & Year Only, No Day Field)
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            // Month Dropdown
-                            Expanded(
-                              flex: 3,
-                              child: DropdownButtonFormField<String>(
-                                value: selectedMonth,
-                                isExpanded: true,
-                                decoration: InputDecoration(
-                                  labelText: 'Birth Month *',
-                                  hintText: 'Month',
-                                  isDense: true,
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  prefixIcon: Icon(
-                                    Icons.calendar_month_outlined,
-                                    size: 18,
-                                    color: selectedThemeData.canvasColor
-                                        .withValues(alpha: 0.7),
-                                  ),
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              content: SingleChildScrollView(
+                child: Form(
+                  key: formKey,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Field 1: Birth Month and Year (Month & Year Only, No Day Field)
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // Month Dropdown
+                          Expanded(
+                            flex: 3,
+                            child: DropdownButtonFormField<String>(
+                              value: selectedMonth,
+                              isExpanded: true,
+                              decoration: InputDecoration(
+                                labelText: lang.homeBirthMonthRequired,
+                                hintText: lang.homeMonth,
+                                isDense: true,
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8),
                                 ),
-                                dropdownColor:
-                                    selectedThemeData.scaffoldBackgroundColor,
-                                items: kBirthMonths
-                                    .map(
-                                      (m) => DropdownMenuItem(
-                                        value: m,
-                                        child: Text(
-                                          m,
-                                          style: TextStyle(
-                                            color: selectedThemeData.canvasColor,
-                                            fontSize: 14,
-                                          ),
+                                prefixIcon: Icon(
+                                  Icons.calendar_month_outlined,
+                                  size: 18,
+                                  color: selectedThemeData.canvasColor
+                                      .withValues(alpha: 0.7),
+                                ),
+                              ),
+                              dropdownColor:
+                                  selectedThemeData.scaffoldBackgroundColor,
+                              items: kBirthMonths
+                                  .map(
+                                    (m) => DropdownMenuItem(
+                                      value: m,
+                                      child: Text(
+                                        m,
+                                        style: TextStyle(
+                                          color: selectedThemeData.canvasColor,
+                                          fontSize: 14,
                                         ),
                                       ),
-                                    )
-                                    .toList(),
-                                onChanged: isSubmitting
-                                    ? null
-                                    : (val) {
-                                        setDialogState(() {
-                                          selectedMonth = val;
-                                          if (selectedMonth != null &&
-                                              selectedYear != null) {
-                                            provider.setBirthMonthAndYear(
-                                              selectedMonth!,
-                                              selectedYear!,
-                                            );
-                                          }
-                                        });
-                                      },
-                                validator: (val) {
-                                  if (val == null || val.trim().isEmpty) {
-                                    return 'Select month';
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: isSubmitting
+                                  ? null
+                                  : (val) {
+                                      setDialogState(() {
+                                        selectedMonth = val;
+                                        if (selectedMonth != null &&
+                                            selectedYear != null) {
+                                          provider.setBirthMonthAndYear(
+                                            selectedMonth!,
+                                            selectedYear!,
+                                          );
+                                        }
+                                      });
+                                    },
+                              validator: (val) {
+                                if (val == null || val.trim().isEmpty) {
+                                  return lang.homeSelectMonth;
+                                }
+                                if (selectedYear == currentYear &&
+                                    val.isNotEmpty) {
+                                  final monthIndex =
+                                      kBirthMonths.indexOf(val) + 1;
+                                  if (monthIndex > currentMonth) {
+                                    return lang.homeInvalidMonth;
                                   }
-                                  if (selectedYear == currentYear &&
-                                      val.isNotEmpty) {
-                                    final monthIndex =
-                                        kBirthMonths.indexOf(val) + 1;
-                                    if (monthIndex > currentMonth) {
-                                      return 'Invalid month';
-                                    }
-                                  }
-                                  return null;
-                                },
-                              ),
+                                }
+                                return null;
+                              },
                             ),
-                            const SizedBox(width: 10),
-                            // Year Dropdown
-                            Expanded(
-                              flex: 2,
-                              child: DropdownButtonFormField<int>(
-                                value: selectedYear,
-                                isExpanded: true,
-                                decoration: InputDecoration(
-                                  labelText: 'Birth Year *',
-                                  hintText: 'Year',
-                                  isDense: true,
-                                  border: OutlineInputBorder(
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
+                          ),
+                          const SizedBox(width: 10),
+                          // Year Dropdown
+                          Expanded(
+                            flex: 2,
+                            child: DropdownButtonFormField<int>(
+                              value: selectedYear,
+                              isExpanded: true,
+                              decoration: InputDecoration(
+                                labelText: lang.homeBirthYearRequired,
+                                hintText: lang.homeYear,
+                                isDense: true,
+                                border: OutlineInputBorder(
+                                  borderRadius: BorderRadius.circular(8),
                                 ),
-                                dropdownColor:
-                                    selectedThemeData.scaffoldBackgroundColor,
-                                items: birthYears
-                                    .map(
-                                      (y) => DropdownMenuItem(
-                                        value: y,
-                                        child: Text(
-                                          '$y',
-                                          style: TextStyle(
-                                            color: selectedThemeData.canvasColor,
-                                            fontSize: 14,
-                                          ),
+                              ),
+                              dropdownColor:
+                                  selectedThemeData.scaffoldBackgroundColor,
+                              items: birthYears
+                                  .map(
+                                    (y) => DropdownMenuItem(
+                                      value: y,
+                                      child: Text(
+                                        '$y',
+                                        style: TextStyle(
+                                          color: selectedThemeData.canvasColor,
+                                          fontSize: 14,
                                         ),
                                       ),
-                                    )
-                                    .toList(),
-                                onChanged: isSubmitting
-                                    ? null
-                                    : (val) {
-                                        setDialogState(() {
-                                          selectedYear = val;
-                                          if (selectedMonth != null &&
-                                              selectedYear != null) {
-                                            provider.setBirthMonthAndYear(
-                                              selectedMonth!,
-                                              selectedYear!,
-                                            );
-                                          }
-                                        });
-                                      },
-                                validator: (val) {
-                                  if (val == null) {
-                                    return 'Select year';
-                                  }
-                                  if (val > currentYear) {
-                                    return 'Invalid year';
-                                  }
-                                  return null;
-                                },
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (selectedMonth != null && selectedYear != null) ...[
-                          const SizedBox(height: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 8,
-                            ),
-                            decoration: BoxDecoration(
-                              color: selectedThemeData.cardColor,
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(
-                                color: selectedThemeData.primaryColor
-                                    .withValues(alpha: 0.4),
-                              ),
-                            ),
-                            child: Row(
-                              children: [
-                                Icon(
-                                  Icons.cake_outlined,
-                                  size: 16,
-                                  color: selectedThemeData.primaryColor,
-                                ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  'Birth Date: $selectedMonth $selectedYear',
-                                  style: TextStyle(
-                                    color: selectedThemeData.canvasColor,
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 13,
-                                  ),
-                                ),
-                              ],
+                                    ),
+                                  )
+                                  .toList(),
+                              onChanged: isSubmitting
+                                  ? null
+                                  : (val) {
+                                      setDialogState(() {
+                                        selectedYear = val;
+                                        if (selectedMonth != null &&
+                                            selectedYear != null) {
+                                          provider.setBirthMonthAndYear(
+                                            selectedMonth!,
+                                            selectedYear!,
+                                          );
+                                        }
+                                      });
+                                    },
+                              validator: (val) {
+                                if (val == null) {
+                                  return lang.homeSelectYear;
+                                }
+                                if (val > currentYear) {
+                                  return lang.homeInvalidYear;
+                                }
+                                return null;
+                              },
                             ),
                           ),
                         ],
-                        const SizedBox(height: 12),
-
-                        // Field 2: Email (Completely Optional)
-                        CustomTextField(
-                          controller: provider.emailController,
-                          isEmail: false,
-                          isValidator: false,
-                          label: '${lang.email} (Optional)',
-                          hintText: lang.enterEmail,
-                          textInputType: TextInputType.emailAddress,
-                          validator: (val) {
-                            if (val != null && val.trim().isNotEmpty) {
-                              final emailRegex =
-                                  RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$');
-                              if (!emailRegex.hasMatch(val.trim())) {
-                                return lang.enterEmail;
-                              }
-                            }
-                            return null;
-                          },
-                        ),
-                        const SizedBox(height: 12),
-
-                        // Field 3: Referral Code (Optional)
-                        CustomTextField(
-                          controller: provider.refferedByController,
-                          hintText: lang.referralCodeOptional,
-                          label: lang.enterReferralCode,
-                          textInputType: TextInputType.text,
-                          capitalization: TextCapitalization.characters,
-                          isValidator: false,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                actions: [
-                  OttTvFocus(
-                    borderRadius: 6,
-                    onTap: isSubmitting
-                        ? null
-                        : () async {
-                            if (!formKey.currentState!.validate()) return;
-                            if (selectedMonth != null && selectedYear != null) {
-                              provider.setBirthMonthAndYear(
-                                selectedMonth!,
-                                selectedYear!,
-                              );
-                            }
-                            setDialogState(() {
-                              isSubmitting = true;
-                            });
-
-                            print("[DOB POPUP] Submitting birth month and year popup...");
-                            var result = await provider.updateUserDetails();
-                            print("[DOB POPUP] Update API result: $result");
-                            if (!dialogCtx.mounted) return;
-
-                            if (result['success'] == true) {
-                              final prefs = await SharedPreferences.getInstance();
-                              await prefs.setBool('isLoggedIn', true);
-
-                              if (provider.userObject.id != null) {
-                                await provider.getUserById(provider.userObject.id!);
-                              }
-
-                              await StagedRegistrationService.instance
-                                  .markStepCompleted(
-                                step: StagedRegistrationStep.dobAndEmail,
-                                userId: provider.userObject.id,
-                              );
-
-                              if (provider.refferedByController.text
-                                  .trim()
-                                  .isNotEmpty) {
-                                await ReferralService.instance.clearReferralCode();
-                              }
-
-                              if (context.mounted) {
-                                CustomToast.show(
-                                  context,
-                                  lang.profileUpdatedSuccessfully,
-                                  isSuccess: true,
-                                );
-                              }
-
-                              Navigator.of(dialogCtx).pop();
-                            } else {
-                              setDialogState(() {
-                                isSubmitting = false;
-                              });
-                              if (context.mounted) {
-                                CustomToast.show(
-                                  context,
-                                  'Failure: ${result['message']}',
-                                  isSuccess: false,
-                                );
-                              }
-                            }
-                          },
-                    child: ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: selectedThemeData.primaryColor,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(6),
-                        ),
                       ),
-                      onPressed: isSubmitting
-                          ? null
-                          : () async {
-                              if (!formKey.currentState!.validate()) return;
-                              if (selectedMonth != null && selectedYear != null) {
-                                provider.setBirthMonthAndYear(
-                                  selectedMonth!,
-                                  selectedYear!,
-                                );
-                              }
-                              setDialogState(() {
-                                isSubmitting = true;
-                              });
-
-                              print("[DOB POPUP] Submitting birth month and year popup...");
-                              var result = await provider.updateUserDetails();
-                              print("[DOB POPUP] Update API result: $result");
-                              if (!dialogCtx.mounted) return;
-
-                              if (result['success'] == true) {
-                                final prefs = await SharedPreferences.getInstance();
-                                await prefs.setBool('isLoggedIn', true);
-
-                                if (provider.userObject.id != null) {
-                                  await provider.getUserById(provider.userObject.id!);
-                                }
-
-                                await StagedRegistrationService.instance
-                                    .markStepCompleted(
-                                  step: StagedRegistrationStep.dobAndEmail,
-                                  userId: provider.userObject.id,
-                                );
-
-                                if (provider.refferedByController.text
-                                    .trim()
-                                    .isNotEmpty) {
-                                  await ReferralService.instance.clearReferralCode();
-                                }
-
-                                if (context.mounted) {
-                                  CustomToast.show(
-                                    context,
-                                    lang.profileUpdatedSuccessfully,
-                                    isSuccess: true,
-                                  );
-                                }
-
-                                Navigator.of(dialogCtx).pop();
-                              } else {
-                                setDialogState(() {
-                                  isSubmitting = false;
-                                });
-                                if (context.mounted) {
-                                  CustomToast.show(
-                                    context,
-                                    'Failure: ${result['message']}',
-                                    isSuccess: false,
-                                  );
-                                }
-                              }
-                            },
-                      child: isSubmitting
-                          ? const Center(
-                              child: SizedBox(
-                                width: 20,
-                                height: 20,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: Colors.white,
+                      if (selectedMonth != null && selectedYear != null) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            color: selectedThemeData.cardColor,
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: selectedThemeData.primaryColor
+                                  .withValues(alpha: 0.4),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.cake_outlined,
+                                size: 16,
+                                color: selectedThemeData.primaryColor,
+                              ),
+                              const SizedBox(width: 8),
+                              Text(
+                                lang.homeBirthDateValue(
+                                    '$selectedMonth', '$selectedYear'),
+                                style: TextStyle(
+                                  color: selectedThemeData.canvasColor,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 13,
                                 ),
                               ),
+                            ],
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+
+                      // Field 2: Email (Completely Optional)
+                      CustomTextField(
+                        controller: provider.emailController,
+                        isEmail: false,
+                        isValidator: false,
+                        label: lang.homeEmailOptional,
+                        hintText: lang.enterEmail,
+                        textInputType: TextInputType.emailAddress,
+                        validator: (val) {
+                          if (val != null && val.trim().isNotEmpty) {
+                            final emailRegex =
+                                RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$');
+                            if (!emailRegex.hasMatch(val.trim())) {
+                              return lang.enterEmail;
+                            }
+                          }
+                          return null;
+                        },
+                      ),
+                      const SizedBox(height: 12),
+
+                      // Field 3: Referral Code (Optional)
+                      CustomTextField(
+                        controller: provider.refferedByController,
+                        hintText: lang.referralCodeOptional,
+                        label: lang.enterReferralCode,
+                        textInputType: TextInputType.text,
+                        capitalization: TextCapitalization.characters,
+                        isValidator: false,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                _tvDialogAction(
+                  onPressed: isSubmitting
+                      ? null
+                      : () async {
+                          if (!formKey.currentState!.validate()) return;
+                          if (selectedMonth != null && selectedYear != null) {
+                            provider.setBirthMonthAndYear(
+                              selectedMonth!,
+                              selectedYear!,
+                            );
+                          }
+                          setDialogState(() {
+                            isSubmitting = true;
+                          });
+
+                          print(
+                              "[DOB POPUP] Submitting birth month and year popup...");
+                          var result = await provider.updateUserDetails();
+                          print("[DOB POPUP] Update API result: $result");
+                          if (!dialogCtx.mounted) return;
+
+                          if (result['success'] == true) {
+                            final prefs = await SharedPreferences.getInstance();
+                            await prefs.setBool('isLoggedIn', true);
+
+                            if (provider.userObject.id != null) {
+                              await provider
+                                  .getUserById(provider.userObject.id!);
+                            }
+
+                            await StagedRegistrationService.instance
+                                .markStepCompleted(
+                              step: StagedRegistrationStep.dobAndEmail,
+                              userId: provider.userObject.id,
+                            );
+
+                            if (provider.refferedByController.text
+                                .trim()
+                                .isNotEmpty) {
+                              await ReferralService.instance
+                                  .clearReferralCode();
+                            }
+
+                            if (context.mounted) {
+                              CustomToast.show(
+                                context,
+                                lang.profileUpdatedSuccessfully,
+                                isSuccess: true,
+                              );
+                            }
+
+                            Navigator.of(dialogCtx).pop();
+                          } else {
+                            setDialogState(() {
+                              isSubmitting = false;
+                            });
+                            if (context.mounted) {
+                              CustomToast.show(
+                                context,
+                                lang.homeFailureMessage('${result['message']}'),
+                                isSuccess: false,
+                              );
+                            }
+                          }
+                        },
+                  builder: (onPressed) => ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: selectedThemeData.primaryColor,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                    ),
+                    onPressed: onPressed,
+                    child: Center(
+                      child: isSubmitting
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
                             )
-                          : const Center(
-                              child: Text(
-                                'Continue',
-                                style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.bold,
-                                  color: Colors.white,
-                                ),
+                          : Text(
+                              lang.homeContinue,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
                               ),
                             ),
                     ),
                   ),
-                ],
-              ),
+                ),
+              ],
             );
           },
         );
@@ -2964,282 +3078,193 @@ class _HomePageState extends State<HomePage>
             final selectedThemeData =
                 Provider.of<ThemeProvider>(context, listen: true).getTheme;
 
-            return PopScope(
-              canPop: !isSubmitting,
-              onPopInvokedWithResult: (didPop, _) {
-                if (didPop) {
-                  StagedRegistrationService.instance.setDialogActive(false);
-                  StagedRegistrationService.instance.markStepHandledForLaunch();
-                }
-              },
-              child: AlertDialog(
-                backgroundColor: selectedThemeData.scaffoldBackgroundColor,
-                title: Text(
-                  lang.enterDetails,
-                  style: TextStyle(
-                    color: selectedThemeData.canvasColor,
-                    fontWeight: FontWeight.bold,
-                  ),
+            return AlertDialog(
+              backgroundColor: selectedThemeData.scaffoldBackgroundColor,
+              title: Text(
+                lang.enterDetails,
+                style: TextStyle(
+                  color: selectedThemeData.canvasColor,
+                  fontWeight: FontWeight.bold,
                 ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                content: SingleChildScrollView(
-                  child: Form(
-                    key: formKey,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        CustomTextField(
-                          controller: nameController,
-                          autofocus: ResponsiveWidget.isTabletOrTv(context),
-                          isName: true,
-                          label: 'Name (Optional)',
-                          hintText: 'Enter your name',
-                          isValidator: false,
-                          textInputType: TextInputType.name,
-                          capitalization: TextCapitalization.words,
-                          validator: (val) {
-                            if (val != null &&
-                                val.trim().isNotEmpty &&
-                                val.trim().length < 2) {
-                              return 'Please enter a valid name';
-                            }
-                            return null;
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                actions: [
-                  Row(
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              content: SingleChildScrollView(
+                child: Form(
+                  key: formKey,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: OttTvFocus(
-                          borderRadius: 6,
-                          onTap: isSubmitting
-                              ? null
-                              : () async {
+                      CustomTextField(
+                        controller: nameController,
+                        // TV/tablet remotes: start in the name field.
+                        autofocus: ResponsiveWidget.isTabletOrTv(context),
+                        isName: true,
+                        label: lang.homeNameOptional,
+                        hintText: lang.homeEnterYourName,
+                        isValidator: false,
+                        textInputType: TextInputType.name,
+                        capitalization: TextCapitalization.words,
+                        validator: (val) {
+                          if (val != null &&
+                              val.trim().isNotEmpty &&
+                              val.trim().length < 2) {
+                            return lang.homeEnterValidName;
+                          }
+                          return null;
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: _tvDialogAction(
+                        onPressed: isSubmitting
+                            ? null
+                            : () async {
+                                await StagedRegistrationService.instance
+                                    .markStepSkipped(
+                                  step: StagedRegistrationStep.name,
+                                  userId: provider.userObject.id,
+                                );
+                                Navigator.of(dialogCtx).pop();
+                              },
+                        builder: (onPressed) => OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            side: BorderSide(
+                              color: selectedThemeData.canvasColor
+                                  .withValues(alpha: 0.3),
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                          ),
+                          onPressed: onPressed,
+                          child: Text(
+                            lang.skip,
+                            style: TextStyle(
+                              color: selectedThemeData.canvasColor
+                                  .withValues(alpha: 0.8),
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _tvDialogAction(
+                        onPressed: isSubmitting
+                            ? null
+                            : () async {
+                                if (!formKey.currentState!.validate()) return;
+                                final fullName = nameController.text.trim();
+
+                                if (fullName.isEmpty) {
                                   await StagedRegistrationService.instance
                                       .markStepSkipped(
                                     step: StagedRegistrationStep.name,
                                     userId: provider.userObject.id,
                                   );
                                   Navigator.of(dialogCtx).pop();
-                                },
-                          child: OutlinedButton(
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              side: BorderSide(
-                                color: selectedThemeData.canvasColor
-                                    .withValues(alpha: 0.3),
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                            ),
-                            onPressed: isSubmitting
-                                ? null
-                                : () async {
-                                    await StagedRegistrationService.instance
-                                        .markStepSkipped(
-                                      step: StagedRegistrationStep.name,
-                                      userId: provider.userObject.id,
-                                    );
-                                    Navigator.of(dialogCtx).pop();
-                                  },
-                            child: Text(
-                              lang.skip,
-                              style: TextStyle(
-                                color: selectedThemeData.canvasColor
-                                    .withValues(alpha: 0.8),
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: OttTvFocus(
-                          borderRadius: 6,
-                          onTap: isSubmitting
-                              ? null
-                              : () async {
-                                  if (!formKey.currentState!.validate()) return;
-                                  final fullName = nameController.text.trim();
+                                  return;
+                                }
 
-                                  if (fullName.isEmpty) {
-                                    await StagedRegistrationService.instance
-                                        .markStepSkipped(
-                                      step: StagedRegistrationStep.name,
-                                      userId: provider.userObject.id,
-                                    );
-                                    Navigator.of(dialogCtx).pop();
-                                    return;
+                                setDialogState(() {
+                                  isSubmitting = true;
+                                });
+
+                                final parts = fullName.split(RegExp(r'\s+'));
+                                final firstName = parts.first;
+                                final lastName = parts.length > 1
+                                    ? parts.sublist(1).join(' ')
+                                    : '';
+
+                                provider.firstNameController.text = firstName;
+                                provider.lastNameController.text = lastName;
+
+                                var result = await provider.updateUserDetails();
+                                if (!dialogCtx.mounted) return;
+
+                                if (result['success'] == true) {
+                                  final prefs =
+                                      await SharedPreferences.getInstance();
+                                  await prefs.setBool('isLoggedIn', true);
+
+                                  if (provider.userObject.id != null) {
+                                    await provider
+                                        .getUserById(provider.userObject.id!);
                                   }
 
+                                  await StagedRegistrationService.instance
+                                      .markStepCompleted(
+                                    step: StagedRegistrationStep.name,
+                                    userId: provider.userObject.id,
+                                  );
+
+                                  if (context.mounted) {
+                                    CustomToast.show(
+                                      context,
+                                      lang.profileUpdatedSuccessfully,
+                                      isSuccess: true,
+                                    );
+                                  }
+
+                                  Navigator.of(dialogCtx).pop();
+                                } else {
                                   setDialogState(() {
-                                    isSubmitting = true;
+                                    isSubmitting = false;
                                   });
-
-                                  final parts = fullName.split(RegExp(r'\s+'));
-                                  final firstName = parts.first;
-                                  final lastName = parts.length > 1
-                                      ? parts.sublist(1).join(' ')
-                                      : '';
-
-                                  provider.firstNameController.text = firstName;
-                                  provider.lastNameController.text = lastName;
-
-                                  var result =
-                                      await provider.updateUserDetails();
-                                  if (!dialogCtx.mounted) return;
-
-                                  if (result['success'] == true) {
-                                    final prefs =
-                                        await SharedPreferences.getInstance();
-                                    await prefs.setBool('isLoggedIn', true);
-
-                                    if (provider.userObject.id != null) {
-                                      await provider
-                                          .getUserById(provider.userObject.id!);
-                                    }
-
-                                    await StagedRegistrationService.instance
-                                        .markStepCompleted(
-                                      step: StagedRegistrationStep.name,
-                                      userId: provider.userObject.id,
+                                  if (context.mounted) {
+                                    CustomToast.show(
+                                      context,
+                                      lang.homeFailureMessage(
+                                          '${result['message']}'),
+                                      isSuccess: false,
                                     );
-
-                                    if (context.mounted) {
-                                      CustomToast.show(
-                                        context,
-                                        lang.profileUpdatedSuccessfully,
-                                        isSuccess: true,
-                                      );
-                                    }
-
-                                    Navigator.of(dialogCtx).pop();
-                                  } else {
-                                    setDialogState(() {
-                                      isSubmitting = false;
-                                    });
-                                    if (context.mounted) {
-                                      CustomToast.show(
-                                        context,
-                                        'Failure: ${result['message']}',
-                                        isSuccess: false,
-                                      );
-                                    }
                                   }
-                                },
-                          child: ElevatedButton(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: selectedThemeData.primaryColor,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(6),
-                              ),
+                                }
+                              },
+                        builder: (onPressed) => ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: selectedThemeData.primaryColor,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(6),
                             ),
-                            onPressed: isSubmitting
-                                ? null
-                                : () async {
-                                    if (!formKey.currentState!.validate()) return;
-                                    final fullName = nameController.text.trim();
-
-                                    if (fullName.isEmpty) {
-                                      await StagedRegistrationService.instance
-                                          .markStepSkipped(
-                                        step: StagedRegistrationStep.name,
-                                        userId: provider.userObject.id,
-                                      );
-                                      Navigator.of(dialogCtx).pop();
-                                      return;
-                                    }
-
-                                    setDialogState(() {
-                                      isSubmitting = true;
-                                    });
-
-                                    final parts = fullName.split(RegExp(r'\s+'));
-                                    final firstName = parts.first;
-                                    final lastName = parts.length > 1
-                                        ? parts.sublist(1).join(' ')
-                                        : '';
-
-                                    provider.firstNameController.text = firstName;
-                                    provider.lastNameController.text = lastName;
-
-                                    var result =
-                                        await provider.updateUserDetails();
-                                    if (!dialogCtx.mounted) return;
-
-                                    if (result['success'] == true) {
-                                      final prefs =
-                                          await SharedPreferences.getInstance();
-                                      await prefs.setBool('isLoggedIn', true);
-
-                                      if (provider.userObject.id != null) {
-                                        await provider
-                                            .getUserById(provider.userObject.id!);
-                                      }
-
-                                      await StagedRegistrationService.instance
-                                          .markStepCompleted(
-                                        step: StagedRegistrationStep.name,
-                                        userId: provider.userObject.id,
-                                      );
-
-                                      if (context.mounted) {
-                                        CustomToast.show(
-                                          context,
-                                          lang.profileUpdatedSuccessfully,
-                                          isSuccess: true,
-                                        );
-                                      }
-
-                                      Navigator.of(dialogCtx).pop();
-                                    } else {
-                                      setDialogState(() {
-                                        isSubmitting = false;
-                                      });
-                                      if (context.mounted) {
-                                        CustomToast.show(
-                                          context,
-                                          'Failure: ${result['message']}',
-                                          isSuccess: false,
-                                        );
-                                      }
-                                    }
-                                  },
-                            child: isSubmitting
-                                ? const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: Colors.white,
-                                    ),
-                                  )
-                                : const Text(
-                                    'Continue',
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
                           ),
+                          onPressed: onPressed,
+                          child: isSubmitting
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : Text(
+                                  lang.homeContinue,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
                         ),
                       ),
-                    ],
-                  ),
-                ],
-              ),
+                    ),
+                  ],
+                ),
+              ],
             );
           },
         );
@@ -3248,8 +3273,52 @@ class _HomePageState extends State<HomePage>
     StagedRegistrationService.instance.setDialogActive(false);
   }
 
-  // STAGE 3: Third App Open / Location Popup (Current Location Only with Cancel)
-  Future<void> userLocationPopUp(BuildContext context) async {
+  static const String _stagedLocationPermissionRequestedKey =
+      'staged_location_permission_requested';
+
+  /// STAGE 3 entry: on Android/iOS, check location permission and show the
+  /// native permission dialog (once — never re-prompted automatically) before
+  /// the existing location pop-up. The pop-up opens whatever the user chose,
+  /// so manual entry stays available when permission is denied.
+  Future<void> _startLocationStep(BuildContext context) async {
+    final staged = StagedRegistrationService.instance;
+    // Block other staged dialogs while the native permission dialog is up.
+    staged.setDialogActive(true);
+    var permanentlyDenied = false;
+
+    final isMobileOs = !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS);
+    if (isMobileOs && !ResponsiveWidget.isTv(context)) {
+      try {
+        var permission = await Geolocator.checkPermission();
+        final prefs = await SharedPreferences.getInstance();
+        if (permission == LocationPermission.denied &&
+            !(prefs.getBool(_stagedLocationPermissionRequestedKey) ?? false)) {
+          await prefs.setBool(_stagedLocationPermissionRequestedKey, true);
+          permission = await Geolocator.requestPermission();
+        }
+        permanentlyDenied = permission == LocationPermission.deniedForever;
+      } catch (error) {
+        log('Location permission check failed: $error');
+      }
+    }
+
+    if (!context.mounted) {
+      staged.setDialogActive(false);
+      return;
+    }
+    await userLocationPopUp(
+      context,
+      permissionPermanentlyDenied: permanentlyDenied,
+    );
+  }
+
+  // STAGE 3: Third App Open / Location Popup (Current Location or Manual Entry, with Cancel)
+  Future<void> userLocationPopUp(
+    BuildContext context, {
+    bool permissionPermanentlyDenied = false,
+  }) async {
     final lang = AppLocalizations.of(context)!;
 
     if (!context.mounted) return;
@@ -3258,8 +3327,12 @@ class _HomePageState extends State<HomePage>
 
     bool isFetching = false;
     bool isSaving = false;
-    String? locationError;
-    bool isPermanentlyDenied = false;
+    // Permanently denied: show the existing message + Open App Settings now.
+    String? locationError = permissionPermanentlyDenied
+        ? lang.msgLocationPermissionPermanentlyDenied
+        : null;
+    bool isPermanentlyDenied = permissionPermanentlyDenied;
+    bool isServiceDisabled = false;
     bool locationDetected = false;
     String detectedSummary = '';
 
@@ -3273,204 +3346,304 @@ class _HomePageState extends State<HomePage>
             final selectedThemeData =
                 Provider.of<ThemeProvider>(context, listen: true).getTheme;
 
-            return PopScope(
-              canPop: true,
-              onPopInvokedWithResult: (didPop, result) {
-                if (didPop) {
-                  StagedRegistrationService.instance.markStepHandledForLaunch();
-                }
-              },
-              child: AlertDialog(
-                backgroundColor: selectedThemeData.scaffoldBackgroundColor,
-                title: Row(
-                  children: [
-                    Icon(
-                      Icons.my_location,
-                      color: selectedThemeData.primaryColor,
-                      size: 24,
+            return AlertDialog(
+              backgroundColor: selectedThemeData.scaffoldBackgroundColor,
+              title: Row(
+                children: [
+                  Icon(
+                    Icons.my_location,
+                    color: selectedThemeData.primaryColor,
+                    size: 24,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      lang.enterLocationDetails,
+                      style: TextStyle(
+                        color: selectedThemeData.canvasColor,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 18,
+                      ),
                     ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        lang.enterLocationDetails,
-                        style: TextStyle(
-                          color: selectedThemeData.canvasColor,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 18,
+                  ),
+                ],
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      lang.homeShareLocationPrompt,
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: selectedThemeData.canvasColor
+                            .withValues(alpha: 0.8),
+                        height: 1.4,
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    if (locationDetected) ...[
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: selectedThemeData.cardColor,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: selectedThemeData.primaryColor
+                                .withValues(alpha: 0.5),
+                          ),
+                        ),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(
+                              Icons.check_circle_outline,
+                              color: Colors.green,
+                              size: 20,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    lang.homeLocationDetected,
+                                    style: TextStyle(
+                                      fontWeight: FontWeight.bold,
+                                      color: selectedThemeData.canvasColor,
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    detectedSummary,
+                                    style: TextStyle(
+                                      color: selectedThemeData.canvasColor
+                                          .withValues(alpha: 0.9),
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    if (locationError != null) ...[
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.red.withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: Colors.red.withValues(alpha: 0.3),
+                          ),
+                        ),
+                        child: Text(
+                          locationError!,
+                          style: const TextStyle(
+                            color: Colors.redAccent,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ),
+                      if (isPermanentlyDenied) ...[
+                        const SizedBox(height: 10),
+                        _tvDialogAction(
+                          onPressed: () async {
+                            await Geolocator.openAppSettings();
+                          },
+                          builder: (onPressed) => OutlinedButton.icon(
+                            onPressed: onPressed,
+                            icon: const Icon(Icons.settings, size: 16),
+                            label: Text(lang.homeOpenAppSettings),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: selectedThemeData.primaryColor,
+                              side: BorderSide(
+                                color: selectedThemeData.primaryColor,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (isServiceDisabled) ...[
+                        const SizedBox(height: 10),
+                        _tvDialogAction(
+                          onPressed: () async {
+                            await Geolocator.openLocationSettings();
+                          },
+                          builder: (onPressed) => OutlinedButton.icon(
+                            onPressed: onPressed,
+                            icon: const Icon(Icons.location_on, size: 16),
+                            label: Text(lang.locationEnable),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: selectedThemeData.primaryColor,
+                              side: BorderSide(
+                                color: selectedThemeData.primaryColor,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                    ],
+                    // ENTER LOCATION MANUALLY (existing address form)
+                    _tvDialogAction(
+                      onPressed: isFetching || isSaving
+                          ? null
+                          : () async {
+                              final saved =
+                                  await showEditAddressDialog(context);
+                              if (!saved) return;
+                              await StagedRegistrationService.instance
+                                  .markStepCompleted(
+                                step: StagedRegistrationStep.location,
+                                userId: provider.userObject.id,
+                              );
+                              if (dialogCtx.mounted) {
+                                Navigator.of(dialogCtx).pop();
+                              }
+                            },
+                      builder: (onPressed) => OutlinedButton.icon(
+                        onPressed: onPressed,
+                        icon: const Icon(Icons.edit_location_alt_outlined,
+                            size: 18),
+                        label: Text(lang.locationEnterManually),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: selectedThemeData.canvasColor,
+                          side: BorderSide(
+                            color: selectedThemeData.dividerColor,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          padding: const EdgeInsets.symmetric(vertical: 12),
                         ),
                       ),
                     ),
                   ],
                 ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                content: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text(
-                        'Share your current location to get regional content and personalized recommendations.',
-                        style: TextStyle(
-                          fontSize: 14,
-                          color: selectedThemeData.canvasColor
-                              .withValues(alpha: 0.8),
-                          height: 1.4,
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      if (locationDetected) ...[
-                        Container(
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: selectedThemeData.cardColor,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                              color: selectedThemeData.primaryColor
-                                  .withValues(alpha: 0.5),
+              ),
+              actionsPadding:
+                  const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              actions: [
+                Row(
+                  children: [
+                    // CANCEL BUTTON
+                    Expanded(
+                      child: _tvDialogAction(
+                        onPressed: isFetching || isSaving
+                            ? null
+                            : () {
+                                // Close dialog without requesting or saving location.
+                                // Does not mark location as completed; prevents repeating in current session.
+                                StagedRegistrationService.instance
+                                    .markStepHandledForLaunch();
+                                Navigator.of(dialogCtx).pop();
+                              },
+                        builder: (onPressed) => OutlinedButton(
+                          onPressed: onPressed,
+                          style: OutlinedButton.styleFrom(
+                            side: BorderSide(
+                              color: selectedThemeData.dividerColor,
                             ),
-                          ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Icon(
-                                Icons.check_circle_outline,
-                                color: Colors.green,
-                                size: 20,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      'Location Detected',
-                                      style: TextStyle(
-                                        fontWeight: FontWeight.bold,
-                                        color: selectedThemeData.canvasColor,
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      detectedSummary,
-                                      style: TextStyle(
-                                        color: selectedThemeData.canvasColor
-                                            .withValues(alpha: 0.9),
-                                        fontSize: 13,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                      ],
-                      if (locationError != null) ...[
-                        Container(
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: Colors.red.withValues(alpha: 0.1),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                              color: Colors.red.withValues(alpha: 0.3),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
                             ),
+                            padding: const EdgeInsets.symmetric(vertical: 12),
                           ),
                           child: Text(
-                            locationError!,
-                            style: const TextStyle(
-                              color: Colors.redAccent,
-                              fontSize: 13,
-                            ),
-                          ),
-                        ),
-                        if (isPermanentlyDenied) ...[
-                          const SizedBox(height: 10),
-                          OttTvFocus(
-                            borderRadius: 8,
-                            onTap: () async {
-                              await Geolocator.openAppSettings();
-                            },
-                            child: OutlinedButton.icon(
-                              onPressed: () async {
-                                await Geolocator.openAppSettings();
-                              },
-                              icon: const Icon(Icons.settings, size: 16),
-                              label: const Text('Open App Settings'),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: selectedThemeData.primaryColor,
-                                side: BorderSide(
-                                  color: selectedThemeData.primaryColor,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 12),
-                      ],
-                    ],
-                  ),
-                ),
-                actionsPadding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                actions: [
-                  Row(
-                    children: [
-                      // CANCEL BUTTON
-                      Expanded(
-                        child: OttTvFocus(
-                          borderRadius: 8,
-                          onTap: isFetching || isSaving
-                              ? null
-                              : () {
-                                  StagedRegistrationService.instance
-                                      .markStepHandledForLaunch();
-                                  Navigator.of(dialogCtx).pop();
-                                },
-                          child: OutlinedButton(
-                            onPressed: isFetching || isSaving
-                                ? null
-                                : () {
-                                    StagedRegistrationService.instance
-                                        .markStepHandledForLaunch();
-                                    Navigator.of(dialogCtx).pop();
-                                  },
-                            style: OutlinedButton.styleFrom(
-                              side: BorderSide(
-                                color: selectedThemeData.dividerColor,
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                            ),
-                            child: Text(
-                              'Cancel',
-                              style: TextStyle(
-                                color: selectedThemeData.canvasColor,
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                              ),
+                            lang.cancel,
+                            style: TextStyle(
+                              color: selectedThemeData.canvasColor,
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
                             ),
                           ),
                         ),
                       ),
-                      const SizedBox(width: 12),
-                      // USE CURRENT LOCATION / SAVE LOCATION BUTTON
-                      Expanded(
-                        child: OttTvFocus(
-                          borderRadius: 8,
-                          autofocus: true,
-                          onTap: isFetching || isSaving
-                              ? null
-                              : () async {
-                                  if (locationDetected) {
+                    ),
+                    const SizedBox(width: 12),
+                    // USE CURRENT LOCATION / SAVE LOCATION BUTTON
+                    Expanded(
+                      child: _tvDialogAction(
+                        onPressed: isFetching || isSaving
+                            ? null
+                            : () async {
+                                if (locationDetected) {
+                                  // Save already detected location
+                                  setDialogState(() {
+                                    isSaving = true;
+                                  });
+                                  final saveResult =
+                                      await provider.updateUserLocation();
+                                  setDialogState(() {
+                                    isSaving = false;
+                                  });
+
+                                  if (saveResult['success'] == true) {
+                                    await StagedRegistrationService.instance
+                                        .markStepCompleted(
+                                      step: StagedRegistrationStep.location,
+                                      userId: provider.userObject.id,
+                                    );
+                                    if (context.mounted) {
+                                      CustomToast.show(
+                                        context,
+                                        lang.profileUpdatedSuccessfully,
+                                        isSuccess: true,
+                                      );
+                                    }
+                                    Navigator.of(dialogCtx).pop();
+                                  } else {
                                     setDialogState(() {
+                                      locationError =
+                                          saveResult['message']?.toString() ??
+                                              lang.homeFailedToSaveLocation;
+                                    });
+                                  }
+                                } else {
+                                  // Fetch current location via device GPS + Google Geocoding
+                                  setDialogState(() {
+                                    isFetching = true;
+                                    locationError = null;
+                                    isPermanentlyDenied = false;
+                                    isServiceDisabled = false;
+                                  });
+
+                                  final fetchResult = await provider
+                                      .fetchAndApplyCurrentDeviceLocation();
+
+                                  if (fetchResult['success'] == true) {
+                                    final city =
+                                        fetchResult['city']?.toString() ?? '';
+                                    final state =
+                                        fetchResult['state']?.toString() ?? '';
+                                    final country =
+                                        fetchResult['country']?.toString() ??
+                                            '';
+                                    final summary = [city, state, country]
+                                        .where((s) => s.isNotEmpty)
+                                        .join(', ');
+
+                                    setDialogState(() {
+                                      isFetching = false;
+                                      locationDetected = true;
+                                      detectedSummary = summary.isNotEmpty
+                                          ? summary
+                                          : (fetchResult['formattedAddress']
+                                                  ?.toString() ??
+                                              lang.homeCurrentLocation);
                                       isSaving = true;
                                     });
+
+                                    // Save the resolved location using existing API
                                     final saveResult =
                                         await provider.updateUserLocation();
                                     setDialogState(() {
@@ -3495,229 +3668,62 @@ class _HomePageState extends State<HomePage>
                                       setDialogState(() {
                                         locationError = saveResult['message']
                                                 ?.toString() ??
-                                            'Failed to save location';
+                                            lang.homeFailedToSaveLocationToProfile;
                                       });
                                     }
                                   } else {
                                     setDialogState(() {
-                                      isFetching = true;
-                                      locationError = null;
-                                      isPermanentlyDenied = false;
-                                    });
-
-                                    final fetchResult = await provider
-                                        .fetchAndApplyCurrentDeviceLocation();
-
-                                    if (fetchResult['success'] == true) {
-                                      final city =
-                                          fetchResult['city']?.toString() ?? '';
-                                      final state =
-                                          fetchResult['state']?.toString() ?? '';
-                                      final country =
-                                          fetchResult['country']?.toString() ??
-                                              '';
-                                      final summary = [city, state, country]
-                                          .where((s) => s.isNotEmpty)
-                                          .join(', ');
-
-                                      setDialogState(() {
-                                        isFetching = false;
-                                        locationDetected = true;
-                                        detectedSummary = summary.isNotEmpty
-                                            ? summary
-                                            : (fetchResult['formattedAddress']
-                                                    ?.toString() ??
-                                                'Current Location');
-                                        isSaving = true;
-                                      });
-
-                                      final saveResult =
-                                          await provider.updateUserLocation();
-                                      setDialogState(() {
-                                        isSaving = false;
-                                      });
-
-                                      if (saveResult['success'] == true) {
-                                        await StagedRegistrationService.instance
-                                            .markStepCompleted(
-                                          step: StagedRegistrationStep.location,
-                                          userId: provider.userObject.id,
-                                        );
-                                        if (context.mounted) {
-                                          CustomToast.show(
-                                            context,
-                                            lang.profileUpdatedSuccessfully,
-                                            isSuccess: true,
-                                          );
-                                        }
-                                        Navigator.of(dialogCtx).pop();
-                                      } else {
-                                        setDialogState(() {
-                                          locationError = saveResult['message']
-                                                  ?.toString() ??
-                                              'Failed to save location to profile';
-                                        });
-                                      }
-                                    } else {
-                                      setDialogState(() {
-                                        isFetching = false;
-                                        locationError = fetchResult['error']
-                                                ?.toString() ??
-                                            'Could not determine your location';
-                                        isPermanentlyDenied =
-                                            fetchResult['isPermanentlyDenied'] ==
-                                                true;
-                                      });
-                                    }
-                                  }
-                                },
-                          child: ElevatedButton(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: selectedThemeData.primaryColor,
-                              foregroundColor: Colors.white,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                            ),
-                            onPressed: isFetching || isSaving
-                                ? null
-                                : () async {
-                                    if (locationDetected) {
-                                      setDialogState(() {
-                                        isSaving = true;
-                                      });
-                                      final saveResult =
-                                          await provider.updateUserLocation();
-                                      setDialogState(() {
-                                        isSaving = false;
-                                      });
-
-                                      if (saveResult['success'] == true) {
-                                        await StagedRegistrationService.instance
-                                            .markStepCompleted(
-                                          step: StagedRegistrationStep.location,
-                                          userId: provider.userObject.id,
-                                        );
-                                        if (context.mounted) {
-                                          CustomToast.show(
-                                            context,
-                                            lang.profileUpdatedSuccessfully,
-                                            isSuccess: true,
-                                          );
-                                        }
-                                        Navigator.of(dialogCtx).pop();
-                                      } else {
-                                        setDialogState(() {
-                                          locationError = saveResult['message']
-                                                  ?.toString() ??
-                                              'Failed to save location';
-                                        });
-                                      }
-                                    } else {
-                                      setDialogState(() {
-                                        isFetching = true;
-                                        locationError = null;
-                                        isPermanentlyDenied = false;
-                                      });
-
-                                      final fetchResult = await provider
-                                          .fetchAndApplyCurrentDeviceLocation();
-
-                                      if (fetchResult['success'] == true) {
-                                        final city =
-                                            fetchResult['city']?.toString() ??
-                                                '';
-                                        final state =
-                                            fetchResult['state']?.toString() ??
-                                                '';
-                                        final country = fetchResult['country']
-                                                ?.toString() ??
-                                            '';
-                                        final summary = [city, state, country]
-                                            .where((s) => s.isNotEmpty)
-                                            .join(', ');
-
-                                        setDialogState(() {
-                                          isFetching = false;
-                                          locationDetected = true;
-                                          detectedSummary = summary.isNotEmpty
-                                              ? summary
-                                              : (fetchResult['formattedAddress']
-                                                      ?.toString() ??
-                                                  'Current Location');
-                                          isSaving = true;
-                                        });
-
-                                        final saveResult =
-                                            await provider.updateUserLocation();
-                                        setDialogState(() {
-                                          isSaving = false;
-                                        });
-
-                                        if (saveResult['success'] == true) {
-                                          await StagedRegistrationService
-                                              .instance
-                                              .markStepCompleted(
-                                            step:
-                                                StagedRegistrationStep.location,
-                                            userId: provider.userObject.id,
-                                          );
-                                          if (context.mounted) {
-                                            CustomToast.show(
-                                              context,
-                                              lang.profileUpdatedSuccessfully,
-                                              isSuccess: true,
-                                            );
-                                          }
-                                          Navigator.of(dialogCtx).pop();
-                                        } else {
-                                          setDialogState(() {
-                                            locationError = saveResult['message']
-                                                    ?.toString() ??
-                                                'Failed to save location to profile';
-                                          });
-                                        }
-                                      } else {
-                                        setDialogState(() {
-                                          isFetching = false;
-                                          locationError = fetchResult['error']
-                                                  ?.toString() ??
-                                              'Could not determine your location';
-                                          isPermanentlyDenied = fetchResult[
-                                                  'isPermanentlyDenied'] ==
+                                      isFetching = false;
+                                      locationError = fetchResult['error']
+                                              ?.toString() ??
+                                          lang.homeCouldNotDetermineLocation;
+                                      isPermanentlyDenied =
+                                          fetchResult['isPermanentlyDenied'] ==
                                               true;
-                                        });
-                                      }
-                                    }
-                                  },
-                            child: isFetching || isSaving
-                                ? const SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: Colors.white,
-                                    ),
-                                  )
-                                : Text(
-                                    locationDetected
-                                        ? 'Save Location'
-                                        : 'Use Current Location',
-                                    style: const TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.bold,
-                                      color: Colors.white,
-                                    ),
-                                    textAlign: TextAlign.center,
-                                  ),
+                                      isServiceDisabled =
+                                          fetchResult['isServiceDisabled'] ==
+                                              true;
+                                    });
+                                  }
+                                }
+                              },
+                        autofocus: true,
+                        builder: (onPressed) => ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: selectedThemeData.primaryColor,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            padding: const EdgeInsets.symmetric(vertical: 12),
                           ),
+                          onPressed: onPressed,
+                          child: isFetching || isSaving
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : Text(
+                                  locationDetected
+                                      ? lang.homeSaveLocation
+                                      : lang.homeUseCurrentLocation,
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.white,
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
                         ),
                       ),
-                    ],
-                  ),
-                ],
-              ),
+                    ),
+                  ],
+                ),
+              ],
             );
           },
         );
@@ -3726,7 +3732,6 @@ class _HomePageState extends State<HomePage>
     StagedRegistrationService.instance.setDialogActive(false);
   }
 }
-
 
 /// Android TV: "View all" tile at the end of a row, built at the movie
 /// card's design size (scaled with the row like the cards).
@@ -3787,7 +3792,7 @@ class _TvViewAllTileState extends State<_TvViewAllTile> {
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    'View all',
+                    AppLocalizations.of(context)!.homeSeeAll,
                     style: TextStyle(
                       color: theme.canvasColor,
                       fontSize: 20,

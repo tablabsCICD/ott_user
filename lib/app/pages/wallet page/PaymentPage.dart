@@ -1,9 +1,18 @@
+import 'dart:async';
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:ott/app/core/payment/razorpay/razorpay_wallet_verification.dart';
+import 'package:ott/app/core/payment/razorpay/wallet_api_debug_log.dart';
+import 'package:ott/app/core/payment/razorpay/wallet_order_diagnostics.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:ott/app/core/services/PaymentService.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
-import 'package:ott/app/widgets/tv/tv_design.dart';
+import 'package:ott/app/widgets/payment_status_dialog.dart' show PaymentNotice;
 import 'package:ott/device/utils/ResponsiveWidget.dart';
+import 'package:ott/l10n/app_localizations.dart';
 
 class PaymentPage extends StatefulWidget {
   const PaymentPage({
@@ -11,33 +20,67 @@ class PaymentPage extends StatefulWidget {
     required this.amount,
     this.description = 'Add Money to Wallet',
     this.plan = 0,
+    this.paymentService,
   });
 
   final double amount;
   final String description;
   final int plan;
 
+  /// Defaults to a new [PaymentService]; tests pass one that records calls.
+  final PaymentService? paymentService;
+
   @override
   State<PaymentPage> createState() => _PaymentPageState();
 }
 
 class _PaymentPageState extends State<PaymentPage> {
-  final PaymentService _paymentService = PaymentService();
+  late final PaymentService _paymentService =
+      widget.paymentService ?? PaymentService();
   bool _isLoading = true;
-  String _status = 'Preparing secure checkout...';
+  String? _status;
+
+  /// Razorpay reported success and the backend is confirming the credit.
+  bool _confirming = false;
   bool _checkoutStarted = false;
+
+  /// The local recharge attempt for this screen (created on open, which is
+  /// the moment the user pressed Proceed to Pay).
+  Future<PendingRazorpayVerification?>? _attempt;
+  bool _checkoutOpened = false;
+  bool _finished = false;
+
+  RazorpayWalletVerificationService get _verification =>
+      RazorpayWalletVerificationService.instance;
+
+  Future<PendingRazorpayVerification?> _ensureAttempt() =>
+      _attempt ??= () async {
+        if (!RazorpayWalletVerificationService.isSupportedPlatform) {
+          return null;
+        }
+        final user =
+            await LocalSharePreferences.localSharePreferences.getUser();
+        if (user?.id == null) return null;
+        return _verification.beginAttempt(
+          userId: user!.id!,
+          amountPaise: (widget.amount * 100).round(),
+          plan: widget.plan,
+        );
+      }();
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      unawaited(_ensureAttempt());
       if (ResponsiveWidget.isMobile(context)) {
         _startPaymentFlow();
       } else {
         setState(() {
           _isLoading = false;
-          _status = 'Ready to open secure Razorpay checkout.';
+          _status =
+              AppLocalizations.of(context)!.payReadyToOpenRazorpayCheckout;
         });
       }
     });
@@ -46,12 +89,13 @@ class _PaymentPageState extends State<PaymentPage> {
   Future<void> _startPaymentFlow() async {
     if (_checkoutStarted) return;
     _checkoutStarted = true;
+    final lang = AppLocalizations.of(context)!;
 
     try {
       if (mounted) {
         setState(() {
           _isLoading = true;
-          _status = 'Preparing secure checkout...';
+          _status = lang.payPreparingSecureCheckout;
         });
       }
 
@@ -59,8 +103,7 @@ class _PaymentPageState extends State<PaymentPage> {
         _finish(
           PaymentResult(
             success: false,
-            message:
-                'Razorpay checkout is only available on web, Android, and iOS.',
+            message: lang.payCheckoutUnsupportedPlatform,
           ),
         );
         return;
@@ -69,34 +112,51 @@ class _PaymentPageState extends State<PaymentPage> {
       final user = await LocalSharePreferences.localSharePreferences.getUser();
       if (user?.id == null) {
         _finish(
-          const PaymentResult(
+          PaymentResult(
             success: false,
-            message: 'Please log in again to continue payment.',
+            message: lang.payLoginAgainToContinue,
           ),
         );
         return;
       }
 
-      final userCountry = (user?.location?.country ?? '').trim();
-      final country = userCountry.isNotEmpty
-          ? userCountry
-          : WidgetsBinding.instance.platformDispatcher.locale.countryCode;
+      final attempt = await _ensureAttempt();
 
-      // Matches the gateway PaymentService will actually use (Razorpay for
-      // everyone while Stripe is disabled).
-      final isRazorpay = PaymentGatewaySelector.selectGateway(country: country) ==
-          PaymentGatewayType.razorpay;
+      // Razorpay is the wallet gateway for every country; the user's
+      // country, locale or mobile code never changes the gateway.
+      if (RazorpayWalletVerificationService.isSupportedPlatform) {
+        // Never ask for a second payment while an earlier one that
+        // Razorpay already took is still being credited.
+        final unresolved = await _verification.unresolvedPaymentFor(user!.id!);
+        if (unresolved != null) {
+          // This attempt never started: remove it and show the earlier one.
+          if (attempt != null) {
+            await _verification.discardUnstartedAttempt(attempt.localId);
+          }
+          if (!mounted) return;
+          _finish(
+            PaymentResult(
+              success: false,
+              pendingVerification: true,
+              message: lang.walletPreviousPaymentPending,
+              orderId: unresolved.orderId,
+              paymentId: unresolved.paymentId,
+              localId: unresolved.localId,
+            ),
+          );
+          return;
+        }
+        if (!mounted) return;
+      }
 
       setState(() {
-        _status = isRazorpay
-            ? 'Creating Razorpay order...'
-            : 'Creating Stripe checkout session...';
+        _status = lang.payCreatingRazorpayOrder;
       });
 
       final order = await _paymentService.createOrder(
         amount: widget.amount,
         userId: user!.id!,
-        country: country,
+        idempotencyKey: attempt?.attemptRef,
       );
 
       if (!mounted) {
@@ -104,25 +164,91 @@ class _PaymentPageState extends State<PaymentPage> {
       }
 
       setState(() {
-        _status = isRazorpay
-            ? 'Opening Razorpay checkout...'
-            : 'Opening Stripe checkout...';
+        _status = lang.payOpeningRazorpayCheckout;
       });
 
+      _checkoutOpened = true;
       final result = await _paymentService.openCheckout(
+        localId: attempt?.localId,
         order: order,
         amount: widget.amount,
         description: widget.description,
         plan: widget.plan,
-        country: country,
+        onConfirming: () {
+          if (!mounted) return;
+          setState(() {
+            _confirming = true;
+            _status = lang.payStatusConfirmingMessage;
+          });
+        },
       );
 
       _finish(result);
-    } catch (error) {
+    } on WalletOrderException catch (error) {
+      // Order creation failed: checkout was never opened. Keep the HTTP
+      // status; the full report goes to the debug console only.
+      if (kDebugMode) {
+        final report = await _buildDebugReport(error);
+        if (report != null) WalletApiDebugLog.block(report);
+      }
+      // Timeout / no connection / 5xx: the order may exist, so the local
+      // attempt is kept unresolved. Checkout never opened, so nothing was
+      // paid: this is never reported as an interrupted payment.
+      final ambiguous = error.kind == WalletOrderFailureKind.network ||
+          error.kind == WalletOrderFailureKind.backendError ||
+          error.kind == WalletOrderFailureKind.upstreamOrGateway;
+      final attempt = await _attemptOrNull();
+      if (attempt != null) {
+        await _verification.markOrderFailed(attempt.localId,
+            ambiguous: ambiguous);
+      }
+      // Only a request that got no HTTP response can be a connectivity
+      // problem, and only when the device itself reports no connection.
+      final offline = error.kind == WalletOrderFailureKind.network &&
+          !await _verification.isDeviceOnline();
+      final notice = offline
+          ? PaymentNotice.offlineBeforePayment
+          : ambiguous
+              ? PaymentNotice.serviceUnavailable
+              : PaymentNotice.notStarted;
+      _logDialogTrigger(
+        notice: notice,
+        localId: attempt?.localId,
+        kind: error.kind.name,
+        httpStatus: error.httpStatus,
+        exceptionType: error.last?.exceptionType,
+        online: !offline,
+        elapsed: error.last?.duration,
+      );
       _finish(
         PaymentResult(
           success: false,
-          message: error.toString(),
+          notice: notice,
+          message: _orderFailureMessage(lang, error),
+          errorCode: error.httpStatus,
+          localId: attempt?.localId,
+        ),
+      );
+    } catch (error) {
+      final attempt = await _attemptOrNull();
+      if (attempt != null && !_checkoutOpened) {
+        await _verification.markOrderFailed(attempt.localId, ambiguous: true);
+      }
+      _logDialogTrigger(
+        notice: _checkoutOpened ? 'unexpected_after_checkout' : 'not_started',
+        localId: attempt?.localId,
+        kind: 'unexpected',
+        exceptionType: error.runtimeType.toString(),
+      );
+      _finish(
+        PaymentResult(
+          success: false,
+          // An app error before checkout is not a connection problem.
+          notice: _checkoutOpened ? null : PaymentNotice.notStarted,
+          message: _checkoutOpened
+              ? error.toString()
+              : lang.payStatusNotStartedMessage,
+          localId: attempt?.localId,
         ),
       );
     } finally {
@@ -130,13 +256,82 @@ class _PaymentPageState extends State<PaymentPage> {
     }
   }
 
+  /// The local attempt, or null when creating it failed.
+  Future<PendingRazorpayVerification?> _attemptOrNull() async {
+    try {
+      return await _attempt;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Debug builds only; never logs tokens, signatures or payment details.
+  static void _logDialogTrigger({
+    required String notice,
+    required String? localId,
+    required String kind,
+    int? httpStatus,
+    String? exceptionType,
+    bool? online,
+    Duration? elapsed,
+  }) {
+    if (!kDebugMode) return;
+    debugPrint('[WALLET_RECHARGE] DIALOG_TRIGGER source=create_order '
+        'stage=before_checkout local=${localId ?? '-'} result=$notice '
+        'failure=$kind http=${httpStatus ?? '-'} '
+        'exception=${exceptionType ?? '-'} online=${online ?? '-'} '
+        'elapsedMs=${elapsed?.inMilliseconds ?? '-'} '
+        'endpoint=POST api/razorpay/create-order');
+  }
+
+  String _orderFailureMessage(
+    AppLocalizations lang,
+    WalletOrderException error,
+  ) {
+    switch (error.kind) {
+      case WalletOrderFailureKind.network:
+        return lang.walletOrderFailedNetwork;
+      case WalletOrderFailureKind.invalidOrder:
+        return lang.walletOrderFailedInvalid;
+      case WalletOrderFailureKind.authentication:
+        return lang.walletOrderFailedSignIn;
+      case WalletOrderFailureKind.requestRejected:
+      case WalletOrderFailureKind.backendError:
+      case WalletOrderFailureKind.upstreamOrGateway:
+        return lang.walletOrderFailedHttp('${error.httpStatus ?? '-'}');
+    }
+  }
+
+  Future<String?> _buildDebugReport(WalletOrderException error) async {
+    try {
+      var appVersion = 'unknown';
+      try {
+        final info = await PackageInfo.fromPlatform();
+        appVersion = '${info.version} (build ${info.buildNumber})';
+      } catch (_) {}
+      final platform = kIsWeb ? 'Web' : Platform.operatingSystem;
+      final device = kIsWeb
+          ? 'Browser'
+          : '${Platform.operatingSystem} ${Platform.operatingSystemVersion}';
+      return error.buildReport(
+        appVersion: appVersion,
+        platform: platform,
+        device: device,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   void _finish(PaymentResult result) {
+    _finished = true;
     if (!mounted) {
       return;
     }
 
     setState(() {
       _isLoading = false;
+      _confirming = false;
       _status = result.message;
     });
 
@@ -145,297 +340,137 @@ class _PaymentPageState extends State<PaymentPage> {
 
   @override
   void dispose() {
+    // Left before checkout opened (back button, Cancel): nothing was paid.
+    // The attempt stays in history as Cancelled; no dialog is shown.
+    if (!_finished && !_checkoutOpened) {
+      final attempt = _attempt;
+      if (attempt != null) {
+        unawaited(attempt.then((a) {
+          if (a != null) {
+            return _verification.cancelAttempt(a.localId,
+                reason: 'left_before_checkout');
+          }
+        }));
+      }
+    }
     _paymentService.dispose();
     super.dispose();
   }
 
-  void _cancelPayment() {
-    Navigator.pop(
-      context,
-      PaymentResult(
-        success: false,
-        message: 'Payment cancelled.',
-      ).toMap(),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    if (ResponsiveWidget.isAndroidTv(context)) return _buildTv(context);
-
     final isTvLayout = ResponsiveWidget.isTabletOrTv(context);
     final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
 
-    return Scaffold(
-      backgroundColor: isTvLayout ? theme.scaffoldBackgroundColor : null,
-      body: Center(
-        child: Padding(
-          padding: EdgeInsets.all(isTvLayout ? 48 : 24),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: isTvLayout ? 560 : 360),
-            child: Card(
-              color: isTvLayout ? theme.cardColor : null,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(isTvLayout ? 24 : 12),
-              ),
-              child: Padding(
-                padding: EdgeInsets.all(isTvLayout ? 32 : 20),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.lock_rounded,
-                      color: theme.primaryColor,
-                      size: isTvLayout ? 52 : 36,
-                    ),
-                    const SizedBox(height: 16),
-                    if (_isLoading)
-                      CircularProgressIndicator(color: theme.primaryColor),
-                    if (_isLoading) const SizedBox(height: 16),
-                    Text(
-                      _status,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: theme.canvasColor,
-                        fontSize: isTvLayout ? 20 : null,
-                        fontWeight: isTvLayout ? FontWeight.w600 : null,
-                      ),
-                    ),
-                    if (isTvLayout && !_isLoading) ...[
-                      const SizedBox(height: 24),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          OttTvFocus(
-                            autofocus: true,
-                            onTap: _startPaymentFlow,
-                            child: ElevatedButton.icon(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: theme.primaryColor,
-                                foregroundColor: Colors.white,
-                                minimumSize: const Size(220, 54),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
-                              ),
-                              onPressed: _startPaymentFlow,
-                              icon: const Icon(Icons.payment_rounded),
-                              label: const Text('Open Checkout'),
-                            ),
-                          ),
-                          const SizedBox(width: 16),
-                          OttTvFocus(
-                            onTap: _cancelPayment,
-                            child: OutlinedButton(
-                              style: OutlinedButton.styleFrom(
-                                minimumSize: const Size(150, 54),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
-                              ),
-                              onPressed: _cancelPayment,
-                              child: const Text('Cancel'),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ],
+    // No leaving (and paying again) while the payment is being confirmed.
+    return PopScope(
+      canPop: !_confirming,
+      child: Scaffold(
+        backgroundColor: isTvLayout ? theme.scaffoldBackgroundColor : null,
+        body: Center(
+          child: Padding(
+            padding: EdgeInsets.all(isTvLayout ? 48 : 24),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: isTvLayout ? 560 : 360),
+              child: Card(
+                color: isTvLayout ? theme.cardColor : null,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(isTvLayout ? 24 : 12),
                 ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  // ---------------- Android TV ----------------
-
-  String get _tvAmountLabel => widget.amount % 1 == 0
-      ? widget.amount.toStringAsFixed(0)
-      : widget.amount.toStringAsFixed(2);
-
-  /// Android TV: compact, centred secure-checkout panel on the 540 px canvas.
-  /// Same state and handlers as the other layouts ([_startPaymentFlow],
-  /// [_cancelPayment]); only the presentation differs.
-  Widget _buildTv(BuildContext context) {
-    final theme = Theme.of(context);
-    final muted = theme.canvasColor.withValues(alpha: 0.62);
-
-    return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(TvDesign.pageGutter),
-          child: Container(
-            width: 400,
-            padding: const EdgeInsets.fromLTRB(24, 22, 24, 22),
-            decoration: BoxDecoration(
-              color: theme.cardColor,
-              borderRadius: BorderRadius.circular(TvDesign.panelRadius),
-              border: Border.all(
-                color: theme.canvasColor.withValues(alpha: 0.06),
-              ),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 34,
-                      height: 34,
-                      decoration: BoxDecoration(
-                        color: theme.primaryColor.withValues(alpha: 0.16),
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(
+                child: Padding(
+                  padding: EdgeInsets.all(isTvLayout ? 32 : 20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
                         Icons.lock_rounded,
                         color: theme.primaryColor,
-                        size: 18,
+                        size: isTvLayout ? 52 : 36,
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Secure checkout',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TvDesign.sectionTitle(theme),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            widget.description,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TvDesign.caption(theme),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 10,
-                  ),
-                  decoration: BoxDecoration(
-                    color: theme.scaffoldBackgroundColor,
-                    borderRadius: BorderRadius.circular(TvDesign.cardRadius),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          'Amount',
-                          style: TextStyle(
-                            color: muted,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
+                      const SizedBox(height: 16),
+                      if (_isLoading)
+                        CircularProgressIndicator(color: theme.primaryColor),
+                      if (_isLoading) const SizedBox(height: 16),
+                      if (_confirming) ...[
+                        Text(
+                          lang.payStatusConfirmingTitle,
+                          key: const ValueKey('payment-confirming-title'),
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
-                      ),
+                        const SizedBox(height: 8),
+                      ],
                       Text(
-                        '₹ $_tvAmountLabel',
+                        _status ?? lang.payPreparingSecureCheckout,
+                        textAlign: TextAlign.center,
                         style: TextStyle(
                           color: theme.canvasColor,
-                          fontSize: 18,
-                          fontWeight: FontWeight.w800,
+                          fontSize: isTvLayout ? 20 : null,
+                          fontWeight: isTvLayout ? FontWeight.w600 : null,
                         ),
                       ),
+                      if (isTvLayout && !_isLoading) ...[
+                        const SizedBox(height: 24),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            OttTvFocus(
+                              autofocus: true,
+                              onTap: _startPaymentFlow,
+                              child: ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: theme.primaryColor,
+                                  foregroundColor: Colors.white,
+                                  minimumSize: const Size(220, 54),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                ),
+                                onPressed: _startPaymentFlow,
+                                icon: const Icon(Icons.payment_rounded),
+                                label: Text(lang.payOpenCheckout),
+                              ),
+                            ),
+                            const SizedBox(width: 16),
+                            OttTvFocus(
+                              onTap: () => Navigator.pop(
+                                context,
+                                const PaymentResult(
+                                  success: false,
+                                  cancelled: true,
+                                  message:
+                                      PaymentResult.defaultCancelledMessage,
+                                ).toMap(),
+                              ),
+                              child: OutlinedButton(
+                                style: OutlinedButton.styleFrom(
+                                  minimumSize: const Size(150, 54),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                ),
+                                onPressed: () => Navigator.pop(
+                                  context,
+                                  const PaymentResult(
+                                    success: false,
+                                    cancelled: true,
+                                    message:
+                                        PaymentResult.defaultCancelledMessage,
+                                  ).toMap(),
+                                ),
+                                child: Text(lang.cancel),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    if (_isLoading) ...[
-                      SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: theme.primaryColor,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                    ],
-                    Expanded(
-                      child: Text(
-                        _status,
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: theme.canvasColor.withValues(alpha: 0.85),
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                if (!_isLoading) ...[
-                  const SizedBox(height: 18),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: SizedBox(
-                          height: 36,
-                          child: ElevatedButton.icon(
-                            autofocus: true,
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: theme.primaryColor,
-                              foregroundColor: Colors.white,
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 14),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                            ),
-                            onPressed: _startPaymentFlow,
-                            icon: const Icon(Icons.payment_rounded, size: 16),
-                            label: const Text(
-                              'Open Checkout',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      SizedBox(
-                        height: 36,
-                        child: OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: theme.canvasColor,
-                            padding: const EdgeInsets.symmetric(horizontal: 18),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                          ),
-                          onPressed: _cancelPayment,
-                          child: const Text(
-                            'Cancel',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ],
+              ),
             ),
           ),
         ),

@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:ott/app/widgets/movieCard.dart';
@@ -5,6 +6,8 @@ import 'package:ott/app/widgets/tv_card_scale.dart';
 import 'package:ott/app/route/route_observer.dart';
 import 'package:ott/data/models/content.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
+import 'package:ott/l10n/app_localizations.dart';
+import 'package:ott/app/widgets/filmytell_app_bar.dart';
 
 class CategoryContentPage extends StatefulWidget {
   final String categoryTitle;
@@ -23,12 +26,17 @@ class CategoryContentPage extends StatefulWidget {
 class _CategoryContentPageState extends State<CategoryContentPage>
     with RouteAware, WidgetsBindingObserver {
   static const double _autoPlayVisibilityThreshold = 0.70;
-  static const double _cardHeight = 270;
-  static const double _gap = 8;
+  static const double _cardHeight = MovieCard.standardHeight;
+  static const double _gap = 16;
+
+  /// Android TV: design height/gap of the (uniformly scaled) TV grid cards.
+  static const double _tvCardHeight = 270;
+  static const double _tvGap = 8;
 
   final ScrollController _scrollController = ScrollController();
   final ValueNotifier<int?> _activeIndex = ValueNotifier<int?>(null);
   late List<Content> _contents;
+  int _crossAxisCount = 1;
   PageRoute<dynamic>? _route;
   bool _routeIsActive = true;
   bool _appIsActive = true;
@@ -109,19 +117,25 @@ class _CategoryContentPageState extends State<CategoryContentPage>
     final rowExtent = _cardHeight + _gap;
     final viewStart = _scrollController.offset;
     final viewEnd = viewStart + viewport;
+    final crossCount = _crossAxisCount < 1 ? 1 : _crossAxisCount;
+    final totalRows = (_contents.length / crossCount).ceil();
+    final firstRow =
+        (viewStart / rowExtent).floor().clamp(0, totalRows - 1).toInt();
+    final lastRow =
+        ((viewEnd - 0.001) / rowExtent).floor().clamp(0, totalRows - 1).toInt();
     final first =
-        (viewStart / rowExtent).floor().clamp(0, _contents.length - 1).toInt();
-    final last = ((viewEnd - 0.001) / rowExtent)
-        .floor()
+        (firstRow * crossCount).clamp(0, _contents.length - 1).toInt();
+    final last = (((lastRow + 1) * crossCount) - 1)
         .clamp(0, _contents.length - 1)
         .toInt();
     int? index;
     double bestVisibility = 0;
     for (var candidate = first; candidate <= last; candidate++) {
-      if (!(_contents[candidate].trailerUrl?.trim().isNotEmpty ?? false)) {
+      if (!_contents[candidate].hasValidTrailer) {
         continue;
       }
-      final itemStart = candidate * rowExtent;
+      final candidateRow = (candidate / crossCount).floor();
+      final itemStart = candidateRow * rowExtent;
       final itemEnd = itemStart + _cardHeight;
       final overlap = (itemEnd.clamp(viewStart, viewEnd) -
               itemStart.clamp(viewStart, viewEnd))
@@ -168,28 +182,19 @@ class _CategoryContentPageState extends State<CategoryContentPage>
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
-      appBar: AppBar(
+      appBar: FilmytellAppBar(
         automaticallyImplyLeading: !(kIsWeb || ResponsiveWidget.isTv(context)),
-        backgroundColor: theme.primaryColor,
-        foregroundColor: Colors.white,
-        title: Text(
-          widget.categoryTitle,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontWeight: FontWeight.w700),
-        ),
+        title: widget.categoryTitle,
       ),
       body: _contents.isEmpty
-          ? const Center(
-              child: Text('No content available'),
+          ? Center(
+              child: Text(AppLocalizations.of(context)!.noContentAvailable),
             )
           : Padding(
               padding: const EdgeInsets.symmetric(vertical: 10.0),
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final isDesktop = ResponsiveWidget.isDesktop(context);
-                  final isTablet = ResponsiveWidget.isTablet(context);
-                  final isMobile = ResponsiveWidget.isMobile(context);
                   final horizontalPadding = isDesktop
                       ? 18.0
                       : ResponsiveWidget.isTablet(context)
@@ -266,96 +271,63 @@ class _CategoryContentPageState extends State<CategoryContentPage>
                   );
              */
 
-                  if (isMobile) {
-                    final cardWidth = availableWidth.toDouble();
+                  // Standardized card dimensions per platform & responsive breakpoint
+                  final double cardWidth;
+                  const double cardHeight = MovieCard.standardHeight; // 235.0
+                  const double gap = 16.0;
 
-                    return Column(
-                      children: [
-                        /*  Padding(
-                          padding: EdgeInsets.fromLTRB(
-                            horizontalPadding,
-                            8,
-                            horizontalPadding,
-                            10,
-                          ),
-                          child: header,
-                        ), */
-                        Expanded(
-                          child: ListView.separated(
-                            controller: _scrollController,
-                            padding: EdgeInsets.fromLTRB(
-                              horizontalPadding,
-                              0,
-                              horizontalPadding,
-                              16,
-                            ),
-                            itemCount: _contents.length,
-                            separatorBuilder: (_, __) =>
-                                const SizedBox(height: _gap),
-                            itemBuilder: (context, index) {
-                              final content = _contents[index];
-                              return SizedBox(
-                                width: cardWidth,
-                                height: _cardHeight,
-                                child: MovieCard(
-                                  movie: content,
-                                  index: index,
-                                  activeIndexListenable: _activeIndex,
-                                  cardWidth: cardWidth,
-                                  cardMargin: 0,
-                                  onContentUpdated: _replaceContent,
-                                ),
-                              );
-                            },
-                          ),
-                        ),
-                      ],
-                    );
+                  if (availableWidth >= 1800) {
+                    cardWidth = MovieCard.desktopCardWidth; // 300.0
+                  } else if (availableWidth >= 1024) {
+                    cardWidth = MovieCard.laptopCardWidth; // 300.0
+                  } else if (availableWidth >= 600) {
+                    cardWidth = MovieCard.tabletCardWidth; // 300.0
+                  } else {
+                    cardWidth = MovieCard.mobileCardWidth; // 300.0
                   }
 
                   final isTv = ResponsiveWidget.isAndroidTv(context);
-                  final targetCardWidth = isDesktop ? 312.0 : 296.0;
                   int crossAxisCount =
-                      ((availableWidth + _gap) / (targetCardWidth + _gap))
-                          .floor();
+                      ((availableWidth + gap) / (cardWidth + gap)).floor();
                   if (crossAxisCount < 1) crossAxisCount = 1;
-                  if (isTablet && crossAxisCount > 3) crossAxisCount = 3;
-                  if (isDesktop && crossAxisCount > 4) crossAxisCount = 4;
                   // TV: same number of (scaled-down) cards per row as the
                   // home rows.
                   if (isTv) crossAxisCount = TvCardScale.visibleCards.floor();
+                  _crossAxisCount = crossAxisCount;
 
-                  final cardWidth =
-                      (availableWidth - ((crossAxisCount - 1) * _gap)) /
-                          crossAxisCount;
+                  // Keep card dimensions stable within each breakpoint:
+                  // Center the grid of consistently sized cards, absorbing remaining space into side padding
+                  final totalGridWidth = (crossAxisCount * cardWidth) +
+                      ((crossAxisCount - 1) * gap);
+                  final centeringPadding =
+                      math.max(0.0, (availableWidth - totalGridWidth) / 2);
+                  // TV: the cells fill the row instead of being centred.
+                  final effectiveHorizontalPadding = isTv
+                      ? horizontalPadding
+                      : horizontalPadding + centeringPadding;
+                  final gridGap = isTv ? _tvGap : gap;
+
                   // On TV the card keeps its original design size and is
                   // scaled down uniformly to fit the cell.
                   final tvScale = isTv
-                      ? TvCardScale.forWidth(cardWidth, MovieCard.itemWidth)
+                      ? TvCardScale.forWidth(
+                          (availableWidth - ((crossAxisCount - 1) * _tvGap)) /
+                              crossAxisCount,
+                          MovieCard.itemWidth,
+                        )
                       : null;
                   final gridItemHeight =
-                      tvScale?.size(_cardHeight) ?? _cardHeight;
+                      tvScale?.size(_tvCardHeight) ?? cardHeight;
 
                   return CustomScrollView(
                     controller: _scrollController,
                     slivers: [
-                      /*  SliverPadding(
-                        padding: EdgeInsets.fromLTRB(
-                          horizontalPadding,
-                          8,
-                          horizontalPadding,
-                          10,
-                        ),
-                        sliver: SliverToBoxAdapter(
-                          child: header,
-                        ),
-                      ), */
                       SliverPadding(
                         padding: EdgeInsets.fromLTRB(
-                          horizontalPadding,
-                          0,
-                          horizontalPadding,
-                          18,
+                          effectiveHorizontalPadding,
+                          12,
+                          effectiveHorizontalPadding,
+                          24,
                         ),
                         sliver: SliverGrid(
                           delegate: SliverChildBuilderDelegate(
@@ -364,7 +336,7 @@ class _CategoryContentPageState extends State<CategoryContentPage>
                               if (tvScale != null) {
                                 return tvScale.wrap(
                                   baseWidth: MovieCard.itemWidth,
-                                  baseHeight: _cardHeight,
+                                  baseHeight: _tvCardHeight,
                                   child: MovieCard(
                                     movie: content,
                                     cardWidth: MovieCard.itemWidth,
@@ -374,12 +346,17 @@ class _CategoryContentPageState extends State<CategoryContentPage>
                                 );
                               }
                               return SizedBox(
-                                height: gridItemHeight,
-                                child: MovieCard(
-                                  movie: content,
-                                  cardWidth: cardWidth,
-                                  cardMargin: 0,
-                                  onContentUpdated: _replaceContent,
+                                width: cardWidth,
+                                height: cardHeight,
+                                child: Center(
+                                  child: MovieCard(
+                                    movie: content,
+                                    index: index,
+                                    activeIndexListenable: _activeIndex,
+                                    cardWidth: cardWidth,
+                                    cardMargin: 0,
+                                    onContentUpdated: _replaceContent,
+                                  ),
                                 ),
                               );
                             },
@@ -388,8 +365,8 @@ class _CategoryContentPageState extends State<CategoryContentPage>
                           gridDelegate:
                               SliverGridDelegateWithFixedCrossAxisCount(
                             crossAxisCount: crossAxisCount,
-                            mainAxisSpacing: _gap,
-                            crossAxisSpacing: _gap,
+                            mainAxisSpacing: gridGap,
+                            crossAxisSpacing: gridGap,
                             mainAxisExtent: gridItemHeight,
                           ),
                         ),

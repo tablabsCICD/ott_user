@@ -14,9 +14,12 @@ void main() {
     expect(bypass, greaterThanOrEqualTo(0));
     expect(securePlayback, greaterThan(bypass));
     expect(source, contains('preferAndroidNativeDirect: true'));
+    // Since the final_ott sync every Android stream uses the native player
+    // (media_kit only when forced), which covers the TV direct path.
     expect(
       source,
-      contains('(diagnoseSignedHls || preferAndroidNativeDirect)'),
+      contains('defaultTargetPlatform == TargetPlatform.android'),
     );
+    expect(source, contains('await _setupNativeVideoPlayer('));
   });
 }

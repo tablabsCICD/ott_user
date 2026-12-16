@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:ott/app/core/constant/image_constant.dart';
 import 'package:ott/app/core/utils/image_url_utils.dart';
+import 'package:ott/app/core/network/api_error.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/app/pages/home%20page/category_content_page.dart';
 import 'package:ott/app/pages/notification%20page/NotificationPage.dart';
@@ -16,6 +17,7 @@ import 'package:ott/app/route/route_observer.dart';
 import 'package:ott/app/provider/themeProvider.dart';
 import 'package:ott/app/provider/userProvider.dart';
 import 'package:ott/app/provider/wallet_provider.dart';
+import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:ott/app/widgets/movieCard.dart';
 import 'package:ott/app/widgets/tv_card_scale.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
@@ -127,28 +129,58 @@ class _SeriesListViewState extends State<_SeriesListView>
     super.dispose();
   }
 
+  /// Failure before the dashboard request could be made (e.g. no user).
+  ApiFailure? _loadFailure;
+
   Future<void> _loadSeries() async {
-    final localSharePreferences = LocalSharePreferences();
-    final user = await localSharePreferences.getUser();
-    if (user == null || !mounted) return;
+    if (_loadFailure != null) {
+      // Retry: back to the page loader until the new attempt finishes.
+      setState(() {
+        _loadFailure = null;
+        _isLoading = true;
+      });
+    }
+    try {
+      final localSharePreferences = LocalSharePreferences();
+      final user = await localSharePreferences.getUser();
+      if (!mounted) return;
+      final userId = user?.id;
+      if (userId == null) {
+        _loadFailure = const ApiFailure(kind: ApiErrorKind.unauthorized);
+        return;
+      }
 
-    _userId = user.id;
-    await context.read<UserProvider>().getUserById(user.id!);
-    if (!mounted) return;
+      _userId = userId;
+      final dashboardProvider = context.read<DashboardProvider>();
+      // Show the section loader (not other tabs' rows) from the start.
+      dashboardProvider.beginDashboardLoad(_seriesType);
+      await context.read<UserProvider>().getUserById(userId);
+      if (!mounted) return;
 
-    final selectedLanguages =
-        context.read<UserProvider>().userObject.selectedLanguages ?? [];
-    final languages =
-        selectedLanguages.isEmpty ? <String>['English'] : selectedLanguages;
+      final selectedLanguages =
+          context.read<UserProvider>().userObject.selectedLanguages ?? [];
+      final languages =
+          selectedLanguages.isEmpty ? <String>['English'] : selectedLanguages;
 
-    final dashboardProvider = context.read<DashboardProvider>();
-    await dashboardProvider.getContinueWatchedMovieList(_seriesType);
-    await dashboardProvider.getDashboardData(_seriesType, languages, user.id!);
-
-    if (!mounted) return;
-    setState(() => _isLoading = false);
-    _scheduleVisibleUpdate();
+      await dashboardProvider.getContinueWatchedMovieList(_seriesType);
+      await dashboardProvider.getDashboardData(_seriesType, languages, userId);
+    } catch (e) {
+      if (mounted) {
+        context.read<DashboardProvider>().cancelDashboardLoad();
+        _loadFailure = ApiErrors.fromException(e,
+            source: 'SeriesListPage._loadSeries');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isLoading = false);
+        _scheduleVisibleUpdate();
+      }
+    }
   }
+
+  bool _hasNoSeries(DashboardProvider dashboardProvider) => dashboardProvider
+      .dashboardData
+      .every((row) => (row.movies ?? const <Content>[]).isEmpty);
 
   void _updateActiveIndex(
     ValueNotifier<int?> notifier,
@@ -169,13 +201,14 @@ class _SeriesListViewState extends State<_SeriesListView>
 
     final viewStart = controller.offset;
     final viewEnd = viewStart + viewport;
+    final cardExtent = MovieCard.cardExtentFor(context);
     final firstCandidate = math.max(
       0,
-      (viewStart / MovieCard.itemExtent).floor(),
+      (viewStart / cardExtent).floor(),
     );
     final lastCandidate = math.min(
       itemCount - 1,
-      ((viewEnd - 0.001) / MovieCard.itemExtent).floor(),
+      ((viewEnd - 0.001) / cardExtent).floor(),
     );
 
     int? bestIndex;
@@ -184,15 +217,20 @@ class _SeriesListViewState extends State<_SeriesListView>
     for (int candidate = firstCandidate;
         candidate <= lastCandidate;
         candidate++) {
-      final overlap = _visibleOverlap(viewStart, viewEnd, candidate);
+      final overlap = _visibleOverlap(
+        viewStart,
+        viewEnd,
+        candidate,
+        cardExtent: cardExtent,
+      );
       if (overlap <= 0) continue;
 
       final hasTrailer = items != null &&
           candidate < items.length &&
-          (items[candidate].trailerUrl?.trim().isNotEmpty ?? false);
+          items[candidate].hasValidTrailer;
       if (!hasTrailer) continue;
 
-      final visibility = overlap / MovieCard.itemExtent;
+      final visibility = overlap / cardExtent;
       if (visibility < _autoPlayVisibilityThreshold) continue;
 
       if (bestIndex == null ||
@@ -206,9 +244,15 @@ class _SeriesListViewState extends State<_SeriesListView>
     if (notifier.value != bestIndex) notifier.value = bestIndex;
   }
 
-  double _visibleOverlap(double viewStart, double viewEnd, int index) {
-    final itemStart = index * MovieCard.itemExtent;
-    final itemEnd = itemStart + MovieCard.itemExtent;
+  double _visibleOverlap(
+    double viewStart,
+    double viewEnd,
+    int index, {
+    double? cardExtent,
+  }) {
+    final extent = cardExtent ?? MovieCard.cardExtentFor(context);
+    final itemStart = index * extent;
+    final itemEnd = itemStart + extent;
     final overlap = math.min(viewEnd, itemEnd) - math.max(viewStart, itemStart);
     return overlap <= 0 ? 0 : overlap;
   }
@@ -290,12 +334,30 @@ class _SeriesListViewState extends State<_SeriesListView>
                           );
                         }
 
-                        if (dashboardProvider.dashboardData.isEmpty) {
+                        final failure = _loadFailure ??
+                            dashboardProvider.dashboardError;
+                        final noSeries = _hasNoSeries(dashboardProvider);
+                        if (failure != null && noSeries) {
+                          return SizedBox(
+                            height: MediaQuery.of(context).size.height * 0.65,
+                            child: ApiErrorView(
+                              failure: failure,
+                              onRetry: _loadFailure != null
+                                  ? _loadSeries
+                                  : dashboardProvider.retryDashboard,
+                            ),
+                          );
+                        }
+
+                        // Rows present but all empty after filtering is
+                        // "no series" too (otherwise the page is blank).
+                        if (noSeries) {
                           return SizedBox(
                             height: MediaQuery.of(context).size.height * 0.65,
                             child: Center(
                               child: Text(
-                                'No series available',
+                                AppLocalizations.of(context)!
+                                    .seriesPageNoSeriesAvailable,
                                 style: TextStyle(
                                   color: selectedThemeData.canvasColor,
                                   fontWeight: FontWeight.w600,
@@ -305,7 +367,7 @@ class _SeriesListViewState extends State<_SeriesListView>
                           );
                         }
 
-                        return ListView.builder(
+                        final rows = ListView.builder(
                           shrinkWrap: true,
                           physics: const NeverScrollableScrollPhysics(),
                           padding: EdgeInsets.zero,
@@ -321,6 +383,19 @@ class _SeriesListViewState extends State<_SeriesListView>
                               selectedThemeData,
                             );
                           },
+                        );
+                        if (failure == null) return rows;
+                        // A failed refresh keeps the loaded rows.
+                        return Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ApiErrorView(
+                              failure: failure,
+                              onRetry: dashboardProvider.retryDashboard,
+                              compact: true,
+                            ),
+                            rows,
+                          ],
                         );
                       },
                     ),
@@ -348,6 +423,8 @@ class _SeriesListViewState extends State<_SeriesListView>
       backgroundColor: useTransparentAppBar
           ? selectedThemeData.scaffoldBackgroundColor
           : selectedThemeData.primaryColor,
+      foregroundColor:
+          useTransparentAppBar ? selectedThemeData.canvasColor : Colors.white,
       titleSpacing: 10,
       title: useTransparentAppBar
           ? Text(
@@ -432,7 +509,8 @@ class _SeriesListViewState extends State<_SeriesListView>
                         ? selectedThemeData.canvasColor
                         : Colors.white,
                   ),
-                  tooltip: '₹ ${walletProvider.walletBalance.toStringAsFixed(2)}',
+                  tooltip:
+                      '₹ ${walletProvider.walletBalance.toStringAsFixed(2)}',
                   style: _appBarIconStyle(context),
                   onPressed: () => Navigator.push(
                     context,
@@ -634,7 +712,7 @@ class _SeriesListViewState extends State<_SeriesListView>
                 ? TvCardScale.forRow(constraints.maxWidth, MovieCard.itemExtent)
                 : null;
             return SizedBox(
-            height: tvScale?.size(270) ?? 270,
+            height: tvScale?.size(270) ?? MovieCard.standardHeight,
             child: ListView.builder(
               controller: controller,
               scrollDirection: Axis.horizontal,

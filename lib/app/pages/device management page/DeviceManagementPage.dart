@@ -2,13 +2,17 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'package:ott/app/core/network/api_error.dart';
 import 'package:ott/app/pages/profile%20page/component/profile_detail_shell.dart';
 import 'package:ott/app/provider/session_device_provider.dart';
+import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
 import 'package:ott/app/widgets/show_toast.dart';
 import 'package:ott/app/widgets/tv/tv_design.dart';
 import 'package:ott/data/models/anti_piracy_models.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
+import 'package:ott/l10n/app_localizations.dart';
+import 'package:ott/app/widgets/filmytell_app_bar.dart';
 
 class DeviceManagementPage extends StatefulWidget {
   const DeviceManagementPage({super.key});
@@ -31,20 +35,19 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isMobile = ResponsiveWidget.isMobile(context);
+    final lang = AppLocalizations.of(context)!;
 
     // Android TV: compact header + device list sized for the 540 px canvas.
-    if (ResponsiveWidget.isAndroidTv(context)) return _buildTv(theme);
+    if (ResponsiveWidget.isAndroidTv(context)) return _buildTv(theme, lang);
 
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
-      appBar: AppBar(
-        backgroundColor: theme.scaffoldBackgroundColor,
-        foregroundColor: theme.canvasColor,
-        title: const Text('Device Management'),
-      ),
+      appBar: FilmytellAppBar(title: lang.deviceManagement),
       body: Consumer<SessionDeviceProvider>(
         builder: (context, provider, child) {
-          if (provider.isLoading && provider.devices.isEmpty) {
+          if (provider.devices.isEmpty &&
+              (provider.isLoading ||
+                  (!provider.hasLoaded && provider.errorMessage == null))) {
             return const Center(child: CircularProgressIndicator());
           }
 
@@ -52,7 +55,7 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
             return _StateMessage(
               icon: Icons.error_outline,
               title: provider.errorMessage!,
-              actionLabel: 'Retry',
+              actionLabel: lang.retry,
               onAction: provider.fetchDevices,
             );
           }
@@ -60,13 +63,13 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
           if (provider.devices.isEmpty) {
             return _StateMessage(
               icon: Icons.devices_other,
-              title: 'No active devices found.',
-              actionLabel: 'Refresh',
+              title: lang.deviceNoActiveDevices,
+              actionLabel: lang.deviceRefresh,
               onAction: provider.fetchDevices,
             );
           }
 
-          return RefreshIndicator(
+          final list = RefreshIndicator(
             onRefresh: provider.fetchDevices,
             child: ListView.separated(
               padding: EdgeInsets.symmetric(
@@ -81,12 +84,28 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
               },
             ),
           );
+          final refreshError = provider.errorMessage;
+          if (refreshError == null) return list;
+          // Failed refresh: the loaded devices stay; non-blocking notice.
+          return Column(
+            children: [
+              ApiErrorView(
+                failure: ApiFailure(
+                  kind: ApiErrorKind.unexpected,
+                  backendMessage: refreshError,
+                ),
+                compact: true,
+                onRetry: provider.fetchDevices,
+              ),
+              Expanded(child: list),
+            ],
+          );
         },
       ),
     );
   }
 
-  Widget _buildTv(ThemeData theme) {
+  Widget _buildTv(ThemeData theme, AppLocalizations lang) {
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
       body: Consumer<SessionDeviceProvider>(
@@ -98,7 +117,9 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
               provider.devices.indexWhere((device) => !device.current);
 
           Widget body;
-          if (provider.isLoading && !hasDevices) {
+          if (!hasDevices &&
+              (provider.isLoading ||
+                  (!provider.hasLoaded && provider.errorMessage == null))) {
             body = Center(
               child: SizedBox(
                 width: 24,
@@ -113,18 +134,18 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
             body = _StateMessage(
               icon: Icons.error_outline,
               title: provider.errorMessage!,
-              actionLabel: 'Retry',
+              actionLabel: lang.retry,
               onAction: provider.fetchDevices,
             );
           } else if (!hasDevices) {
             body = _StateMessage(
               icon: Icons.devices_other,
-              title: 'No active devices found.',
-              actionLabel: 'Refresh',
+              title: lang.deviceNoActiveDevices,
+              actionLabel: lang.deviceRefresh,
               onAction: provider.fetchDevices,
             );
           } else {
-            body = Align(
+            final list = Align(
               alignment: Alignment.topLeft,
               child: ConstrainedBox(
                 constraints: const BoxConstraints(
@@ -146,13 +167,30 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
                 ),
               ),
             );
+            final refreshError = provider.errorMessage;
+            // Failed refresh: the loaded devices stay; non-blocking notice.
+            body = refreshError == null
+                ? list
+                : Column(
+                    children: [
+                      ApiErrorView(
+                        failure: ApiFailure(
+                          kind: ApiErrorKind.unexpected,
+                          backendMessage: refreshError,
+                        ),
+                        compact: true,
+                        onRetry: provider.fetchDevices,
+                      ),
+                      Expanded(child: list),
+                    ],
+                  );
           }
 
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               TvDetailHeader(
-                title: 'Device Management',
+                title: lang.deviceManagement,
                 subtitle: hasDevices
                     ? '${provider.devices.length} active '
                         '${provider.devices.length == 1 ? 'device' : 'devices'}'
@@ -160,7 +198,7 @@ class _DeviceManagementPageState extends State<DeviceManagementPage> {
                 trailing: [
                   if (hasDevices)
                     TvCompactButton(
-                      label: 'Refresh',
+                      label: lang.deviceRefresh,
                       icon: Icons.refresh_rounded,
                       primary: false,
                       autofocus: firstRemovable < 0,
@@ -190,7 +228,10 @@ class _DeviceCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isMobile = ResponsiveWidget.isMobile(context);
-    if (ResponsiveWidget.isAndroidTv(context)) return _buildTv(context, theme);
+    final lang = AppLocalizations.of(context)!;
+    if (ResponsiveWidget.isAndroidTv(context)) {
+      return _buildTv(context, theme, lang);
+    }
 
     return Container(
       padding: EdgeInsets.all(isMobile ? 16 : 22),
@@ -240,21 +281,21 @@ class _DeviceCard extends StatelessWidget {
                     const SizedBox(height: 8),
                     if (device.current)
                       Text(
-                        'Current device',
+                        lang.deviceCurrentDevice,
                         style: TextStyle(
                           color: theme.primaryColor,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
                     const SizedBox(height: 10),
-                    _MetaLine(label: 'OS', value: device.osVersion),
+                    _MetaLine(label: lang.deviceOs, value: device.osVersion),
                     _MetaLine(
-                      label: 'Authorization',
+                      label: lang.deviceAuthorization,
                       value: device.blocked
-                          ? 'Blocked'
+                          ? lang.deviceBlocked
                           : device.authorized
-                              ? 'Authorized'
-                              : 'Unknown',
+                              ? lang.deviceAuthorized
+                              : lang.deviceUnknown,
                     ),
                   ],
                 ),
@@ -274,7 +315,7 @@ class _DeviceCard extends StatelessWidget {
                     ? null
                     : () => _confirmRemoveDevice(context, device.deviceId),
                 icon: const Icon(Icons.delete_outline, size: 18),
-                label: const Text('Remove Device'),
+                label: Text(lang.deviceRemoveDevice),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: theme.primaryColor,
                   foregroundColor: Colors.white,
@@ -295,12 +336,16 @@ class _DeviceCard extends StatelessWidget {
   }
 
   /// Android TV: one compact row per device (icon, details, Remove).
-  Widget _buildTv(BuildContext context, ThemeData theme) {
+  Widget _buildTv(
+    BuildContext context,
+    ThemeData theme,
+    AppLocalizations lang,
+  ) {
     final authorization = device.blocked
-        ? 'Blocked'
+        ? lang.deviceBlocked
         : device.authorized
-            ? 'Authorized'
-            : 'Unknown';
+            ? lang.deviceAuthorized
+            : lang.deviceUnknown;
 
     return TvPanel(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -344,7 +389,7 @@ class _DeviceCard extends StatelessWidget {
                     if (device.current) ...[
                       const SizedBox(width: 8),
                       Text(
-                        'Current device',
+                        lang.deviceCurrentDevice,
                         style: TextStyle(
                           color: theme.primaryColor,
                           fontSize: 11,
@@ -356,7 +401,8 @@ class _DeviceCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'OS: ${device.osVersion}   ·   Authorization: $authorization',
+                  '${lang.deviceOs}: ${device.osVersion}   ·   '
+                  '${lang.deviceAuthorization}: $authorization',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: TvDesign.caption(theme),
@@ -366,7 +412,7 @@ class _DeviceCard extends StatelessWidget {
           ),
           const SizedBox(width: 12),
           TvCompactButton(
-            label: 'Remove Device',
+            label: lang.deviceRemoveDevice,
             icon: Icons.delete_outline,
             autofocus: autofocus,
             onPressed: device.current
@@ -385,20 +431,21 @@ class _DeviceCard extends StatelessWidget {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('Remove device?'),
-        content: const Text(
-          'This device will no longer be authorized for protected playback.',
+        title:
+            Text(AppLocalizations.of(dialogContext)!.deviceRemoveDeviceTitle),
+        content: Text(
+          AppLocalizations.of(dialogContext)!.deviceRemoveDeviceConfirm,
         ),
         actions: [
           TextButton(
             // Android TV: start on the safe choice.
             autofocus: ResponsiveWidget.isAndroidTv(dialogContext),
             onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Cancel'),
+            child: Text(AppLocalizations.of(dialogContext)!.cancel),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Remove'),
+            child: Text(AppLocalizations.of(dialogContext)!.helpRemove),
           ),
         ],
       ),
@@ -409,7 +456,10 @@ class _DeviceCard extends StatelessWidget {
     if (!context.mounted) return;
     CustomToast.show(
       context,
-      success ? 'Device removed successfully.' : provider.errorMessage ?? '',
+      success
+          ? AppLocalizations.of(context)!.deviceRemovedSuccessfully
+          : provider.removeErrorMessage ??
+              AppLocalizations.of(context)!.msgUnableToRemoveDevice,
       isSuccess: success,
     );
   }

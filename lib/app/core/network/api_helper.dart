@@ -16,6 +16,19 @@ class ApiHelper {
     return _handleResponse(request);
   }
 
+  /// GET for the public catalogue APIs: sent without the user's token, so a
+  /// missing or expired token can never turn a public request into a 401,
+  /// a login redirect or a session-expiry flow.
+  Future<Response> getPublicApi(String url) async {
+    _logRequest("GET", url);
+    final response = await http.get(
+      Uri.parse(url),
+      headers: const {"Accept": "application/json"},
+    ).timeout(const Duration(seconds: 10));
+    _logResponse(response);
+    return response;
+  }
+
   Future<dynamic> getApi1(String url) async {
     _logRequest("GET", url);
     final request = await http.get(Uri.parse(url), headers: await _headers());
@@ -41,6 +54,22 @@ class ApiHelper {
       Uri.parse(url),
       headers: await _headers(),
       body: json.encode(data),
+    );
+    return _handleResponse(response);
+  }
+
+  /// POST with extra headers (e.g. `Idempotency-Key`) and an optional JSON
+  /// body. When [data] is null no body is sent.
+  Future<dynamic> postApiWithHeaders(
+    String url, {
+    Map<String, String> extraHeaders = const {},
+    Map<String, dynamic>? data,
+  }) async {
+    _logRequest("POST", url);
+    final response = await http.post(
+      Uri.parse(url),
+      headers: {...await _headers(), ...extraHeaders},
+      body: data == null ? null : json.encode(data),
     );
     return _handleResponse(response);
   }
@@ -91,6 +120,10 @@ class ApiHelper {
       return ApiResponse(request.statusCode, null);
     }
   }
+
+  /// The exact headers sent by this helper, for debug diagnostics only.
+  /// Callers must mask the Authorization value before logging.
+  Future<Map<String, String>> headersForDiagnostics() => _headers();
 
   Future<Map<String, String>> _headers() async {
     final token =

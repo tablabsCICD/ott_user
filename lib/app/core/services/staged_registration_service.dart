@@ -79,7 +79,7 @@ class StagedRegistrationService {
 
   /// Determines if Step 1 (Date of Birth) is complete.
   /// Complete only when [dob] is present and non-empty.
-  /// Returns false if [dob] is null, empty string (""), or missing.
+  /// Returns false if [dob] is null, empty string ("" ), or missing.
   static bool isDobComplete(User? user) {
     if (user == null) return false;
     final dob = user.dob?.trim() ?? '';

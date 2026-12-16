@@ -1,13 +1,18 @@
 import 'dart:convert';
 import 'package:flutter/cupertino.dart';
+import 'package:ott/app/core/utils/content_type.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/data/models/cast_member.dart';
 import 'package:ott/data/models/content.dart';
 import 'package:ott/data/models/response/continueWatchedResponse.dart';
 import 'package:ott/data/models/response/getContentResponse.dart';
+import 'package:ott/data/models/response/SeriesDetailsResponse.dart';
+import 'package:ott/data/models/seriesModel.dart';
 import 'package:ott/data/models/user.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../data/models/response/get_dashboard_data.dart';
 import '../core/constant/api_constant.dart';
+import '../core/network/api_error.dart';
 import '../core/network/api_helper.dart';
 import 'baseProvider.dart';
 
@@ -39,19 +44,68 @@ class DashboardProvider extends BaseProvider {
 
   // ==================== DASHBOARD LOAD ====================
 
+  // Dashboard request state. [_dashboardData] is kept until a successful
+  // response replaces it; [_dashboardDataType] is the type it belongs to.
+  ApiFailure? _dashboardError;
+  String? _dashboardDataType;
+  bool _hasLoadedDashboard = false;
+  Future<void> Function()? _lastDashboardRequest;
+
+  /// Why the latest dashboard load failed; null after a success.
+  ApiFailure? get dashboardError => _dashboardError;
+
+  /// True once a dashboard load completed successfully, so empty rows really
+  /// mean "no content" (never shown before the first load or after a failure).
+  bool get hasLoadedDashboard => _hasLoadedDashboard;
+
+  /// The content type the current [dashboardData] was loaded for.
+  String? get dashboardDataType => _dashboardDataType;
+
+  /// Marks the dashboard as loading for [type] before slower preliminary
+  /// work (e.g. continue watching) runs, so stale or empty rows of another
+  /// tab are never shown. Call from event handlers / async code, not build.
+  void beginDashboardLoad(String type) {
+    _activeDashboardRequestId++; // an older in-flight load must not apply
+    _activeDashboardType = type;
+    _isLoadingDashboard = true;
+    notifyListeners();
+  }
+
+  /// Ends a load started by [beginDashboardLoad] that never reached
+  /// [getDashboardData] (e.g. no signed-in user).
+  void cancelDashboardLoad() {
+    _activeDashboardRequestId++;
+    if (!_isLoadingDashboard) return;
+    _isLoadingDashboard = false;
+    notifyListeners();
+  }
+
+  /// Repeats the last dashboard request with the same parameters.
+  Future<void> retryDashboard() async {
+    final request = _lastDashboardRequest;
+    if (request != null) await request();
+  }
+
   Future<void> getDashboardData(
     String type,
     List<String> languages,
     int userId,
   ) async {
+    _lastDashboardRequest = () => getDashboardData(type, languages, userId);
     final requestId = ++_activeDashboardRequestId;
     _activeDashboardType = type;
 
-    _dashboardData = [];
+    // TV: switching content type never shows the previous type's rows while
+    // loading. A reload of the same type keeps its rows (kept on failure).
+    if ((_dashboardDataType ?? '').trim().toUpperCase() !=
+        type.trim().toUpperCase()) {
+      _dashboardData = [];
+    }
     _isLoadingDashboard = true;
     notifyListeners();
 
     List<DashboardData> finalDashboardData = [];
+    ApiFailure? failure;
 
     for (final lang in languages) {
       if (requestId != _activeDashboardRequestId) return;
@@ -73,12 +127,29 @@ class DashboardProvider extends BaseProvider {
         finalDashboardData.addAll(latest);
         finalDashboardData.addAll(trending);
         finalDashboardData.addAll(upcoming);
-      } catch (e) {}
+      } catch (e) {
+        failure ??= ApiException.failureOf(e,
+            source: 'DashboardProvider.getDashboardData');
+      }
     }
 
     if (requestId != _activeDashboardRequestId) return;
 
-    _dashboardData = finalDashboardData;
+    final sameType = (_dashboardDataType ?? '').trim().toUpperCase() ==
+        type.trim().toUpperCase();
+    if (failure == null || finalDashboardData.isNotEmpty) {
+      // Success (or a partial success for some languages): replace rows.
+      _dashboardData = finalDashboardData;
+      _dashboardDataType = type;
+      _hasLoadedDashboard = true;
+    } else if (!sameType) {
+      // Rows of another content type must not be shown for this tab.
+      _dashboardData = [];
+      _dashboardDataType = type;
+      _hasLoadedDashboard = false;
+    }
+    // On failure keep the existing rows of the same type.
+    _dashboardError = failure;
     _isLoadingDashboard = false;
     notifyListeners();
   }
@@ -206,7 +277,12 @@ class DashboardProvider extends BaseProvider {
       final responseBody = json.decode(response.body);
       return DashboardResponse.fromJson(responseBody).data ?? [];
     } else {
-      throw Exception('$endpoint paged API Failed');
+      throw ApiException(
+        ApiErrors.fromResponse(response,
+                source: 'DashboardProvider.$endpoint') ??
+            ApiFailure(
+                kind: ApiErrorKind.otherHttp, statusCode: response.statusCode),
+      );
     }
   }
 
@@ -234,6 +310,7 @@ class DashboardProvider extends BaseProvider {
     String apiUrl = ApiConstant.getVideoById(id, user?.id ?? 1);
     ApiHelper apiHelper = ApiHelper();
 
+    const source = 'DashboardProvider.getContentById';
     try {
       var response = await apiHelper.getApi(apiUrl);
       if (response.statusCode == 200) {
@@ -243,14 +320,38 @@ class DashboardProvider extends BaseProvider {
 
         if (addUserResponse.success == true &&
             addUserResponse.data?.contentList != null) {
+          _contentErrors.remove(id);
           _content = addUserResponse.data!.contentList!;
           notifyListeners();
           return _content;
         }
+        if (addUserResponse.success == true) {
+          // Request succeeded but the title does not exist: not an error.
+          _contentErrors.remove(id);
+          return null;
+        }
+        _contentErrors[id] = ApiErrors.fromResponse(response, source: source) ??
+            ApiFailure(
+              kind: ApiErrorKind.invalidResponse,
+              statusCode: response.statusCode,
+              backendMessage: ApiErrors.extractMessage(responseBody),
+            );
+      } else {
+        _contentErrors[id] = ApiErrors.fromResponse(response, source: source) ??
+            ApiFailure(
+                kind: ApiErrorKind.otherHttp, statusCode: response.statusCode);
       }
-    } catch (error) {}
+    } catch (error) {
+      _contentErrors[id] = ApiErrors.fromException(error, source: source);
+    }
     return null;
   }
+
+  final Map<int, ApiFailure> _contentErrors = {};
+
+  /// Why the latest [getContentById] for [id] failed; null when it succeeded
+  /// (including "succeeded, but no such title").
+  ApiFailure? contentErrorFor(int id) => _contentErrors[id];
 
   Future<void> getCastByContentId(int contentId) async {
     _isLoadingCast = true;
@@ -299,7 +400,8 @@ class DashboardProvider extends BaseProvider {
     ApiHelper apiHelper = ApiHelper();
 
     try {
-      var response = await apiHelper.getApi1(apiUrl);
+      // Bounded (10s) so pages awaiting this never keep a loader up forever.
+      var response = await apiHelper.getApi(apiUrl);
 
       if (cwRequestId != _activeContinueWatchRequestId ||
           type.trim().toUpperCase() !=
@@ -316,10 +418,136 @@ class DashboardProvider extends BaseProvider {
         if (continueWatchedResponse.isSuccess == true &&
             continueWatchedResponse.data != null) {
           final normalizedType = type.trim().toUpperCase();
-          _continueWatchedMovies = continueWatchedResponse.data!.where((item) {
+          final rawItems = continueWatchedResponse.data!.where((item) {
             final itemType = item.type?.trim().toUpperCase();
             return itemType == normalizedType;
           }).toList();
+
+          final enrichedItems = <Content>[];
+          final seenSeriesIds = <int>{};
+
+          for (final item in rawItems) {
+            final isSeries =
+                ContentType.isSeries(item.type) || item.episodeId != null;
+
+            if (isSeries) {
+              final seriesId = item.seriesId ?? item.id;
+              if (seriesId != null && seenSeriesIds.contains(seriesId)) {
+                continue;
+              }
+              if (seriesId != null) seenSeriesIds.add(seriesId);
+
+              // 1. Enrich from local SharedPreferences cache if episode metadata is missing
+              if (item.episodeTitle == null || item.episodeNumber == null) {
+                try {
+                  final prefs = await SharedPreferences.getInstance();
+                  Map<String, dynamic>? meta;
+                  if (item.episodeId != null && item.episodeId! > 0) {
+                    final metaStr = prefs.getString(
+                      "episode_meta_${seriesId}_${item.seasonId ?? 0}_${item.episodeId}",
+                    );
+                    if (metaStr != null) {
+                      meta = jsonDecode(metaStr) as Map<String, dynamic>;
+                    }
+                  }
+                  if (meta == null && seriesId != null) {
+                    final seriesLastStr =
+                        prefs.getString("series_last_episode_$seriesId");
+                    if (seriesLastStr != null) {
+                      meta = jsonDecode(seriesLastStr) as Map<String, dynamic>;
+                    }
+                  }
+
+                  if (meta != null) {
+                    item.episodeId ??= meta['episodeId'];
+                    item.seasonId ??= meta['seasonId'];
+                    item.episodeTitle ??= meta['episodeTitle'];
+                    item.episodeNumber ??= meta['episodeNumber'];
+                    item.seasonNumber ??= meta['seasonNumber'];
+                    item.episodePosterUrl ??= meta['episodePosterUrl'];
+                    item.seriesTitle ??= meta['seriesTitle'] ?? item.title;
+                    if (meta['watchedSeconds'] != null &&
+                        (item.watchedSeconds == null ||
+                            item.watchedSeconds == 0)) {
+                      item.watchedSeconds = meta['watchedSeconds'];
+                    }
+                    if (meta['watchedPercentage'] != null &&
+                        (item.watchedPercentage == null ||
+                            item.watchedPercentage == 0)) {
+                      item.watchedPercentage = meta['watchedPercentage'];
+                    }
+                  }
+                } catch (_) {}
+              }
+
+              // 2. If still missing episode metadata, resolve from series details
+              if ((item.episodeTitle == null || item.episodeNumber == null) &&
+                  seriesId != null &&
+                  seriesId > 0) {
+                try {
+                  final detailsUrl =
+                      ApiConstant.seriesDetails(seriesId, user.id);
+                  final detailsRes = await apiHelper.getApi(detailsUrl);
+                  if (detailsRes.statusCode == 200) {
+                    final detailsBody = jsonDecode(detailsRes.body);
+                    final seriesData =
+                        SeriesDetailsResponse.fromJson(detailsBody);
+                    final entity = seriesData.toEntity();
+
+                    SeasonEntity? matchedSeason;
+                    EpisodeEntity? matchedEpisode;
+
+                    for (final s in entity.seasons) {
+                      if (item.seasonId == null ||
+                          s.seasonId == item.seasonId) {
+                        for (final ep in s.episodes) {
+                          if (item.episodeId == null ||
+                              ep.episodeId == item.episodeId) {
+                            matchedSeason = s;
+                            matchedEpisode = ep;
+                            break;
+                          }
+                        }
+                      }
+                      if (matchedEpisode != null) break;
+                    }
+
+                    if (matchedEpisode == null && entity.seasons.isNotEmpty) {
+                      for (final s in entity.seasons) {
+                        for (final ep in s.episodes) {
+                          if (item.episodeId == ep.episodeId) {
+                            matchedSeason = s;
+                            matchedEpisode = ep;
+                            break;
+                          }
+                        }
+                        if (matchedEpisode != null) break;
+                      }
+                    }
+
+                    if (matchedEpisode != null) {
+                      item.episodeTitle = matchedEpisode.title;
+                      item.episodeNumber = matchedEpisode.episodeNumber;
+                      item.seasonNumber = matchedSeason?.seasonNumber;
+                      item.episodePosterUrl = matchedEpisode.posterUrl;
+                      item.seriesTitle = entity.title.isNotEmpty
+                          ? entity.title
+                          : item.title;
+                      item.contentUrl = matchedEpisode.videoUrl;
+                      item.seasonId ??= matchedSeason?.seasonId;
+                      item.episodeId ??= matchedEpisode.episodeId;
+                    }
+                  }
+                } catch (_) {}
+              }
+
+              enrichedItems.add(item);
+            } else {
+              enrichedItems.add(item);
+            }
+          }
+
+          _continueWatchedMovies = enrichedItems;
         } else {
           _continueWatchedMovies.clear();
         }
@@ -343,6 +571,11 @@ class DashboardProvider extends BaseProvider {
     _activeDashboardType = null;
     _activeContinueWatchType = null;
     _isLoadingDashboard = false;
+    _dashboardError = null;
+    _dashboardDataType = null;
+    _hasLoadedDashboard = false;
+    _lastDashboardRequest = null;
+    _contentErrors.clear();
     _dashboardData.clear();
     _continueWatchedMovies.clear();
     _castList.clear();

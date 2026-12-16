@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:ott/app/provider/themeProvider.dart';
+import 'package:ott/app/core/utils/text_capitalization_formatter.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
-import 'package:provider/provider.dart';
+import 'package:ott/l10n/app_localizations.dart';
 import 'package:wc_form_validators/wc_form_validators.dart';
+
+export 'package:ott/app/core/utils/text_capitalization_formatter.dart';
 
 class CustomTextField extends StatefulWidget {
   final TextEditingController controller;
@@ -132,8 +134,7 @@ class _CustomTextFieldState extends State<CustomTextField> {
 
   @override
   Widget build(BuildContext context) {
-    var selectedTheme =
-        Provider.of<ThemeProvider>(context, listen: false).getTheme;
+    var selectedTheme = Theme.of(context);
     return Container(
       margin: const EdgeInsets.symmetric(vertical: 8.0),
       child: Column(
@@ -153,6 +154,7 @@ class _CustomTextFieldState extends State<CustomTextField> {
             shortcuts: const <ShortcutActivator, Intent>{
               SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
               SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+              SingleActivator(LogicalKeyboardKey.numpadEnter): ActivateIntent(),
               SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
               SingleActivator(LogicalKeyboardKey.gameButtonA):
                   ActivateIntent(),
@@ -273,31 +275,31 @@ class _CustomTextFieldState extends State<CustomTextField> {
   String? Function(String?)? _buildValidator() {
     if (widget.validator != null) return widget.validator;
     if (!widget.isValidator) return null;
+    final lang = AppLocalizations.of(context) ??
+        lookupAppLocalizations(const Locale('en'));
     if (widget.isPhoneNumber) {
       return Validators.compose([
-        Validators.required('Phone number is required'),
-        Validators.minLength(10, 'Mobile number cannot be less than 10 digits'),
-        Validators.maxLength(
-            10, 'Mobile number cannot be greater than 10 digits'),
+        Validators.required(lang.fieldPhoneRequired),
+        Validators.minLength(10, lang.fieldMobileMinDigits),
+        Validators.maxLength(10, lang.fieldMobileMaxDigits),
       ]);
     } else if (widget.isEmail) {
       return Validators.compose([
-        Validators.required('Email is required'),
-        Validators.email('Invalid email address'),
+        Validators.required(lang.fieldEmailRequired),
+        Validators.email(lang.fieldInvalidEmail),
       ]);
     } else if (widget.isName) {
       return Validators.compose([
-        Validators.patternString(r"^[A-Za-z]+$", 'Only alphabets are allowed'),
-        Validators.required('${widget.hintText} is required'),
+        Validators.patternString(r"^[A-Za-z]+$", lang.fieldOnlyAlphabets),
+        Validators.required(lang.profileFieldRequired(widget.hintText)),
       ]);
     } else if (widget.isDigits) {
       return Validators.compose([
-        Validators.patternRegExp(
-            RegExp(r"^[0-9]*$"), 'Only digits are allowed'),
-        Validators.required('${widget.hintText} is required'),
+        Validators.patternRegExp(RegExp(r"^[0-9]*$"), lang.fieldOnlyDigits),
+        Validators.required(lang.profileFieldRequired(widget.hintText)),
       ]);
     } else {
-      return Validators.required('This field is required');
+      return Validators.required(lang.fieldRequired);
     }
   }
 
@@ -311,46 +313,5 @@ class _CustomTextFieldState extends State<CustomTextField> {
       if (widget.capitalization == TextCapitalization.words)
         CapitalizeWordsTextInputFormatter(),
     ];
-  }
-}
-
-class CapitalizeWordsTextInputFormatter extends TextInputFormatter {
-  @override
-  TextEditingValue formatEditUpdate(
-    TextEditingValue oldValue,
-    TextEditingValue newValue,
-  ) {
-    final text = newValue.text;
-    if (text.isEmpty) return newValue;
-
-    final buffer = StringBuffer();
-    var shouldCapitalize = true;
-
-    for (var i = 0; i < text.length; i++) {
-      final char = text[i];
-      if (RegExp(r'\s').hasMatch(char)) {
-        shouldCapitalize = true;
-        buffer.write(char);
-        continue;
-      }
-
-      if (shouldCapitalize) {
-        buffer.write(char.toUpperCase());
-        shouldCapitalize = false;
-      } else {
-        buffer.write(char);
-      }
-    }
-
-    final formatted = buffer.toString();
-    if (formatted == text) return newValue;
-
-    return newValue.copyWith(
-      text: formatted,
-      selection: TextSelection.collapsed(
-        offset: newValue.selection.baseOffset.clamp(0, formatted.length),
-      ),
-      composing: TextRange.empty,
-    );
   }
 }

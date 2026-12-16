@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart' hide PlayerState;
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:ott/app/core/utils/app_orientation.dart';
 import 'package:ott/app/core/utils/direct_trailer_source.dart';
 import 'package:ott/app/core/utils/security_debug_log.dart';
 import 'package:ott/app/flavor/app_flavor.dart';
@@ -15,6 +16,7 @@ import 'package:ott/app/widgets/ott_tv_app_shell.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
 import 'package:ott/app/widgets/video_skip_controls.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
+import 'package:ott/l10n/app_localizations.dart';
 
 import '../../../../data/models/content.dart';
 import '../../../core/constant/api_constant.dart';
@@ -134,13 +136,12 @@ class _TrailerPageState extends State<TrailerPage> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // Dedicated trailer player: opens in landscape as before; rotation is
+    // allowed on this page only. (AppOrientation is a no-op on TV.)
+    unawaited(AppOrientation.enterPlayer(this, landscapeFirst: true));
     // Android TV is always landscape with no system bars; switching modes
     // there only reconfigures the video surface (freeze / misplaced video).
     if (!_isAndroidTvBuild) {
-      SystemChrome.setPreferredOrientations(const [
-        DeviceOrientation.landscapeLeft,
-        DeviceOrientation.landscapeRight,
-      ]);
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     }
     if (_hasUrl) _initPlayer();
@@ -217,7 +218,6 @@ class _TrailerPageState extends State<TrailerPage> with WidgetsBindingObserver {
         _scheduleHideControls();
         return;
       } catch (error) {
-
         await controller.dispose();
         if (mounted) setState(() => _hasError = true);
         return;
@@ -253,7 +253,6 @@ class _TrailerPageState extends State<TrailerPage> with WidgetsBindingObserver {
           if (mounted) setState(() {});
         }))
         ..add(player.stream.error.listen((error) {
-
           if (mounted) setState(() => _hasError = true);
         }));
 
@@ -276,7 +275,6 @@ class _TrailerPageState extends State<TrailerPage> with WidgetsBindingObserver {
       });
       _scheduleHideControls();
     } catch (error) {
-
       await player.dispose();
       if (mounted) setState(() => _hasError = true);
     }
@@ -399,14 +397,12 @@ class _TrailerPageState extends State<TrailerPage> with WidgetsBindingObserver {
     if (!_isAndroidTvBuild) {
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     }
-    SystemChrome.setPreferredOrientations(
-      FlavorConfig.current.isTv
-          ? const [
-              DeviceOrientation.landscapeLeft,
-              DeviceOrientation.landscapeRight,
-            ]
-          : const [DeviceOrientation.portraitUp],
-    );
+    // Portrait-only again once no other player page is open (TV: stays
+    // landscape; AppOrientation is a no-op there).
+    unawaited(AppOrientation.exitPlayer(this));
+    if (kDebugMode) {
+      debugPrint('TRAILER_FLOW: Trailer player disposed');
+    }
 
     super.dispose();
   }
@@ -520,14 +516,17 @@ class _TrailerPageState extends State<TrailerPage> with WidgetsBindingObserver {
           autofocus: ResponsiveWidget.isTv(context),
           onKeyEvent: _handleRemoteKey,
           child: !_hasUrl
-              ? const Center(
-                  child: Text("No trailer available",
-                      style: TextStyle(color: Colors.white)),
+              ? Center(
+                  child: Text(
+                      AppLocalizations.of(context)!.playerTrailerUnavailable,
+                      style: const TextStyle(color: Colors.white)),
                 )
               : _hasError
-                  ? const Center(
-                      child: Text("Trailer unavailable",
-                          style: TextStyle(color: Colors.white)),
+                  ? Center(
+                      child: Text(
+                          AppLocalizations.of(context)!
+                              .playerUnableToPlayTrailer,
+                          style: const TextStyle(color: Colors.white)),
                     )
                   : !_initialized
                       ? Center(
@@ -898,14 +897,75 @@ class _TrailerPreviewState extends State<TrailerPreview>
   }
 
   bool get _isPlaying {
-    if (_player != null) return _player!.state.playing;
-    if (_androidController != null && _androidController!.value.isInitialized) {
-      return _androidController!.value.isPlaying;
+    final android = _androidController;
+    if (android != null && android.value.isInitialized) {
+      return android.value.isPlaying;
     }
-    if (_youtubeController != null) {
-      return _youtubeController!.value.isPlaying;
+    final player = _player;
+    if (player != null) {
+      return player.state.playing;
+    }
+    final youtube = _youtubeController;
+    if (youtube != null) {
+      return youtube.value.isPlaying;
     }
     return false;
+  }
+
+  void _onControllerUpdate() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  void _stopAudio() {
+    unawaited(_player?.setVolume(0));
+    unawaited(_androidController?.setVolume(0));
+    _youtubeController?.mute();
+  }
+
+  void _pauseTrailer() {
+    _manuallyPaused = true;
+    _stopAudio();
+    unawaited(_player?.pause());
+    unawaited(_androidController?.pause());
+    _youtubeController?.pause();
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  void _playTrailer() {
+    _manuallyPaused = false;
+    if (!_appIsActive) return;
+
+    final androidVol = _isMuted ? 0.0 : 1.0;
+    unawaited(_androidController?.setVolume(androidVol));
+    unawaited(_androidController?.play());
+
+    final mediaKitVol = _isMuted ? 0.0 : 100.0;
+    unawaited(_player?.setVolume(mediaKitVol));
+    unawaited(_player?.play());
+
+    if (_youtubeController != null) {
+      if (_isMuted) {
+        _youtubeController!.mute();
+      } else {
+        _youtubeController!.unMute();
+      }
+      _youtubeController!.play();
+    }
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  void _togglePlayPause() {
+    if (_isPlaying) {
+      _pauseTrailer();
+    } else {
+      _playTrailer();
+    }
   }
 
   @override
@@ -916,39 +976,25 @@ class _TrailerPreviewState extends State<TrailerPreview>
     _appIsActive = WidgetsBinding.instance.lifecycleState == null ||
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
 
-    widget.controller.pause = () {
-      _manuallyPaused = true;
-      _player?.pause();
-      _androidController?.pause();
-      _youtubeController?.pause();
-      if (mounted) setState(() {});
-    };
-
-    widget.controller.play = () {
-      _manuallyPaused = false;
-      if (!_appIsActive) return;
-      _player?.play();
-      _androidController?.play();
-      _youtubeController?.play();
-      if (mounted) setState(() {});
-    };
+    widget.controller.pause = _pauseTrailer;
+    widget.controller.play = _playTrailer;
+    widget.controller.stopAudio = _stopAudio;
 
     widget.controller.mute = () {
-      _isMuted = true;
-      _player?.setVolume(0);
-      _androidController?.setVolume(0);
-      _youtubeController?.mute();
-      if (mounted) setState(() {});
+      if (mounted) setState(() => _isMuted = true);
+      _stopAudio();
     };
 
     widget.controller.unmute = () {
-      _isMuted = false;
-      _player?.setVolume(100);
-      _androidController?.setVolume(1);
-      _youtubeController?.unMute();
-      if (mounted) setState(() {});
+      if (mounted) setState(() => _isMuted = false);
+      if (_isPlaying) {
+        unawaited(_player?.setVolume(100));
+        unawaited(_androidController?.setVolume(1));
+        _youtubeController?.unMute();
+      }
     };
     widget.controller.disposePlayer = _disposeControllerAsync;
+    widget.controller.isPlaying = () => _isPlaying;
 
     if (widget.trailerUrl?.isNotEmpty == true) {
       _initializationFuture = _init();
@@ -962,13 +1008,12 @@ class _TrailerPreviewState extends State<TrailerPreview>
     if (state == AppLifecycleState.inactive) return;
     _appIsActive = state == AppLifecycleState.resumed;
     if (!_appIsActive) {
+      _stopAudio();
       unawaited(_player?.pause());
       unawaited(_androidController?.pause());
       _youtubeController?.pause();
     } else if (widget.autoPlay && !_manuallyPaused) {
-      unawaited(_player?.play());
-      unawaited(_androidController?.play());
-      _youtubeController?.play();
+      _playTrailer();
     }
   }
 
@@ -982,6 +1027,7 @@ class _TrailerPreviewState extends State<TrailerPreview>
     final currentToken = ++_initToken;
     final youtubeId = _youtubeId;
     if (youtubeId != null && youtubeId.isNotEmpty) {
+      _youtubeController?.removeListener(_onControllerUpdate);
       _youtubeController?.dispose();
       final controller = YoutubePlayerController(
         initialVideoId: youtubeId,
@@ -990,10 +1036,13 @@ class _TrailerPreviewState extends State<TrailerPreview>
           mute: _isMuted,
           loop: true,
         ),
-      )..addListener(() {
-          if (mounted) setState(() {});
-        });
+      );
 
+      if (!_isMuted && !_manuallyPaused) {
+        controller.unMute();
+      } else {
+        controller.mute();
+      }
       if (!widget.autoPlay || _manuallyPaused || !_appIsActive) {
         controller.pause();
       }
@@ -1003,6 +1052,7 @@ class _TrailerPreviewState extends State<TrailerPreview>
         return;
       }
 
+      controller.addListener(_onControllerUpdate);
       if (mounted) {
         setState(() {
           _hasError = false;
@@ -1024,18 +1074,29 @@ class _TrailerPreviewState extends State<TrailerPreview>
       final controller = native_video.VideoPlayerController.networkUrl(uri);
       try {
         await controller.initialize();
+        if (_isDisposed || currentToken != _initToken || _manuallyPaused) {
+          await controller.setVolume(0);
+          await controller.pause();
+          if (_isDisposed || currentToken != _initToken) {
+            await controller.dispose();
+            return;
+          }
+        }
         await controller.setLooping(true);
-        await controller.setVolume(_isMuted ? 0 : 1);
-        controller.addListener(() {
-          if (mounted) setState(() {});
-        });
+        final vol = (_isMuted || _manuallyPaused) ? 0.0 : 1.0;
+        await controller.setVolume(vol);
         if (widget.autoPlay && !_manuallyPaused && _appIsActive) {
           await controller.play();
+        } else {
+          await controller.pause();
         }
         if (_isDisposed || currentToken != _initToken) {
+          await controller.setVolume(0);
+          await controller.pause();
           await controller.dispose();
           return;
         }
+        controller.addListener(_onControllerUpdate);
         if (mounted) {
           setState(() {
             _hasError = false;
@@ -1043,7 +1104,6 @@ class _TrailerPreviewState extends State<TrailerPreview>
           });
         }
       } catch (error) {
-
         await controller.dispose();
         if (mounted && !_isDisposed) setState(() => _hasError = true);
       }
@@ -1079,7 +1139,6 @@ class _TrailerPreviewState extends State<TrailerPreview>
           }
         }))
         ..add(player.stream.error.listen((error) {
-
           if (mounted && !_isDisposed) {
             setState(() => _hasError = true);
           }
@@ -1090,12 +1149,25 @@ class _TrailerPreviewState extends State<TrailerPreview>
         'Passing the direct backend trailer URL to the embedded media_kit player.',
       );
       await player.open(Media(_trailerUrl), play: false);
-      await player.setVolume(_isMuted ? 0 : 100);
+      if (_isDisposed || currentToken != _initToken || _manuallyPaused) {
+        await player.setVolume(0);
+        await player.pause();
+        if (_isDisposed || currentToken != _initToken) {
+          await player.dispose();
+          return;
+        }
+      }
+      final vol = (_isMuted || _manuallyPaused) ? 0.0 : 100.0;
+      await player.setVolume(vol);
       if (widget.autoPlay && !_manuallyPaused && _appIsActive) {
         await player.play();
+      } else {
+        await player.pause();
       }
 
       if (_isDisposed || currentToken != _initToken) {
+        await player.setVolume(0);
+        await player.pause();
         await player.dispose();
         return;
       }
@@ -1108,7 +1180,6 @@ class _TrailerPreviewState extends State<TrailerPreview>
         });
       }
     } catch (error) {
-
       await player.dispose();
       if (mounted && !_isDisposed) {
         setState(() => _hasError = true);
@@ -1130,29 +1201,30 @@ class _TrailerPreviewState extends State<TrailerPreview>
     }
     if (oldWidget.muted != widget.muted) {
       _isMuted = widget.muted;
-      unawaited(_player?.setVolume(widget.muted ? 0 : 100));
-      unawaited(_androidController?.setVolume(widget.muted ? 0 : 1));
+      final vol = _isMuted ? 0.0 : 1.0;
+      unawaited(_player?.setVolume(_isMuted ? 0 : 100));
+      unawaited(_androidController?.setVolume(vol));
       widget.muted ? _youtubeController?.mute() : _youtubeController?.unMute();
     }
     if (oldWidget.autoPlay != widget.autoPlay) {
       if (widget.autoPlay && !_manuallyPaused && _appIsActive) {
-        unawaited(_player?.play());
-        unawaited(_androidController?.play());
-        _youtubeController?.play();
+        _playTrailer();
       } else {
-        unawaited(_player?.pause());
-        unawaited(_androidController?.pause());
-        _youtubeController?.pause();
+        _pauseTrailer();
       }
     }
   }
 
   void _disposeController() {
     _initToken++;
+    _stopAudio();
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
     _subscriptions.clear();
+
+    _androidController?.removeListener(_onControllerUpdate);
+    _youtubeController?.removeListener(_onControllerUpdate);
 
     final player = _player;
     final androidController = _androidController;
@@ -1174,13 +1246,23 @@ class _TrailerPreviewState extends State<TrailerPreview>
   }
 
   Future<void> _disposeControllerAsync() async {
+    _manuallyPaused = true;
     _initToken++;
+    _stopAudio();
+    unawaited(_player?.pause());
+    unawaited(_androidController?.pause());
+    _youtubeController?.pause();
+
     await _initializationFuture;
     _initializationFuture = null;
     for (final subscription in _subscriptions) {
       await subscription.cancel();
     }
     _subscriptions.clear();
+
+    _androidController?.removeListener(_onControllerUpdate);
+    _youtubeController?.removeListener(_onControllerUpdate);
+
     final player = _player;
     final androidController = _androidController;
     _player = null;
@@ -1214,7 +1296,9 @@ class _TrailerPreviewState extends State<TrailerPreview>
     widget.controller.play = null;
     widget.controller.mute = null;
     widget.controller.unmute = null;
+    widget.controller.stopAudio = null;
     widget.controller.disposePlayer = null;
+    widget.controller.isPlaying = null;
     _disposeController();
     super.dispose();
   }
@@ -1259,62 +1343,39 @@ class _TrailerPreviewState extends State<TrailerPreview>
     );
   }
 
-  void _togglePlayback() {
-    final youtube = _youtubeController;
-    if (youtube != null) {
-      if (youtube.value.isPlaying) {
-        _manuallyPaused = true;
-        youtube.pause();
-      } else {
-        _manuallyPaused = false;
-        if (_appIsActive) youtube.play();
-      }
-      setState(() {});
-      return;
-    }
-    final androidController = _androidController;
-    if (androidController != null) {
-      if (androidController.value.isPlaying) {
-        _manuallyPaused = true;
-        unawaited(androidController.pause());
-      } else {
-        _manuallyPaused = false;
-        if (_appIsActive) unawaited(androidController.play());
-      }
-      setState(() {});
-      return;
-    }
-    final player = _player;
-    if (player != null) {
-      if (player.state.playing) {
-        _manuallyPaused = true;
-        player.pause();
-      } else {
-        _manuallyPaused = false;
-        if (_appIsActive) player.play();
-      }
-      setState(() {});
-    }
-  }
+  /// TV / overlay play-pause: routes through final_ott's pause/play so audio
+  /// is fully stopped while paused and the mute state is re-applied on play.
+  void _togglePlayback() => _togglePlayPause();
 
   void _toggleMute() {
-    final newMuted = !_isMuted;
-    _isMuted = newMuted;
-    if (_player != null) {
-      _player!.setVolume(newMuted ? 0 : 100);
+    setState(() {
+      _isMuted = !_isMuted;
+    });
+
+    if (_isPlaying) {
+      if (_player != null) {
+        unawaited(_player!.setVolume(_isMuted ? 0 : 100));
+      }
+      if (_androidController != null) {
+        unawaited(_androidController!.setVolume(_isMuted ? 0 : 1));
+      }
+      if (_youtubeController != null) {
+        if (_isMuted) {
+          _youtubeController!.mute();
+        } else {
+          _youtubeController!.unMute();
+        }
+      }
     }
-    if (_androidController != null) {
-      unawaited(_androidController!.setVolume(newMuted ? 0.0 : 1.0));
-    }
-    if (_youtubeController != null) {
-      newMuted ? _youtubeController!.mute() : _youtubeController!.unMute();
-    }
-    setState(() {});
   }
 
-  Future<void> _openFullScreen() async {
-    final trailerUrl = widget.trailerUrl;
-    _disposeController();
+  Future<void> _openFullscreenTrailer() async {
+    final trailerUrl = _trailerUrl;
+    if (trailerUrl.isEmpty) return;
+
+    await _disposeControllerAsync();
+    if (!mounted || _isDisposed) return;
+
     await Navigator.push(
       context,
       MaterialPageRoute(
@@ -1325,10 +1386,9 @@ class _TrailerPreviewState extends State<TrailerPreview>
         ),
       ),
     );
-    if (mounted &&
-        !_isDisposed &&
-        (trailerUrl?.trim().isNotEmpty ?? false)) {
-      _init();
+
+    if (mounted && !_isDisposed) {
+      _initializationFuture = _init();
     }
   }
 
@@ -1338,7 +1398,9 @@ class _TrailerPreviewState extends State<TrailerPreview>
       bottom: bottomOffset,
       child: Semantics(
         button: true,
-        label: _isMuted ? 'Unmute trailer' : 'Mute trailer',
+        label: _isMuted
+            ? AppLocalizations.of(context)!.cardUnmuteTrailer
+            : AppLocalizations.of(context)!.cardMuteTrailer,
         child: Material(
           color: Colors.black54,
           shape: const CircleBorder(),
@@ -1346,7 +1408,9 @@ class _TrailerPreviewState extends State<TrailerPreview>
             padding: const EdgeInsets.all(4),
             constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
             iconSize: 16,
-            tooltip: _isMuted ? 'Unmute trailer' : 'Mute trailer',
+            tooltip: _isMuted
+                ? AppLocalizations.of(context)!.cardUnmuteTrailer
+                : AppLocalizations.of(context)!.cardMuteTrailer,
             onPressed: _toggleMute,
             icon: Icon(
               _isMuted ? Icons.volume_off : Icons.volume_up,
@@ -1364,7 +1428,7 @@ class _TrailerPreviewState extends State<TrailerPreview>
       bottom: 8,
       child: Semantics(
         button: true,
-        label: 'Play trailer fullscreen',
+        label: AppLocalizations.of(context)!.playerPlayTrailerFullscreen,
         child: Material(
           color: Colors.black54,
           shape: const CircleBorder(),
@@ -1372,8 +1436,8 @@ class _TrailerPreviewState extends State<TrailerPreview>
             padding: const EdgeInsets.all(4),
             constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
             iconSize: 16,
-            tooltip: 'Play trailer fullscreen',
-            onPressed: _openFullScreen,
+            tooltip: AppLocalizations.of(context)!.playerFullscreenTrailer,
+            onPressed: _openFullscreenTrailer,
             icon: const Icon(
               Icons.fullscreen,
               color: Colors.white,
@@ -1394,7 +1458,7 @@ class _TrailerPreviewState extends State<TrailerPreview>
           children: [
             Center(
               child: Text(
-                "Trailer unavailable",
+                AppLocalizations.of(context)!.playerTrailerUnavailable,
                 style: TextStyle(color: Colors.white.withOpacity(0.7)),
               ),
             ),
@@ -1481,7 +1545,9 @@ class _TrailerPreviewState extends State<TrailerPreview>
                       OttTvFocus(
                         onTap: _togglePlayback,
                         borderRadius: 28,
-                        semanticLabel: _isPlaying ? 'Pause' : 'Play',
+                        semanticLabel: _isPlaying
+                            ? AppLocalizations.of(context)!.playerPauseTrailer
+                            : AppLocalizations.of(context)!.playerPlayTrailerAction,
                         child: IconButton(
                           iconSize: 44,
                           icon: Icon(
@@ -1540,7 +1606,9 @@ class _TrailerPreviewState extends State<TrailerPreview>
                 child: OttTvFocus(
                   onTap: _toggleMute,
                   borderRadius: 20,
-                  semanticLabel: _isMuted ? 'Unmute' : 'Mute',
+                  semanticLabel: _isMuted
+                      ? AppLocalizations.of(context)!.cardUnmuteTrailer
+                      : AppLocalizations.of(context)!.cardMuteTrailer,
                   child: IconButton(
                     iconSize: 22,
                     icon: Icon(
@@ -1557,12 +1625,13 @@ class _TrailerPreviewState extends State<TrailerPreview>
                 top: 4,
                 right: 4,
                 child: OttTvFocus(
-                  onTap: _openFullScreen,
+                  onTap: _openFullscreenTrailer,
                   borderRadius: 20,
-                  semanticLabel: 'Full Screen',
+                  semanticLabel:
+                      AppLocalizations.of(context)!.playerFullscreenTrailer,
                   child: IconButton(
                     iconSize: 22,
-                    onPressed: _openFullScreen,
+                    onPressed: _openFullscreenTrailer,
                     icon: const Icon(
                       Icons.fullscreen_rounded,
                       color: Colors.white,
@@ -1648,5 +1717,7 @@ class TrailerPreviewController {
   VoidCallback? play;
   VoidCallback? mute;
   VoidCallback? unmute;
+  VoidCallback? stopAudio;
   Future<void> Function()? disposePlayer;
+  bool Function()? isPlaying;
 }

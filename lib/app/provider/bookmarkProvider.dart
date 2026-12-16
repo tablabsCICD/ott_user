@@ -2,16 +2,39 @@ import 'dart:convert';
 import 'dart:developer';
 
 import 'package:ott/app/core/constant/api_constant.dart';
+import 'package:ott/app/core/network/api_error.dart';
 import 'package:ott/app/core/network/api_helper.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/data/models/content.dart';
 import 'package:ott/data/models/shorts.dart';
 import 'package:ott/data/models/user.dart';
 import 'baseProvider.dart';
+import 'package:ott/app/core/utils/app_l10n.dart';
 
 class BookmarkProvider extends BaseProvider {
-  bool _isLoading = false;
-  bool get isLoading => _isLoading;
+  BookmarkProvider({ApiHelper? apiHelper})
+      : _apiHelper = apiHelper ?? ApiHelper();
+
+  // Each list has its own request state so one finishing does not hide the
+  // other's spinner, and a failure is never mistaken for "no bookmarks".
+  bool _moviesLoading = false;
+  bool _shortsLoading = false;
+  bool _moviesLoaded = false;
+  bool _shortsLoaded = false;
+  ApiFailure? _moviesFailure;
+  ApiFailure? _shortsFailure;
+
+  bool get isLoading => _moviesLoading || _shortsLoading;
+  bool get isMoviesLoading => _moviesLoading;
+  bool get isShortsLoading => _shortsLoading;
+
+  /// True once the movie bookmark list has been fetched successfully.
+  bool get hasLoadedMovies => _moviesLoaded;
+
+  /// True once the shorts bookmark list has been fetched successfully.
+  bool get hasLoadedShorts => _shortsLoaded;
+  ApiFailure? get moviesFailure => _moviesFailure;
+  ApiFailure? get shortsFailure => _shortsFailure;
 
   String? _errorMessage;
   String? get errorMessage => _errorMessage;
@@ -24,21 +47,30 @@ class BookmarkProvider extends BaseProvider {
   List<ShortModel> _shortBookmarks = [];
   List<ShortModel> get shortBookmarksList => _shortBookmarks;
 
-  final ApiHelper _apiHelper = ApiHelper();
+  final ApiHelper _apiHelper;
 
   /* -------------------- ADD BOOKMARK MOVIE (POST) -------------------- */
   Future<bool> addBookmark(int contentId) async {
     try {
       final user = await _getUser();
-      if (user == null) return false;
+      if (user == null) {
+        _lastToggleFailure = _notLoggedInFailure();
+        return false;
+      }
 
       final url = ApiConstant.addBookmark(user.id, contentId);
 
       final response = await _apiHelper.postApi(url);
       final body = jsonDecode(response.body);
 
-      return body['isSuccess'] == true;
+      final ok = body['isSuccess'] == true;
+      if (!ok) {
+        _lastToggleFailure = _failureOf(response, 'isSuccess', 'addBookmark') ??
+            const ApiFailure(kind: ApiErrorKind.businessFailure);
+      }
+      return ok;
     } catch (e) {
+      _lastToggleFailure = ApiErrors.fromException(e, source: 'addBookmark');
       log("AddBookmark error => $e");
       return false;
     }
@@ -48,15 +80,26 @@ class BookmarkProvider extends BaseProvider {
   Future<bool> addBookmarkShort(int shortId) async {
     try {
       final user = await _getUser();
-      if (user == null) return false;
+      if (user == null) {
+        _lastToggleFailure = _notLoggedInFailure();
+        return false;
+      }
 
       final url = ApiConstant.addBookmarkShort(user.id, shortId);
 
       final response = await _apiHelper.postApi(url);
       final body = jsonDecode(response.body);
 
-      return body['success'] == true;
+      final ok = body['success'] == true;
+      if (!ok) {
+        _lastToggleFailure =
+            _failureOf(response, 'success', 'addBookmarkShort') ??
+                const ApiFailure(kind: ApiErrorKind.businessFailure);
+      }
+      return ok;
     } catch (e) {
+      _lastToggleFailure =
+          ApiErrors.fromException(e, source: 'addBookmarkShort');
       log("AddBookmarkShort error => $e");
       return false;
     }
@@ -66,7 +109,10 @@ class BookmarkProvider extends BaseProvider {
   Future<bool> removeBookmark(int contentId) async {
     try {
       final user = await _getUser();
-      if (user == null) return false;
+      if (user == null) {
+        _lastToggleFailure = _notLoggedInFailure();
+        return false;
+      }
 
       final url = ApiConstant.removeBookmark(user.id, contentId);
       log("RemoveBookmark (DELETE) => $url");
@@ -74,8 +120,15 @@ class BookmarkProvider extends BaseProvider {
       final response = await _apiHelper.deleteApi(url);
       final body = jsonDecode(response.body);
 
-      return body['isSuccess'] == true;
+      final ok = body['isSuccess'] == true;
+      if (!ok) {
+        _lastToggleFailure =
+            _failureOf(response, 'isSuccess', 'removeBookmark') ??
+                const ApiFailure(kind: ApiErrorKind.businessFailure);
+      }
+      return ok;
     } catch (e) {
+      _lastToggleFailure = ApiErrors.fromException(e, source: 'removeBookmark');
       log("RemoveBookmark error => $e");
       return false;
     }
@@ -86,15 +139,26 @@ class BookmarkProvider extends BaseProvider {
     try {
       final user = await _getUser();
 
-      if (user == null) return false;
+      if (user == null) {
+        _lastToggleFailure = _notLoggedInFailure();
+        return false;
+      }
 
       final url = ApiConstant.removeBookmarkShort(user.id, shortId);
 
       final response = await _apiHelper.deleteApi(url);
       final body = jsonDecode(response.body);
 
-      return body['success'] == true;
+      final ok = body['success'] == true;
+      if (!ok) {
+        _lastToggleFailure =
+            _failureOf(response, 'success', 'removeBookmarkShort') ??
+                const ApiFailure(kind: ApiErrorKind.businessFailure);
+      }
+      return ok;
     } catch (e) {
+      _lastToggleFailure =
+          ApiErrors.fromException(e, source: 'removeBookmarkShort');
       log("RemoveBookmarkShort error => $e");
       return false;
     }
@@ -142,64 +206,107 @@ class BookmarkProvider extends BaseProvider {
 
   /* -------------------- GET USER BOOKMARKS MOVIE (GET) -------------------- */
   Future<void> getUserBookmarks() async {
+    _moviesLoading = true;
+    _moviesFailure = null;
+    notifyListeners();
     try {
-      _setLoading(true);
-
       final user = await _getUser();
-      if (user == null) return;
+      if (user == null) {
+        _moviesFailure = _notLoggedInFailure();
+        return;
+      }
 
       final url = ApiConstant.getUserBookmarks(user.id);
 
       final response = await _apiHelper.getApi(url);
-      final body = jsonDecode(response.body);
-
-      if (body['isSuccess'] == true) {
-        final List list = body['data'] ?? [];
-        _bookmarks = list.map((e) => Content.fromJson(e)).toList();
-      } else {
-        _errorMessage = body['message'];
+      final failure = _failureOf(response, 'isSuccess', 'getUserBookmarks');
+      if (failure != null) {
+        _moviesFailure = failure;
+        _errorMessage = failure.message(appL10n());
+        return;
       }
+      final body = jsonDecode(response.body);
+      final List list = body['data'] ?? [];
+      _bookmarks = list.map((e) => Content.fromJson(e)).toList();
+      _moviesLoaded = true;
+      _errorMessage = null;
     } catch (e) {
-      _errorMessage = e.toString();
+      _moviesFailure = ApiErrors.fromException(e, source: 'getUserBookmarks');
+      _errorMessage = _moviesFailure!.message(appL10n());
       log("GetUserBookmarks error => $e");
     } finally {
-      _setLoading(false);
+      _moviesLoading = false;
+      notifyListeners();
     }
   }
 
   /* -------------------- GET USER BOOKMARKS SHORT (GET) -------------------- */
   Future<void> getUserBookmarkShort() async {
+    _shortsLoading = true;
+    _shortsFailure = null;
+    notifyListeners();
     try {
-      _setLoading(true);
-
       final user = await _getUser();
-      if (user == null) return;
+      if (user == null) {
+        _shortsFailure = _notLoggedInFailure();
+        return;
+      }
 
       final url = ApiConstant.getUserBookmarkShort(user.id);
 
       final response = await _apiHelper.getApi(url);
-      final body = jsonDecode(response.body);
-
-      if (body['success'] == true) {
-        final List list = body['data'] ?? [];
-        _shortBookmarks = list.map((e) => ShortModel.fromJson(e)).toList();
-      } else {
-        _errorMessage = body['message'];
+      final failure = _failureOf(response, 'success', 'getUserBookmarkShort');
+      if (failure != null) {
+        _shortsFailure = failure;
+        _errorMessage = failure.message(appL10n());
+        return;
       }
+      final body = jsonDecode(response.body);
+      final List list = body['data'] ?? [];
+      _shortBookmarks = list.map((e) => ShortModel.fromJson(e)).toList();
+      _shortsLoaded = true;
+      _errorMessage = null;
     } catch (e) {
-      _errorMessage = e.toString();
+      _shortsFailure =
+          ApiErrors.fromException(e, source: 'getUserBookmarkShort');
+      _errorMessage = _shortsFailure!.message(appL10n());
       log("GetUserBookmarks error => $e");
     } finally {
-      _setLoading(false);
+      _shortsLoading = false;
+      notifyListeners();
     }
   }
 
+  /// The failure of a bookmark list/mutation response: non-2xx, or a 2xx whose
+  /// [successKey] flag is not `true`.
+  ApiFailure? _failureOf(dynamic response, String successKey, String source) {
+    final failure = ApiErrors.fromResponse(response, source: source);
+    if (failure != null) return failure;
+    final body = jsonDecode(response.body);
+    if (body is Map && body[successKey] == true) return null;
+    return ApiFailure(
+      kind: ApiErrorKind.businessFailure,
+      statusCode: response.statusCode,
+      backendMessage: ApiErrors.extractMessage(body),
+    );
+  }
+
+  ApiFailure _notLoggedInFailure() => ApiFailure(
+        kind: ApiErrorKind.unauthorized,
+        backendMessage: appL10n().msgUserNotLoggedIn,
+      );
+
   /* -------------------- TOGGLE BOOKMARK MOVIE (OPTIMISTIC) -------------------- */
-  Future<void> toggleBookmark(Content movie) async {
+  /// Optimistically toggles [movie]; when the server does not confirm, the
+  /// local change is rolled back and the failure is returned (null = synced).
+  Future<ApiFailure?> toggleBookmark(Content movie) async {
     final int id = movie.id ?? 0;
+    // A second press while this item is syncing is ignored (no duplicate
+    // add/remove request, e.g. a repeated remote OK).
+    if (!_togglingIds.add(id)) return null;
     final bool wasBookmarked = isBookmarkedLocally(id);
 
-    // ✅ Optimistic local update (ONLY place list mutates)
+    // ✅ Optimistic local update
     if (wasBookmarked) {
       _bookmarks.removeWhere((e) => e.id == id);
     } else {
@@ -208,23 +315,37 @@ class BookmarkProvider extends BaseProvider {
 
     notifyListeners();
 
-    // 🔄 Sync with server (NO list mutation here)
+    // 🔄 Sync with server; roll back on failure
+    _lastToggleFailure = null;
+    bool ok;
     try {
-      if (wasBookmarked) {
-        await removeBookmark(id);
-      } else {
-        await addBookmark(id);
+      ok = wasBookmarked ? await removeBookmark(id) : await addBookmark(id);
+      // 409 on add: the server may already have it (local list out of date,
+      // another device). Only the server's own answer makes it a success.
+      if (!ok && !wasBookmarked && _isConflict(_lastToggleFailure)) {
+        ok = await isBookmarked(id);
       }
-    } catch (e) {
-      log("ToggleBookmark sync error => $e");
+    } finally {
+      _togglingIds.remove(id);
     }
+    if (ok) return null;
+    if (wasBookmarked) {
+      if (!isBookmarkedLocally(id)) _bookmarks.add(movie);
+    } else {
+      _bookmarks.removeWhere((e) => e.id == id);
+    }
+    notifyListeners();
+    return _lastToggleFailure ??
+        const ApiFailure(kind: ApiErrorKind.unexpected);
   } /* -------------------- TOGGLE BOOKMARK SHORT (OPTIMISTIC) -------------------- */
 
-  Future<void> toggleBookmarkShort(ShortModel short) async {
+  /// Same contract as [toggleBookmark] for shorts.
+  Future<ApiFailure?> toggleBookmarkShort(ShortModel short) async {
     final int id = short.id ?? 0;
+    if (!_togglingShortIds.add(id)) return null;
     final bool wasBookmarked = isShortBookmarkedLocally(id);
 
-    // ✅ Optimistic local update (ONLY place list mutates)
+    // ✅ Optimistic local update
     if (wasBookmarked) {
       _shortBookmarks.removeWhere((e) => e.id == id);
     } else {
@@ -233,31 +354,48 @@ class BookmarkProvider extends BaseProvider {
 
     notifyListeners();
 
-    // 🔄 Sync with server (NO list mutation here)
+    // 🔄 Sync with server; roll back on failure
+    _lastToggleFailure = null;
+    bool ok;
     try {
-      if (wasBookmarked) {
-        await removeBookmarkShort(id);
-      } else {
-        await addBookmarkShort(id);
+      ok = wasBookmarked
+          ? await removeBookmarkShort(id)
+          : await addBookmarkShort(id);
+      if (!ok && !wasBookmarked && _isConflict(_lastToggleFailure)) {
+        ok = await isBookmarkedShort(id);
       }
-    } catch (e) {
-      log("ToggleBookmark sync error => $e");
+    } finally {
+      _togglingShortIds.remove(id);
     }
+    if (ok) return null;
+    if (wasBookmarked) {
+      if (!isShortBookmarkedLocally(id)) _shortBookmarks.add(short);
+    } else {
+      _shortBookmarks.removeWhere((e) => e.id == id);
+    }
+    notifyListeners();
+    return _lastToggleFailure ??
+        const ApiFailure(kind: ApiErrorKind.unexpected);
   }
+
+  /// Why the last add/remove call returned false (set by those calls).
+  ApiFailure? _lastToggleFailure;
+
+  /// Items whose add/remove request is in flight.
+  final Set<int> _togglingIds = <int>{};
+  final Set<int> _togglingShortIds = <int>{};
+
+  static bool _isConflict(ApiFailure? failure) =>
+      failure?.statusCode == 409 || failure?.kind == ApiErrorKind.conflict;
 
   /* -------------------- HELPERS -------------------- */
 
   Future<User?> _getUser() async {
     final user = await LocalSharePreferences.localSharePreferences.getUser();
     if (user == null) {
-      _errorMessage = "User not logged in";
+      _errorMessage = appL10n().msgUserNotLoggedIn;
     }
     return user;
-  }
-
-  void _setLoading(bool value) {
-    _isLoading = value;
-    notifyListeners();
   }
 
   bool isBookmarkedLocally(int contentId) {
@@ -271,6 +409,11 @@ class BookmarkProvider extends BaseProvider {
   void clear() {
     _bookmarks.clear();
     _shortBookmarks.clear();
+    _moviesLoaded = false;
+    _shortsLoaded = false;
+    _moviesFailure = null;
+    _shortsFailure = null;
+    _errorMessage = null;
     notifyListeners();
   }
 }

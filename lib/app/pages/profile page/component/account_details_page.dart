@@ -1,22 +1,24 @@
+import 'package:ott/app/core/network/api_error.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:ott/app/core/constant/app_constant.dart';
 import 'package:ott/app/core/constant/image_constant.dart';
 import 'package:ott/app/core/services/session_manager.dart';
 import 'package:ott/app/core/utils/image_url_utils.dart';
-import 'package:ott/app/core/utils/text_capitalization_formatter.dart';
 import 'package:ott/app/pages/profile%20page/component/EditProfilePage.dart';
 import 'package:ott/app/pages/profile%20page/component/profile_detail_shell.dart';
 import 'package:ott/app/provider/userProvider.dart';
 import 'package:ott/app/widgets/customtextfield.dart';
+import 'package:ott/app/widgets/edit_address_dialog.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
 import 'package:ott/app/widgets/show_toast.dart';
 import 'package:ott/app/widgets/tv/tv_design.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
-import 'package:ott/presentation/web_landing/utils/post_logout_navigation.dart';
+import 'package:ott/l10n/app_localizations.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:ott/app/widgets/filmytell_app_bar.dart';
 
 class AccountDetailsPage extends StatefulWidget {
   const AccountDetailsPage({super.key});
@@ -45,18 +47,10 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     if (ResponsiveWidget.isAndroidTv(context)) return _buildTv(theme);
+    final lang = AppLocalizations.of(context)!;
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
-      appBar: AppBar(
-        title: const Text(
-          "Account Details",
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        backgroundColor: theme.primaryColor,
-        foregroundColor: Colors.white,
-        elevation: 0,
-        centerTitle: true,
-      ),
+      appBar: FilmytellAppBar(title: lang.accountDetails),
       body: SafeArea(
         top: false,
         bottom: true,
@@ -65,8 +59,9 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
             final user = userProvider.userObj;
             final location = user.location;
 
-            String v(String? value) =>
-                (value == null || value.trim().isEmpty) ? "Not added" : value;
+            String v(String? value) => (value == null || value.trim().isEmpty)
+                ? lang.profileNotAdded
+                : value;
 
             return Stack(
               children: [
@@ -82,35 +77,36 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
                         theme: theme,
                         children: [
                           _inputTile(
-                              theme, "Mobile Number", v(user.mobileNumber),
+                              theme, lang.mobileNumber, v(user.mobileNumber),
                               trailing: "EDIT"),
                           const SizedBox(height: 12),
-                          _inputTile(theme, "Email Address", v(user.emailId),
+                          _inputTile(
+                              theme, lang.profileEmailAddress, v(user.emailId),
                               trailing: "ADD"),
                         ],
                       ),
                       const SizedBox(height: 18),
-                      _sectionTitle(theme, "Personal Details"),
+                      _sectionTitle(theme, lang.profilePersonalDetails),
                       const SizedBox(height: 10),
                       _card(
                         theme: theme,
                         children: [
                           _inputTile(
                             theme,
-                            "Name",
+                            lang.profileName,
                             v([user.firstName, user.lastName]
                                 .where((s) => s != null && s.trim().isNotEmpty)
                                 .join(' ')),
                           ),
                           const SizedBox(height: 12),
-                          _inputTile(theme, "Birthday", v(user.dob)),
+                          _inputTile(theme, lang.profileBirthday, v(user.dob)),
                           /* const SizedBox(height: 12),
                           _chipSelector(theme, "Identity", ["Female", "Male"],
                               selected: _genderLabel(user.gender)), */
                         ],
                       ),
                       const SizedBox(height: 18),
-                      _sectionTitle(theme, "Address"),
+                      _sectionTitle(theme, lang.profileAddress),
                       const SizedBox(height: 10),
                       _card(
                         theme: theme,
@@ -119,28 +115,30 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
                               theme, "Save as", ["Home", "Work", "Other"],
                               selected: "Home"),
                           const SizedBox(height: 12), */
-                          _inputTile(theme, "Address Line",
+                          _inputTile(theme, lang.profileAddressLine,
                               v(location?.officeBuilding)),
                           const SizedBox(height: 12),
                           _inputTile(
                             theme,
-                            "City",
+                            lang.profileCity,
                             v(location?.city ?? location?.taluka),
                           ),
                           const SizedBox(height: 12),
-                          _inputTile(theme, "District", v(location?.district)),
+                          _inputTile(
+                              theme, lang.district, v(location?.district)),
                           const SizedBox(height: 12),
-                          _inputTile(theme, "State", v(location?.state)),
+                          _inputTile(theme, lang.state, v(location?.state)),
                           const SizedBox(height: 12),
-                          _inputTile(theme, "Country", v(location?.country)),
+                          _inputTile(theme, lang.country, v(location?.country)),
                           const SizedBox(height: 12),
-                          _inputTile(theme, "Pincode", v(location?.pincode)),
+                          _inputTile(
+                              theme, lang.profilePincode, v(location?.pincode)),
                           const SizedBox(height: 12),
                           _editButtons(theme),
                         ],
                       ),
                       const SizedBox(height: 18),
-                      _sectionTitle(theme, "Account Deletion"),
+                      _sectionTitle(theme, lang.accountDeletion),
                       const SizedBox(height: 10),
                       _deleteAccountCard(theme, userProvider),
                     ],
@@ -159,12 +157,13 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
   // ===========================================================================
 
   Widget _buildTv(ThemeData theme) {
+    final lang = AppLocalizations.of(context)!;
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const TvDetailHeader(title: "Account Details"),
+          TvDetailHeader(title: lang.accountDetails),
           Expanded(
             child: Consumer<UserProvider>(
               builder: (context, userProvider, _) {
@@ -173,7 +172,7 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
 
                 String v(String? value) => (value == null ||
                         value.trim().isEmpty)
-                    ? "Not added"
+                    ? lang.profileNotAdded
                     : value;
 
                 return Padding(
@@ -197,34 +196,34 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
                               padding: const EdgeInsets.only(bottom: 20),
                               children: [
                                 _tvSection(theme, "Contact & Personal", [
-                                  _tvField(theme, "Mobile Number",
+                                  _tvField(theme, lang.mobileNumber,
                                       v(user.mobileNumber)),
-                                  _tvField(theme, "Email Address",
+                                  _tvField(theme, lang.profileEmailAddress,
                                       v(user.emailId)),
                                   _tvField(
                                     theme,
-                                    "Name",
+                                    lang.profileName,
                                     v([user.firstName, user.lastName]
                                         .where((s) =>
                                             s != null && s.trim().isNotEmpty)
                                         .join(' ')),
                                   ),
-                                  _tvField(theme, "Birthday", v(user.dob)),
+                                  _tvField(theme, lang.profileBirthday, v(user.dob)),
                                 ]),
                                 const SizedBox(height: 12),
-                                _tvSection(theme, "Address", [
-                                  _tvField(theme, "Address Line",
+                                _tvSection(theme, lang.profileAddress, [
+                                  _tvField(theme, lang.profileAddressLine,
                                       v(location?.officeBuilding)),
-                                  _tvField(theme, "City",
+                                  _tvField(theme, lang.profileCity,
                                       v(location?.city ?? location?.taluka)),
-                                  _tvField(theme, "District",
+                                  _tvField(theme, lang.district,
                                       v(location?.district)),
                                   _tvField(
-                                      theme, "State", v(location?.state)),
+                                      theme, lang.state, v(location?.state)),
                                   _tvField(
-                                      theme, "Country", v(location?.country)),
+                                      theme, lang.country, v(location?.country)),
                                   _tvField(
-                                      theme, "Pincode", v(location?.pincode)),
+                                      theme, lang.profilePincode, v(location?.pincode)),
                                 ]),
                                 const SizedBox(height: 12),
                                 _tvDeleteAccountPanel(theme, userProvider),
@@ -311,7 +310,9 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
           ),
           const SizedBox(height: 10),
           Text(
-            name.isNotEmpty ? name : 'User',
+            name.isNotEmpty
+                ? name
+                : AppLocalizations.of(context)!.profileUserFallback,
             textAlign: TextAlign.center,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -333,7 +334,7 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
           ],
           const SizedBox(height: 14),
           TvCompactButton(
-            label: "Edit Profile",
+            label: AppLocalizations.of(context)!.editProfile,
             icon: Icons.person_outline,
             expand: true,
             autofocus: true,
@@ -341,7 +342,7 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
           ),
           const SizedBox(height: 8),
           TvCompactButton(
-            label: "Edit Address",
+            label: AppLocalizations.of(context)!.editAddress,
             icon: Icons.location_on_outlined,
             expand: true,
             primary: false,
@@ -411,11 +412,12 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
   }
 
   Widget _tvDeleteAccountPanel(ThemeData theme, UserProvider userProvider) {
+    final lang = AppLocalizations.of(context)!;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         TvSectionHeader(
-          "Account Deletion",
+          lang.accountDeletion,
           padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
         ),
         TvPanel(
@@ -434,7 +436,7 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      "Delete your Filmytell account and personal profile data. Purchases, wallet activity, support tickets, and records required for legal, tax, security, or fraud-prevention purposes may be retained as required by law.",
+                      lang.profileDeleteAccountInfo,
                       style: TextStyle(
                         color: theme.canvasColor.withValues(alpha: 0.74),
                         height: 1.4,
@@ -448,14 +450,16 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
               Row(
                 children: [
                   TvCompactButton(
-                    label: "Deletion Info",
+                    label: lang.profileDeletionInfo,
                     icon: Icons.open_in_new,
                     primary: false,
                     onPressed: _isDeletingAccount ? null : _openDeletionPage,
                   ),
                   const SizedBox(width: 10),
                   TvCompactButton(
-                    label: _isDeletingAccount ? "Deleting..." : "Delete",
+                    label: _isDeletingAccount
+                        ? lang.profileDeleting
+                        : lang.profileDelete,
                     icon: Icons.delete_forever,
                     danger: true,
                     loading: _isDeletingAccount,
@@ -545,7 +549,7 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
           child: _actionButton(
             theme,
             icon: Icons.person_outline,
-            label: "Edit Profile",
+            label: AppLocalizations.of(context)!.editProfile,
             onPressed: _openEditProfile,
           ),
         ),
@@ -554,7 +558,7 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
           child: _actionButton(
             theme,
             icon: Icons.location_on_outlined,
-            label: "Edit Address",
+            label: AppLocalizations.of(context)!.editAddress,
             onPressed: _showEditAddressDialog,
           ),
         ),
@@ -577,7 +581,7 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                "Delete your Filmytell account and personal profile data. Purchases, wallet activity, support tickets, and records required for legal, tax, security, or fraud-prevention purposes may be retained as required by law.",
+                AppLocalizations.of(context)!.profileDeleteAccountInfo,
                 style: TextStyle(
                   color: theme.canvasColor.withOpacity(0.74),
                   height: 1.45,
@@ -594,12 +598,12 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
               child: OttTvFocus(
                 borderRadius: 10,
                 scale: 1.02,
-                semanticLabel: "Deletion Info",
+                semanticLabel: AppLocalizations.of(context)!.profileDeletionInfo,
                 onTap: _isDeletingAccount ? null : _openDeletionPage,
                 child: OutlinedButton.icon(
                   onPressed: _isDeletingAccount ? null : _openDeletionPage,
                   icon: const Icon(Icons.open_in_new, size: 18),
-                  label: const Text("Deletion Info"),
+                  label: Text(AppLocalizations.of(context)!.profileDeletionInfo),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: theme.primaryColor,
                     side:
@@ -635,7 +639,9 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
                           ),
                         )
                       : const Icon(Icons.delete_forever, size: 18),
-                  label: Text(_isDeletingAccount ? "Deleting..." : "Delete"),
+                  label: Text(_isDeletingAccount
+                      ? AppLocalizations.of(context)!.profileDeleting
+                      : AppLocalizations.of(context)!.profileDelete),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.redAccent,
                     foregroundColor: Colors.white,
@@ -663,7 +669,7 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
     if (!opened && mounted) {
       CustomToast.show(
         context,
-        "Unable to open account deletion page right now.",
+        AppLocalizations.of(context)!.profileUnableOpenAccountDeletion,
         isSuccess: false,
       );
     }
@@ -674,7 +680,7 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
     if (id <= 0) {
       CustomToast.show(
         context,
-        "Unable to find your account. Please log in again.",
+        AppLocalizations.of(context)!.profileAccountNotFound,
         isSuccess: false,
       );
       return;
@@ -686,9 +692,10 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
         final theme = Theme.of(dialogContext);
         return AlertDialog(
           backgroundColor: theme.scaffoldBackgroundColor,
-          title: const Text("Delete account?"),
+          title: Text(
+              AppLocalizations.of(dialogContext)!.profileDeleteAccountTitle),
           content: Text(
-            "This will permanently delete your Filmytell account. You will be logged out after the request is completed.",
+            AppLocalizations.of(dialogContext)!.profileDeleteAccountConfirm,
             style: TextStyle(color: theme.canvasColor.withOpacity(0.78)),
           ),
           actions: [
@@ -702,7 +709,7 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
               child: TextButton(
                 onPressed: () => Navigator.of(dialogContext).pop(false),
                 child: Text(
-                  "Cancel",
+                  AppLocalizations.of(dialogContext)!.cancel,
                   style: TextStyle(color: theme.canvasColor),
                 ),
               ),
@@ -718,7 +725,7 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
                   backgroundColor: Colors.redAccent,
                   foregroundColor: Colors.white,
                 ),
-                child: const Text("Delete"),
+                child: Text(AppLocalizations.of(dialogContext)!.profileDelete),
               ),
             ),
           ],
@@ -734,15 +741,22 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
       if (!mounted) return;
       CustomToast.show(
         context,
-        "Your account has been deleted.",
+        AppLocalizations.of(context)!.profileAccountDeleted,
         isSuccess: true,
       );
       await SessionManager.instance.performLogout(context);
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
+      // Not deleted (incl. HTTP 200 with success:false): stay signed in and
+      // show the backend's reason when it gave one.
+      final lang = AppLocalizations.of(context)!;
+      final failure = ApiException.failureOf(error, source: 'deleteAccount');
       CustomToast.show(
         context,
-        "Unable to delete account right now. Please try again.",
+        failure.backendMessage ??
+            (failure.isConnectivity
+                ? failure.message(lang)
+                : lang.profileUnableDeleteAccount),
         isSuccess: false,
       );
     } finally {
@@ -798,6 +812,16 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
   }
 
   Future<void> _showEditAddressDialog() async {
+    // Android TV: remote-friendly variant (focusable fields/buttons, fixed
+    // width for the 540 px canvas). Other platforms use the shared dialog.
+    if (ResponsiveWidget.isAndroidTv(context)) {
+      await _showTvEditAddressDialog();
+      return;
+    }
+    await showEditAddressDialog(context);
+  }
+
+  Future<void> _showTvEditAddressDialog() async {
     final formKey = GlobalKey<FormState>();
     final userProvider = context.read<UserProvider>();
     final location = userProvider.userObj.location;
@@ -824,10 +848,11 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
             final selectedThemeData = Theme.of(context);
 
             final isAndroidTv = ResponsiveWidget.isAndroidTv(context);
+            final lang = AppLocalizations.of(context)!;
 
             return AlertDialog(
               backgroundColor: selectedThemeData.scaffoldBackgroundColor,
-              title: const Text("Edit Address"),
+              title: Text(lang.editAddress),
               // Android TV: compact title and a fixed form width that fits
               // the 540 px canvas.
               titleTextStyle: isAndroidTv
@@ -854,8 +879,8 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
                         CustomTextField(
                           textInputType: TextInputType.text,
                           controller: provider.officeBuildingController,
-                          label: 'Address',
-                          hintText: 'Search your address',
+                          label: lang.profileAddress,
+                          hintText: lang.profileSearchAddress,
                           prefixIcon: Icon(
                             Icons.location_on_outlined,
                             color: selectedThemeData.canvasColor,
@@ -895,8 +920,8 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
                                 : const Icon(Icons.my_location),
                             label: Text(
                               provider.isFetchingCurrentLocation
-                                  ? 'Fetching location...'
-                                  : 'Use current location',
+                                  ? lang.profileFetchingLocation
+                                  : lang.profileUseCurrentLocation,
                             ),
                           ),
                         ),
@@ -954,8 +979,8 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
                           context: context,
                           selectedThemeData: selectedThemeData,
                           controller: provider.countryController,
-                          label: 'Country',
-                          hintText: 'Enter country',
+                          label: lang.country,
+                          hintText: lang.profileEnterCountry,
                           options: provider.countryOptions,
                           onChanged: (value) {
                             if (value.trim().isEmpty) {
@@ -969,8 +994,8 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
                           context: context,
                           selectedThemeData: selectedThemeData,
                           controller: provider.stateController,
-                          label: 'State',
-                          hintText: 'Enter state',
+                          label: lang.state,
+                          hintText: lang.profileEnterState,
                           options: provider.stateOptions,
                           onChanged: (value) {
                             if (value.trim().isEmpty) {
@@ -984,8 +1009,8 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
                           context: context,
                           selectedThemeData: selectedThemeData,
                           controller: provider.districtController,
-                          label: 'District',
-                          hintText: 'Enter district',
+                          label: lang.district,
+                          hintText: lang.profileEnterDistrict,
                           options: provider.districtOptions,
                           onChanged: (value) {
                             if (value.trim().isEmpty) {
@@ -999,16 +1024,16 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
                           context: context,
                           selectedThemeData: selectedThemeData,
                           controller: provider.cityController,
-                          label: 'City',
-                          hintText: 'Enter city',
+                          label: lang.profileCity,
+                          hintText: lang.profileEnterCity,
                           options: provider.talukaOptions,
                         ),
                         _buildEditableLocationDropdown(
                           context: context,
                           selectedThemeData: selectedThemeData,
                           controller: provider.pinCodeDateController,
-                          label: 'Pincode',
-                          hintText: 'Enter pincode',
+                          label: lang.profilePincode,
+                          hintText: lang.profileEnterPincode,
                           options: provider.pincodeOptions,
                           keyboardType: TextInputType.number,
                           isRequired: false,
@@ -1025,7 +1050,7 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
                   child: TextButton(
                     onPressed: () => Navigator.of(dialogContext).pop(),
                     child: Text(
-                      "Cancel",
+                      lang.cancel,
                       style: TextStyle(color: selectedThemeData.canvasColor),
                     ),
                   ),
@@ -1044,7 +1069,7 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
                     ),
                     onPressed: () =>
                         _saveAddress(formKey, provider, dialogContext),
-                    child: const Text("Save"),
+                    child: Text(lang.save),
                   ),
                 ),
               ],
@@ -1071,14 +1096,15 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
       await prefs.setBool('isLoggedIn', true);
       CustomToast.show(
         context,
-        "Address updated successfully!",
+        AppLocalizations.of(context)!.profileAddressUpdated,
         isSuccess: true,
       );
       Navigator.of(dialogContext).pop();
     } else {
       CustomToast.show(
         context,
-        'Failure: ${result['message']}',
+        AppLocalizations.of(context)!
+            .homeFailureMessage('${result['message']}'),
         isSuccess: false,
       );
     }
@@ -1129,7 +1155,7 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
                 PopupMenuItem<String>(
                   enabled: false,
                   child: Text(
-                    'No options available',
+                    AppLocalizations.of(context)!.profileNoOptionsAvailable,
                     style: TextStyle(
                       color: selectedThemeData.canvasColor.withOpacity(0.7),
                     ),
@@ -1264,9 +1290,9 @@ class _AccountDetailsPageState extends State<AccountDetailsPage> {
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
           ),
           onPressed: () {},
-          child: const Text(
-            "Save Changes",
-            style: TextStyle(fontSize: 16),
+          child: Text(
+            AppLocalizations.of(context)!.profileSaveChanges,
+            style: const TextStyle(fontSize: 16),
           ),
         ),
       ),

@@ -1,10 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:developer';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:ott/app/core/constant/api_constant.dart';
+import 'package:ott/app/core/network/api_helper.dart';
+import 'package:ott/data/models/response/SeriesDetailsResponse.dart';
+import 'package:ott/data/models/seriesModel.dart';
 import 'package:flutter_speed_dial/flutter_speed_dial.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
@@ -24,6 +30,7 @@ import 'package:ott/app/provider/userProvider.dart';
 import 'package:ott/app/widgets/StarRatingWidget.dart';
 import 'package:ott/app/widgets/customtextfield.dart';
 import 'package:ott/app/widgets/content_share_sheet.dart';
+import 'package:ott/app/widgets/responsive_poster_image.dart';
 import 'package:ott/app/widgets/show_toast.dart';
 import 'package:ott/app/widgets/filmytell_poster_image.dart';
 import 'package:ott/app/widgets/ott_tv_app_shell.dart';
@@ -31,11 +38,16 @@ import 'package:ott/app/widgets/tv/tv_design.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
 import 'package:ott/l10n/app_localizations.dart';
 import 'package:provider/provider.dart';
-import 'package:share_plus/share_plus.dart';
 
 import 'package:ott/data/models/content.dart';
 
 class ContinueWatchMovieCard extends StatefulWidget {
+  static const double standardHeight = 250.0;
+  static const double standardPosterAspectRatio = 16 / 9;
+  static const double mobileCardWidth = 300.0;
+  static const double tabletCardWidth = 300.0;
+  static const double laptopCardWidth = 300.0;
+  static const double desktopCardWidth = 300.0;
   static const double itemWidth = 300;
   static const double itemMargin = 5;
   static const double itemExtent = itemWidth + (itemMargin * 2);
@@ -54,6 +66,23 @@ class ContinueWatchMovieCard extends StatefulWidget {
     this.enableTrailerPreview = true,
     this.isShortFilmTab = false,
   });
+
+  /// Resolves the standardized card width for the given context based on
+  /// platform and responsive viewport breakpoints.
+  static double cardWidthFor(BuildContext context) {
+    final screenWidth = MediaQuery.of(context).size.width;
+
+    if (screenWidth < 340) {
+      return (screenWidth - 24).clamp(200.0, 300.0);
+    }
+    return itemWidth; // 300.0 like before
+  }
+
+  /// Resolves the standardized item extent (card width + margins).
+  static double cardExtentFor(BuildContext context,
+      [double margin = itemMargin]) {
+    return cardWidthFor(context) + (margin * 2);
+  }
 
   @override
   State<ContinueWatchMovieCard> createState() => _ContinueWatchMovieCardState();
@@ -76,17 +105,12 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
   Timer? _playDelayTimer;
   Future<void>? _previewStartFuture;
 
+  bool get _hasValidTrailer =>
+      DirectTrailerSource.hasValidTrailer(widget.movie.trailerUrl);
+
   String? _directPreviewUrl(String? rawUrl) {
-    final value = DirectTrailerSource.fromBackend(rawUrl);
-    if (value == null) return null;
-    final uri = Uri.tryParse(value);
-    if (uri == null || !uri.hasScheme) return null;
-
-    final host = uri.host.toLowerCase();
-    final isYoutube = host.contains('youtube.com') || host == 'youtu.be';
-    if (isYoutube) return null;
-
-    return value;
+    if (!DirectTrailerSource.hasValidTrailer(rawUrl)) return null;
+    return DirectTrailerSource.fromBackend(rawUrl);
   }
 
   @override
@@ -144,6 +168,7 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
 
   Future<bool> _ensureVideoInitialized() async {
     if (_isVideoInitialized) return true;
+    if (!_hasValidTrailer) return false;
 
     final trailerUrl = _directPreviewUrl(widget.movie.trailerUrl);
     if (trailerUrl == null) return false;
@@ -170,6 +195,7 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
           if (_activePreviewState == this) {
             _activePreviewState = null;
           }
+          if (mounted) setState(() {});
         }));
 
       SecurityDebugLog.event(
@@ -189,6 +215,7 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
     } catch (e) {
       await player.dispose();
       _disposeVideoController();
+      if (mounted) setState(() {});
       return false;
     }
   }
@@ -235,6 +262,18 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
   void didUpdateWidget(covariant ContinueWatchMovieCard oldWidget) {
     super.didUpdateWidget(oldWidget);
 
+    final movieChanged = oldWidget.movie.id != widget.movie.id ||
+        oldWidget.movie.trailerUrl != widget.movie.trailerUrl;
+
+    if (movieChanged) {
+      _playDelayTimer?.cancel();
+      _stopPreview();
+      _disposeVideoController();
+      if (_activePreviewState == this) {
+        _activePreviewState = null;
+      }
+    }
+
     if (oldWidget.enableTrailerPreview != widget.enableTrailerPreview) {
       oldWidget.activeIndexListenable
           ?.removeListener(_handleActiveIndexChanged);
@@ -252,14 +291,9 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
           ?.removeListener(_handleActiveIndexChanged);
       widget.activeIndexListenable?.addListener(_handleActiveIndexChanged);
       _handleActiveIndexChanged();
-    } else if (widget.enableTrailerPreview && oldWidget.index != widget.index) {
+    } else if (widget.enableTrailerPreview &&
+        (oldWidget.index != widget.index || movieChanged)) {
       _handleActiveIndexChanged();
-    }
-
-    if (oldWidget.movie.trailerUrl != widget.movie.trailerUrl) {
-      _playDelayTimer?.cancel();
-      _stopPreview();
-      _disposeVideoController();
     }
   }
 
@@ -282,7 +316,9 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
     setState(() => _isHovered = hovering);
 
     if (hovering) {
-      _schedulePreview();
+      if (_hasValidTrailer) {
+        _schedulePreview();
+      }
     } else {
       _playDelayTimer?.cancel();
       _stopPreview();
@@ -296,7 +332,8 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
     if (!widget.enableTrailerPreview) return;
 
     final activeIndex = widget.activeIndexListenable?.value;
-    final shouldAutoPlay = _isAutoPlayDevice &&
+    final shouldAutoPlay = _hasValidTrailer &&
+        _isAutoPlayDevice &&
         widget.index != null &&
         activeIndex != null &&
         activeIndex == widget.index;
@@ -333,6 +370,7 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
   }
 
   void _schedulePreview() {
+    if (!widget.enableTrailerPreview || !_hasValidTrailer) return;
     if (_playDelayTimer != null) return;
     if (_isStartingPreview || _isPreviewPlaying) return;
     if (!_isPlayTriggerActive) return;
@@ -359,42 +397,50 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
   }
 
   bool get _isPlayTriggerActive {
-    return _isHovered || _isAutoPlayActive;
+    return widget.enableTrailerPreview &&
+        _hasValidTrailer &&
+        (_isHovered || _isAutoPlayActive);
   }
 
   Future<void> _startPreviewIfEligible() async {
     if (!mounted) return;
+    if (!_hasValidTrailer) return;
     if (!_isPlayTriggerActive) return;
     if (_isStartingPreview || _isPreviewPlaying) return;
 
     _isStartingPreview = true;
     try {
-      _activatePreview();
-
       final ready = await _ensureVideoInitialized();
       if (!ready || !mounted) {
         if (_activePreviewState == this) {
           _activePreviewState = null;
         }
         _stopPreview();
+        if (mounted) setState(() {});
         return;
       }
 
-      if (!_isPlayTriggerActive) {
+      if (!_isPlayTriggerActive || !_hasValidTrailer) {
         _stopPreview();
         return;
       }
 
+      _activatePreview();
+
       _ensureMuted();
 
       await _previewPlayer!.play();
-      if (!mounted) return;
+      if (!mounted || _activePreviewState != this) {
+        _stopPreview();
+        return;
+      }
       setState(() => _isPreviewPlaying = true);
     } catch (e) {
       _stopPreview();
       if (_activePreviewState == this) {
         _activePreviewState = null;
       }
+      if (mounted) setState(() {});
     } finally {
       _isStartingPreview = false;
     }
@@ -435,13 +481,17 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final lang = AppLocalizations.of(context)!;
-    final posterUrl = widget.movie.posterUrlList?.isNotEmpty == true
-        ? widget.movie.posterUrlList!.first
-        : null;
+    final posterUrl = (widget.movie.episodePosterUrl != null &&
+            widget.movie.episodePosterUrl!.trim().isNotEmpty)
+        ? widget.movie.episodePosterUrl!.trim()
+        : (widget.movie.posterUrlList?.isNotEmpty == true
+            ? widget.movie.posterUrlList!.first
+            : null);
     if (ResponsiveWidget.isAndroidTv(context)) {
       return _buildTvCard(theme, posterUrl);
     }
     final showPreview = _isPreviewPlaying;
+    final cardWidth = ContinueWatchMovieCard.cardWidthFor(context);
     final highlightColor = theme.brightness == Brightness.light
         ? const Color.fromARGB(255, 185, 169, 169)
         : const Color.fromARGB(255, 58, 49, 49);
@@ -465,6 +515,7 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
           if (event is! KeyDownEvent) return KeyEventResult.ignored;
           final key = event.logicalKey;
           if (key == LogicalKeyboardKey.enter ||
+              key == LogicalKeyboardKey.numpadEnter ||
               key == LogicalKeyboardKey.select ||
               key == LogicalKeyboardKey.space ||
               key == LogicalKeyboardKey.gameButtonA) {
@@ -481,7 +532,7 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
               curve: Curves.easeOut,
-              width: ContinueWatchMovieCard.itemWidth,
+              width: cardWidth,
               //  margin: const EdgeInsets.all(ContinueWatchMovieCard.itemMargin),
               margin: EdgeInsets.only(
                 left: ContinueWatchMovieCard.itemMargin,
@@ -529,24 +580,25 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
                       border: Border.all(color: theme.primaryColor, width: 4),
                     )
                   : null,
-              child: Container(
-                decoration: BoxDecoration(
-                  border: Border(
-                    top: BorderSide(color: theme.cardColor, width: 1),
-                    left: BorderSide(color: theme.cardColor, width: 1),
-                    right: BorderSide(color: theme.cardColor, width: 1),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  /// 🎬 POSTER + PROGRESS BAR STACK
+                  Expanded(
+                    child: Container(
+                      color: Colors.black,
+                      child: _buildMediaPreview(
+                        posterUrl,
+                        theme,
+                        widget.movie,
+                        showPreview,
+                      ),
+                    ),
                   ),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
-                  child: _buildMediaPreview(
-                    posterUrl,
-                    theme,
-                    widget.movie,
-                    showPreview,
-                  ),
-                ),
+
+                  /// 📄 MOVIE TITLE & INFO BELOW POSTER
+                  _buildContentSection(theme, lang),
+                ],
               ),
             ),
           ),
@@ -685,190 +737,204 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
 
   Widget _buildMediaPreview(
       String? posterUrl, ThemeData theme, Content content, bool showPreview) {
-    if (showPreview && _isVideoInitialized && _videoController != null) {
-      return Stack(
-        children: [
-          Positioned.fill(
-            child: Video(
-              controller: _videoController!,
-              fit: BoxFit.cover,
-              controls: null,
+    if (_hasValidTrailer &&
+        showPreview &&
+        _isVideoInitialized &&
+        _videoController != null &&
+        _previewPlayer != null) {
+      return Container(
+        color: Colors.black,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: Video(
+                controller: _videoController!,
+                fit: BoxFit.contain,
+                controls: null,
+              ),
             ),
-          ),
-          Positioned(
-            bottom: 5,
-            left: 0,
-            right: 0,
-            child: _previewProgress(),
-          ),
-          Positioned(
-            right: 5,
-            bottom: 5,
-            child: Semantics(
-              button: true,
-              label: _isMuted ? 'Unmute trailer' : 'Mute trailer',
-              child: Material(
-                color: Colors.black54,
-                shape: const CircleBorder(),
-                child: IconButton(
-                  padding: const EdgeInsets.all(2),
-                  constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
-                  iconSize: 12,
-                  tooltip: _isMuted ? 'Unmute trailer' : 'Mute trailer',
-                  icon: Icon(
-                    _isMuted ? Icons.volume_off : Icons.volume_up,
-                    color: Colors.white,
+            Positioned(
+              bottom: 5,
+              left: 0,
+              right: 0,
+              child: _previewProgress(),
+            ),
+            Positioned(
+              right: 5,
+              bottom: 5,
+              child: Semantics(
+                button: true,
+                label: _isMuted
+                    ? AppLocalizations.of(context)!.cardUnmuteTrailer
+                    : AppLocalizations.of(context)!.cardMuteTrailer,
+                child: Material(
+                  color: Colors.black54,
+                  shape: const CircleBorder(),
+                  child: IconButton(
+                    padding: const EdgeInsets.all(2),
+                    constraints:
+                        const BoxConstraints(minWidth: 20, minHeight: 20),
+                    iconSize: 12,
+                    tooltip: _isMuted
+                        ? AppLocalizations.of(context)!.cardUnmuteTrailer
+                        : AppLocalizations.of(context)!.cardMuteTrailer,
+                    icon: Icon(
+                      _isMuted ? Icons.volume_off : Icons.volume_up,
+                      color: Colors.white,
+                    ),
+                    onPressed: _toggleMute,
                   ),
-                  onPressed: _toggleMute,
                 ),
               ),
             ),
-          ),
-          Positioned(
-            top: 5,
-            left: 8,
-            child: Text(
-              content.title ?? 'No Title',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: theme.canvasColor,
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ],
+          ],
+        ),
       );
     }
 
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        FilmytellPosterImage(
-          posterUrl: posterUrl,
-          fallbackIconSize: 40,
-        ),
-        Positioned(
-          bottom: 10,
-          left: 8,
-          child: Text(
-            content.title ?? 'No Title',
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              color: theme.canvasColor,
-              shadows: const [
-                Shadow(
-                  color: Colors.black,
-                  offset: Offset(0, 1),
-                  blurRadius: 3,
-                ),
-              ],
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+    return Container(
+      width: double.infinity,
+      height: double.infinity,
+      color: Colors.black,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          ResponsivePosterImage(
+            imageUrl: posterUrl,
+            imageUrls: content.posterUrlList,
+            fit: BoxFit.contain,
+            alignment: Alignment.center,
+            backgroundColor: Colors.black,
+            loadingProgressColor: theme.primaryColor,
+            errorIconColor: theme.canvasColor.withValues(alpha: 0.3),
           ),
-        ),
 
-        /// 🔥 CONTINUE WATCHING BAR
-        if ((widget.movie.watchedPercentage ?? 0) > 0) _watchProgressBar(theme),
-      ],
+          /// 🔥 CONTINUE WATCHING BAR
+          if ((widget.movie.watchedPercentage ?? 0) > 0)
+            _watchProgressBar(theme),
+        ],
+      ),
     );
   }
 
   Widget _buildContentSection(ThemeData theme, AppLocalizations lang) {
     final movie = widget.movie;
-
+    final title =
+        movie.displayTitle.isNotEmpty ? movie.displayTitle : lang.noTitle;
+    final percentage = movie.watchedPercentage;
     final rating = movie.ratings ?? 0.0;
     final price = movie.price ?? 0;
 
-    return Stack(
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  StarRatingWidget(
-                    rating: rating,
-                  ),
-                  Text(
-                    " (${movie.ratingCount ?? 0})",
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: theme.canvasColor.withOpacity(0.7),
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 2),
-              Text(
-                movie.title ?? 'No Title',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: theme.canvasColor,
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              const SizedBox(height: 2),
-              Text.rich(
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                TextSpan(
-                  style: TextStyle(
-                    color: theme.canvasColor.withOpacity(0.7),
-                    fontSize: 12,
-                  ),
-                  children: [
-                    TextSpan(text: formatReleaseDate(movie.releaseDate)),
-                    const TextSpan(text: ' | '),
-                    TextSpan(
-                      text: movie.genreList?.join(', ') ?? 'N/A',
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        Positioned(
-          right: 6,
-          top: 6,
-          child: Row(
-            children: [
-              // _optionButton(context, movie),
-              // SizedBox(
-              //   width: 5,
-              // ),
-              movie.isFeatured == true
-                  ? Container(
-                      padding: const EdgeInsets.symmetric(
-                          vertical: 6, horizontal: 10),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(10),
-                        color: theme.primaryColor.withOpacity(0.9),
-                      ),
-                      child: Text(
-                        "Watch Trailer",
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white,
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (rating > 0) ...[
+                  Row(
+                    children: [
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              StarRatingWidget(
+                                rating: rating,
+                              ),
+                              Text(
+                                " (${movie.ratingCount ?? 0})",
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color:
+                                      theme.canvasColor.withValues(alpha: 0.7),
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    )
-                  : _buildPriceButton(theme, lang, price),
-            ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                ],
+                SizedBox(
+                  height: 38,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        color: theme.canvasColor,
+                        height: 1.2,
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      softWrap: true,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text.rich(
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  TextSpan(
+                    style: TextStyle(
+                      color: theme.canvasColor.withValues(alpha: 0.7),
+                      fontSize: 12,
+                    ),
+                    children: [
+                      if (percentage != null && percentage > 0) ...[
+                        TextSpan(
+                            text: lang.cardPercentWatched(percentage.toInt())),
+                        if (movie.genreList != null &&
+                            movie.genreList!.isNotEmpty)
+                          const TextSpan(text: ' | '),
+                      ],
+                      if (movie.genreList != null &&
+                          movie.genreList!.isNotEmpty)
+                        TextSpan(text: movie.genreList!.join(', '))
+                      else if (movie.releaseDate != null)
+                        TextSpan(text: formatReleaseDate(movie.releaseDate)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-      ],
+          if (price > 0 && (percentage == null || percentage == 0)) ...[
+            const SizedBox(width: 6),
+            movie.isFeatured == true
+                ? Container(
+                    padding:
+                        const EdgeInsets.symmetric(vertical: 6, horizontal: 10),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(10),
+                      color: theme.primaryColor.withValues(alpha: 0.9),
+                    ),
+                    child: Text(
+                      lang.watchTrailer,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
+                      ),
+                    ),
+                  )
+                : _buildPriceButton(theme, lang, price),
+          ],
+        ],
+      ),
     );
   }
 
@@ -889,16 +955,16 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
         padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 10),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(10),
-          color: theme.primaryColor.withOpacity(0.9),
+          color: theme.primaryColor.withValues(alpha: 0.9),
         ),
         child: Text(
           movie.type!.toLowerCase() == 'series'
               ? isRental
-                  ? (isShortFilm ? 'Watch Now' : 'Watch Series')
-                  : 'Rent Series'
+                  ? (isShortFilm ? lang.watchNow : lang.watchSeries)
+                  : lang.cardRentSeries
               : isRental
                   ? isShortFilm
-                      ? 'Watch Now'
+                      ? lang.watchNow
                       : movie.type?.toLowerCase() == "movie"
                           ? lang.watchMovie
                           : lang.watchSeries
@@ -963,6 +1029,112 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
     final movie = widget.movie;
     if (movie.id == null) return;
 
+    final isSeries =
+        ContentType.isSeries(movie.type) || movie.episodeId != null;
+    if (isSeries) {
+      final seriesId = movie.seriesId ?? movie.id!;
+      final user = await LocalSharePreferences.localSharePreferences.getUser();
+      final apiUrl = ApiConstant.seriesDetails(seriesId, user?.id ?? 1);
+      final apiHelper = ApiHelper();
+
+      List<SeasonEntity> allSeasons = [];
+      EpisodeEntity? targetEpisode;
+      SeasonEntity? targetSeason;
+
+      try {
+        final response = await apiHelper.getApi(apiUrl);
+        if (response.statusCode == 200) {
+          final json = jsonDecode(response.body) as Map<String, dynamic>;
+          final data = SeriesDetailsResponse.fromJson(json);
+          final entity = data.toEntity();
+          allSeasons = entity.seasons;
+
+          final targetEpId = movie.episodeId;
+          final targetSeasonId = movie.seasonId;
+
+          for (final season in allSeasons) {
+            if (targetSeasonId == null || season.seasonId == targetSeasonId) {
+              for (final ep in season.episodes) {
+                if (targetEpId == null || ep.episodeId == targetEpId) {
+                  targetSeason = season;
+                  targetEpisode = ep;
+                  break;
+                }
+              }
+            }
+            if (targetEpisode != null) break;
+          }
+
+          if (targetEpisode == null && allSeasons.isNotEmpty) {
+            for (final season in allSeasons) {
+              for (final ep in season.episodes) {
+                if (ep.episodeId == targetEpId) {
+                  targetSeason = season;
+                  targetEpisode = ep;
+                  break;
+                }
+              }
+              if (targetEpisode != null) break;
+            }
+          }
+
+          if (targetEpisode == null &&
+              allSeasons.isNotEmpty &&
+              allSeasons.first.episodes.isNotEmpty) {
+            targetSeason = allSeasons.first;
+            targetEpisode = allSeasons.first.episodes.first;
+          }
+        }
+      } catch (e) {
+        log('Error fetching series details for continue watching card: $e');
+      }
+
+      if (!mounted) return;
+
+      final videoUrl =
+          targetEpisode?.videoUrl?.trim() ?? movie.contentUrl?.trim();
+      if (videoUrl == null || videoUrl.isEmpty) {
+        CustomToast.show(
+          context,
+          AppLocalizations.of(context)!.cardEpisodeVideoNotAvailable,
+          isSuccess: false,
+        );
+        return;
+      }
+
+      final contentToPlay = movie.copyWith(
+        id: seriesId,
+        title: targetEpisode?.title ?? movie.episodeTitle ?? movie.title,
+        seasonId: targetSeason?.seasonId ?? movie.seasonId,
+        episodeId: targetEpisode?.episodeId ?? movie.episodeId,
+        episodeTitle: targetEpisode?.title ?? movie.episodeTitle,
+        episodeNumber: targetEpisode?.episodeNumber ?? movie.episodeNumber,
+        seasonNumber: targetSeason?.seasonNumber ?? movie.seasonNumber,
+        episodePosterUrl: targetEpisode?.posterUrl ?? movie.episodePosterUrl,
+        contentUrl: videoUrl,
+      );
+
+      await _disposePreviewBeforeSecurePlayback();
+      if (!mounted) return;
+
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => PlayMediaPage(
+            videoUrl: videoUrl,
+            content: contentToPlay,
+            seasonIndex: contentToPlay.seasonId ?? 0,
+            episodeIndex: contentToPlay.episodeId ?? 0,
+            seasons: allSeasons,
+          ),
+        ),
+      ).then((_) {
+        if (!mounted) return;
+        context.read<DashboardProvider>().getContinueWatchedMovieList("SERIES");
+      });
+      return;
+    }
+
     Content contentToPlay = movie;
     var contentUrl = contentToPlay.contentUrl;
 
@@ -981,10 +1153,12 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
       }
     }
 
+    if (!mounted) return;
+
     if (contentUrl == null || contentUrl.trim().isEmpty) {
       CustomToast.show(
         context,
-        "Video is not available",
+        AppLocalizations.of(context)!.cardVideoNotAvailable,
         isSuccess: false,
       );
       return;
@@ -1000,7 +1174,7 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
           content: contentToPlay,
           seasonIndex: contentToPlay.seasonId ?? 0,
           episodeIndex: contentToPlay.episodeId ?? 0,
-          seasons: contentToPlay.type?.toLowerCase() == "series" ? [] : null,
+          seasons: null,
         ),
       ),
     ).then((_) {
@@ -1030,7 +1204,7 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
           children: [
             const SizedBox(height: 10),
             Text(
-              '${lang.rentDuration}: ${movie.rentlDuration ?? 'NA'}',
+              '${lang.rentDuration}: ${movie.rentlDuration ?? lang.cardNotApplicable}',
               style: TextStyle(
                 fontSize: 16,
                 fontWeight: FontWeight.w600,
@@ -1039,7 +1213,7 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
             ),
             const SizedBox(height: 10),
             Text(
-              'Do you want to rent ${movie.title ?? ''}?',
+              lang.cardRentConfirm(movie.title ?? ''),
               style: TextStyle(
                 fontSize: 14,
                 fontWeight: FontWeight.w600,
@@ -1051,12 +1225,12 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
         actions: [
           CupertinoDialogAction(
             textStyle: TextStyle(color: theme.canvasColor),
-            child: const Text('Cancel'),
+            child: Text(lang.cancel),
             onPressed: () => Navigator.pop(context),
           ),
           CupertinoDialogAction(
             textStyle: TextStyle(color: theme.primaryColor),
-            child: const Text("Continue"),
+            child: Text(lang.homeContinue),
             onPressed: () {
               Navigator.pop(context);
               Navigator.push(
@@ -1092,6 +1266,7 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
 
   Widget _optionButton(BuildContext context, Content movie) {
     final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
     final bool isSeries = movie.type?.toLowerCase() == "series";
 
     final bookmarkProvider = context.watch<BookmarkProvider>();
@@ -1122,7 +1297,9 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
           movie.isRental!
               ? SpeedDialChild()
               : SpeedDialChild(
-                  label: isBookmarked ? "Remove Bookmark" : "Bookmark",
+                  label: isBookmarked
+                      ? lang.cardRemoveBookmark
+                      : lang.cardBookmark,
                   labelBackgroundColor: theme.cardColor,
                   labelStyle: TextStyle(
                     color: theme.canvasColor,
@@ -1138,14 +1315,17 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
                     final bool wasBookmarked =
                         bookmarkProvider.isBookmarkedLocally(movie.id ?? 0);
 
-                    await bookmarkProvider.toggleBookmark(movie);
-
+                    final failure = await bookmarkProvider.toggleBookmark(movie);
+                    if (!context.mounted) return;
+                    // A failed change is rolled back: say so, not "added".
                     CustomToast.show(
                       context,
-                      wasBookmarked
-                          ? "${movie.title} removed from bookmarks"
-                          : "${movie.title} added to bookmarks",
-                      isSuccess: true,
+                      failure != null
+                          ? failure.message(lang)
+                          : wasBookmarked
+                              ? lang.cardRemovedFromBookmarks('${movie.title}')
+                              : lang.cardAddedToBookmarks('${movie.title}'),
+                      isSuccess: failure == null,
                     );
 
                     isDialOpen.value = false;
@@ -1154,7 +1334,7 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
 
           /// 🔗 Share
           SpeedDialChild(
-            label: "Share",
+            label: lang.cardShare,
             labelBackgroundColor: theme.cardColor,
             labelStyle: TextStyle(
               color: theme.canvasColor,
@@ -1171,7 +1351,7 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
           /// 🎁 Gift (movies only)
           if (!isSeries)
             SpeedDialChild(
-              label: "Gift",
+              label: lang.cardGift,
               labelBackgroundColor: theme.cardColor,
               labelStyle: TextStyle(
                 color: theme.canvasColor,
@@ -1194,7 +1374,7 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
     if (movie.id == null || movie.id! <= 0) {
       CustomToast.show(
         context,
-        "Content details are not available yet",
+        AppLocalizations.of(context)!.cardContentDetailsNotAvailable,
         isSuccess: false,
       );
       return;
@@ -1222,6 +1402,7 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
     TextEditingController countController,
   ) {
     final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
 
     showDialog(
       context: context,
@@ -1246,25 +1427,25 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
                       Icon(LucideIcons.gift,
                           color: theme.primaryColor, size: 20),
                       const SizedBox(width: 8),
-                      const Text(
-                        "Gift Movie",
-                        style: TextStyle(
+                      Text(
+                        lang.cardGiftMovie,
+                        style: const TextStyle(
                             fontSize: 16, fontWeight: FontWeight.bold),
                       ),
                     ],
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    "How many people do you want to gift this movie to?",
+                    lang.cardGiftHowMany,
                     style: TextStyle(
                       fontSize: 13,
-                      color: theme.canvasColor.withOpacity(0.7),
+                      color: theme.canvasColor.withValues(alpha: 0.7),
                     ),
                   ),
                   const SizedBox(height: 10),
                   CustomTextField(
                     controller: countController,
-                    hintText: "Recipients",
+                    hintText: lang.cardRecipients,
                     isDigits: true,
                     textInputType: TextInputType.number,
                     backgroundColor: theme.scaffoldBackgroundColor,
@@ -1275,7 +1456,7 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
                     children: [
                       TextButton(
                         onPressed: () => Navigator.pop(context),
-                        child: const Text("Cancel"),
+                        child: Text(lang.cancel),
                       ),
                       const SizedBox(width: 10),
                       ElevatedButton(
@@ -1293,7 +1474,7 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
                           if (count == null || count <= 0) {
                             CustomToast.show(
                               context,
-                              'Enter a valid number',
+                              lang.cardEnterValidNumber,
                               isSuccess: false,
                             );
                             return;
@@ -1310,9 +1491,10 @@ class _ContinueWatchMovieCardState extends State<ContinueWatchMovieCard> {
                             ),
                           );
                         },
-                        child: const Text(
-                          "Continue",
-                          style: TextStyle(color: Colors.white, fontSize: 13),
+                        child: Text(
+                          lang.homeContinue,
+                          style: const TextStyle(
+                              color: Colors.white, fontSize: 13),
                         ),
                       ),
                     ],

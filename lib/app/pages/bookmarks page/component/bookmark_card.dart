@@ -10,11 +10,13 @@ import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/app/widgets/StarRatingWidget.dart';
 import 'package:ott/app/widgets/filmytell_poster_image.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
+import 'package:ott/app/widgets/responsive_poster_image.dart';
 import 'package:ott/app/widgets/show_toast.dart';
 import 'package:ott/app/widgets/tv/tv_design.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
 import 'package:ott/data/models/content.dart';
 import 'package:ott/data/models/shorts.dart';
+import 'package:ott/l10n/app_localizations.dart';
 import 'package:provider/provider.dart';
 
 class BookmarkPosterCard extends StatelessWidget {
@@ -42,23 +44,29 @@ class BookmarkPosterCard extends StatelessWidget {
                   isTrailerUrl: true,
                   content: movie,
                 )
-              : movie.type!.toLowerCase() == 'movie'
-                  ? MovieDetailsPage(movieId: movie.id ?? 0)
+              : ContentType.isMovieLike(movie.type)
+                  ? MovieDetailsPage(
+                      movieId: movie.id ?? 0,
+                      contentType: movie.type,
+                    )
                   : SeriesDetailsPage(seriesId: movie.id ?? 0, content: movie),
         ),
       );
     }
 
-    void toggleBookmark() {
-      provider.toggleBookmark(movie);
-
+    Future<void> toggleBookmark() async {
+      final failure = await provider.toggleBookmark(movie);
+      if (!context.mounted) return;
+      final lang = AppLocalizations.of(context)!;
       CustomToast.show(
         context,
-        isBookmarked
-            ? "${movie.title} removed from bookmarks"
-            : "${movie.title} added to bookmarks",
-        isSuccess: true,
-        duration: const Duration(seconds: 1),
+        failure != null
+            ? failure.message(lang)
+            : isBookmarked
+                ? lang.cardRemovedFromBookmarks('${movie.title}')
+                : lang.cardAddedToBookmarks('${movie.title}'),
+        isSuccess: failure == null,
+        duration: Duration(seconds: failure == null ? 1 : 3),
       );
     }
 
@@ -298,16 +306,18 @@ class ShortBookmarkPosterCard extends StatelessWidget {
     }
 
     Future<void> toggleShortBookmark() async {
-      await bookmarkProvider.toggleBookmarkShort(short);
+      final failure = await bookmarkProvider.toggleBookmarkShort(short);
       if (!context.mounted) return;
-
+      final lang = AppLocalizations.of(context)!;
       CustomToast.show(
         context,
-        isBookmarked
-            ? "${short.title} removed from bookmarks"
-            : "${short.title} added to bookmarks",
-        isSuccess: true,
-        duration: const Duration(seconds: 1),
+        failure != null
+            ? failure.message(lang)
+            : isBookmarked
+                ? lang.cardRemovedFromBookmarks(short.title)
+                : lang.cardAddedToBookmarks(short.title),
+        isSuccess: failure == null,
+        duration: Duration(seconds: failure == null ? 1 : 3),
       );
     }
 
@@ -330,10 +340,12 @@ class ShortBookmarkPosterCard extends StatelessWidget {
               borderRadius: BorderRadius.circular(12),
               child: AspectRatio(
                 aspectRatio: 9 / 16,
-                child: Image.network(
-                  short.posterUrl,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => Container(
+                child: ResponsivePosterImage(
+                  imageUrl: short.posterUrl,
+                  fit: BoxFit.contain,
+                  alignment: Alignment.center,
+                  backgroundColor: Colors.black,
+                  fallbackBuilder: () => Container(
                     color: theme.dividerColor,
                     child: const Icon(Icons.movie, size: 40),
                   ),

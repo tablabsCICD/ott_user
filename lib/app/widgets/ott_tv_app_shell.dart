@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:ott/app/flavor/app_flavor.dart';
+import 'package:ott/app/route/navigation_service.dart';
 
 import 'package:ott/device/utils/ResponsiveWidget.dart';
 
@@ -24,6 +25,7 @@ class OttTvRemoteKey {
   static final Set<LogicalKeyboardKey> activate = {
     LogicalKeyboardKey.select,
     LogicalKeyboardKey.enter,
+    LogicalKeyboardKey.numpadEnter,
     LogicalKeyboardKey.space,
     LogicalKeyboardKey.gameButtonA,
   };
@@ -93,7 +95,11 @@ class _OttTvAppShellState extends State<OttTvAppShell> {
       SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
       return;
     }
-    if (mounted) Navigator.of(context).maybePop();
+    // Same as the remote's / system Back button (WidgetsApp calls maybePop on
+    // the app Navigator): honours every page's PopScope, closes dialogs,
+    // switches tabs back to Home. This shell sits above the app Navigator,
+    // so Navigator.of(context) cannot reach it.
+    if (mounted) navigatorKey.currentState?.maybePop();
   }
 
   @override
@@ -120,12 +126,13 @@ class _OttTvAppShellState extends State<OttTvAppShell> {
             DirectionalFocusIntent(TraversalDirection.right),
         SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
         SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+        SingleActivator(LogicalKeyboardKey.numpadEnter): ActivateIntent(),
         SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
         SingleActivator(LogicalKeyboardKey.gameButtonA): ActivateIntent(),
-        SingleActivator(LogicalKeyboardKey.escape): DismissIntent(),
-        SingleActivator(LogicalKeyboardKey.goBack): DismissIntent(),
-        SingleActivator(LogicalKeyboardKey.browserBack): DismissIntent(),
-        SingleActivator(LogicalKeyboardKey.gameButtonB): DismissIntent(),
+        SingleActivator(LogicalKeyboardKey.escape): _TvBackIntent(),
+        SingleActivator(LogicalKeyboardKey.goBack): _TvBackIntent(),
+        SingleActivator(LogicalKeyboardKey.browserBack): _TvBackIntent(),
+        SingleActivator(LogicalKeyboardKey.gameButtonB): _TvBackIntent(),
       },
       child: Actions(
         actions: <Type, Action<Intent>>{
@@ -135,6 +142,16 @@ class _OttTvAppShellState extends State<OttTvAppShell> {
               return null;
             },
           ),
+          // Back / Escape: a TV-only intent, so no page route's (disabled)
+          // DismissAction can swallow it. Pages with their own Escape
+          // shortcut (details pages, profile detail) still handle it first.
+          _TvBackIntent: CallbackAction<_TvBackIntent>(
+            onInvoke: (_) {
+              _dismissKeyboardOrRoute();
+              return null;
+            },
+          ),
+          DirectionalFocusIntent: _TvDirectionalFocusAction(),
         },
         child: FocusTraversalGroup(
           policy: ReadingOrderTraversalPolicy(),
@@ -252,4 +269,30 @@ ThemeData tvFocusTheme(ThemeData theme) {
       style: withRing(theme.iconButtonTheme.style),
     ),
   );
+}
+
+/// Arrow keys on TV. Same as Flutter's DirectionalFocusAction, except when no
+/// control has focus yet (only a page / route scope, e.g. right after a
+/// dialog or the feature tour closed): then the first press focuses the
+/// page's first control instead of jumping to an arbitrary one, so the
+/// remote's focus is always visible from the first key press.
+class _TvDirectionalFocusAction extends Action<DirectionalFocusIntent> {
+  @override
+  void invoke(DirectionalFocusIntent intent) {
+    final primary = FocusManager.instance.primaryFocus;
+    if (primary == null) return;
+    if (primary is FocusScopeNode && primary.focusedChild == null) {
+      primary.nextFocus();
+      return;
+    }
+    // Like the default action: arrows edit text inside a text field.
+    if (!intent.ignoreTextFields || primary.context?.widget is! EditableText) {
+      primary.focusInDirection(intent.direction);
+    }
+  }
+}
+
+/// Remote Back / keyboard Escape on TV (handled only by [OttTvAppShell]).
+class _TvBackIntent extends Intent {
+  const _TvBackIntent();
 }

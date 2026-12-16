@@ -5,7 +5,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:ott/app/core/constant/image_constant.dart';
+import 'package:ott/app/core/payment/razorpay/razorpay_wallet_verification.dart';
 import 'package:ott/app/core/services/DeepLinkService.dart';
+import 'package:ott/app/core/services/gift_deep_link_service.dart';
 import 'package:ott/app/core/services/session_manager.dart';
 import 'package:ott/app/core/utils/image_url_utils.dart';
 import 'package:ott/app/pages/help%20support%20page/HelpSupportPage.dart';
@@ -23,6 +25,7 @@ import 'package:ott/app/provider/bookmarkProvider.dart';
 import 'package:ott/app/provider/dashboardProvider.dart';
 import 'package:ott/app/provider/onboarding_tour_provider.dart';
 import 'package:ott/app/provider/themeProvider.dart';
+import 'package:ott/app/provider/wallet_provider.dart';
 import 'package:ott/app/widgets/feature_tour.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
 import 'package:ott/app/widgets/tv/tv_design.dart';
@@ -79,7 +82,7 @@ class _NavigationPageState extends State<NavigationPage> {
         final detail = _profileDetail;
         if (detail != null) {
           return ProfileDetailShell(
-            title: _profileDetailTitle ?? 'Profile',
+            title: _profileDetailTitle ?? AppLocalizations.of(context)!.profile,
             onBack: _closeProfileDetail,
             child: detail,
           );
@@ -114,6 +117,15 @@ class _NavigationPageState extends State<NavigationPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       DeepLinkService.instance.consumePendingNavigation();
+      GiftDeepLinkService.instance.checkAndProcessPendingGift(context);
+      // Retry wallet recharges whose Razorpay payment succeeded but whose
+      // credit is not confirmed yet (also on resume and reconnect).
+      final walletProvider = context.read<WalletProvider>();
+      RazorpayWalletVerificationService.instance.startRecovery(
+        // Credit confirmed by the backend: reload balance and history, with
+        // bounded retries if the reload fails (the credit stays confirmed).
+        onRecovered: () => unawaited(walletProvider.onPaymentVerified()),
+      );
       final tourProvider = context.read<OnboardingTourProvider>();
       if (widget.startAppTourOnHome) {
         tourProvider.replayTour(context: context);
@@ -218,7 +230,7 @@ class _NavigationPageState extends State<NavigationPage> {
                   ),
                   BottomNavigationBarItem(
                     icon: Icon(Icons.video_library),
-                    label: 'Short Film',
+                    label: lang.shortFilm,
                   ),
                   /*   BottomNavigationBarItem(
                     icon: Icon(Icons.play_circle),
@@ -354,6 +366,7 @@ class _NavigationPageState extends State<NavigationPage> {
 
   Future<bool?> _showExitConfirmationDialog() {
     final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
 
     return showDialog<bool>(
       context: context,
@@ -364,14 +377,14 @@ class _NavigationPageState extends State<NavigationPage> {
             borderRadius: BorderRadius.circular(14),
           ),
           title: Text(
-            'Close app?',
+            lang.navCloseAppTitle,
             style: TextStyle(
               color: theme.canvasColor,
               fontWeight: FontWeight.bold,
             ),
           ),
           content: Text(
-            'Are you sure you want to close the app?',
+            lang.navCloseAppMessage,
             style: TextStyle(
               color: theme.canvasColor.withOpacity(0.75),
             ),
@@ -381,7 +394,7 @@ class _NavigationPageState extends State<NavigationPage> {
               autofocus: ResponsiveWidget.isTv(context),
               onPressed: () => Navigator.pop(dialogContext, false),
               child: Text(
-                'Cancel',
+                lang.cancel,
                 style: TextStyle(color: theme.canvasColor),
               ),
             ),
@@ -391,7 +404,7 @@ class _NavigationPageState extends State<NavigationPage> {
                 foregroundColor: Colors.white,
               ),
               onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('Close'),
+              child: Text(lang.navClose),
             ),
           ],
         );
@@ -407,8 +420,7 @@ class _NavigationPageState extends State<NavigationPage> {
     String? homeContentType,
     VoidCallback? onTap,
   }) {
-    final selectedThemeData =
-        Provider.of<ThemeProvider>(context, listen: false).getTheme;
+    final selectedThemeData = Provider.of<ThemeProvider>(context).getTheme;
     final isSelected = index == _currentIndex &&
         (homeContentType == null || homeContentType == _homeContentType);
     void handleTap() {
@@ -416,7 +428,7 @@ class _NavigationPageState extends State<NavigationPage> {
         onTap();
         return;
       }
-      if (title == "Profile") {
+      if (index == 5) {
         Provider.of<UserProvider>(context, listen: false).setValue();
       }
       _navigateTo(index, homeContentType: homeContentType);
@@ -577,7 +589,7 @@ class _NavigationPageState extends State<NavigationPage> {
                 ),
               ),
               IconButton(
-                tooltip: "Toggle Theme",
+                tooltip: lang.navToggleTheme,
                 icon: Icon(
                   isDark ? Icons.wb_sunny_outlined : Icons.nightlight_round,
                   color: selectedThemeData.canvasColor,
@@ -609,11 +621,11 @@ class _NavigationPageState extends State<NavigationPage> {
             icon: Icons.account_balance_wallet,
             title: lang.wallet),
         _buildDrawerTile(context,
-            index: 8, icon: Icons.download_rounded, title: "Downloads"),
+            index: 8, icon: Icons.download_rounded, title: lang.downloads),
         _buildDrawerTile(context,
             index: 5, icon: Icons.person, title: lang.profile),
         _buildDrawerTile(context,
-            index: 9, icon: Icons.settings, title: "Settings"),
+            index: 9, icon: Icons.settings, title: lang.navSettings),
         _buildDrawerTile(context,
             index: 10, icon: Icons.support_agent_sharp, title: lang.help),
         _buildDrawerTile(
@@ -652,6 +664,10 @@ class _NavigationPageState extends State<NavigationPage> {
   void _trackContentFocus() {
     final primary = FocusManager.instance.primaryFocus;
     if (primary == null || _tvTileNodes.containsValue(primary)) return;
+    // A focus scope (e.g. the route itself while nothing is focused yet) is
+    // not a control: remembering it made Right from the rail "succeed"
+    // without leaving the rail.
+    if (primary is FocusScopeNode) return;
     final focusContext = primary.context;
     if (focusContext == null || !mounted) return;
     if (ModalRoute.of(focusContext) != ModalRoute.of(context)) return;
@@ -708,6 +724,41 @@ class _NavigationPageState extends State<NavigationPage> {
     });
   }
 
+  /// Focuses the focusable control of the current page (right of the rail)
+  /// that is vertically nearest to [from]. Returns false when there is none.
+  bool _focusNearestPageControl(FocusNode from) {
+    final fromContext = from.context;
+    if (fromContext == null) return false;
+    final route = ModalRoute.of(fromContext);
+    // The page always starts right of the collapsed rail (the expanded rail
+    // only overlays it).
+    final railRight = _tvRailWidth - 1;
+    final fromY = from.rect.center.dy;
+    FocusNode? best;
+    var bestDistance = double.infinity;
+    for (final candidate
+        in FocusManager.instance.rootScope.traversalDescendants) {
+      final context = candidate.context;
+      if (candidate == from ||
+          context == null ||
+          !candidate.canRequestFocus ||
+          candidate.skipTraversal ||
+          ModalRoute.of(context) != route) {
+        continue;
+      }
+      final rect = candidate.rect;
+      if (rect.isEmpty || rect.left < railRight) continue;
+      final distance = (rect.center.dy - fromY).abs() * 4 + rect.left;
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = candidate;
+      }
+    }
+    if (best == null) return false;
+    best.requestFocus();
+    return true;
+  }
+
   KeyEventResult _handleTvRailKey(int index, FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
@@ -726,6 +777,7 @@ class _NavigationPageState extends State<NavigationPage> {
     if (key == LogicalKeyboardKey.arrowRight) {
       final last = _lastContentFocus;
       if (last != null &&
+          last is! FocusScopeNode &&
           last.context != null &&
           last.context!.mounted &&
           last.canRequestFocus &&
@@ -736,6 +788,10 @@ class _NavigationPageState extends State<NavigationPage> {
       if (node.focusInDirection(TraversalDirection.right)) {
         return KeyEventResult.handled;
       }
+      // Nothing directly to the right (e.g. an empty or still-loading page
+      // whose only controls sit higher up): go to the page control nearest
+      // to this rail item, so Right never leaves the remote stuck in the rail.
+      if (_focusNearestPageControl(node)) return KeyEventResult.handled;
       return node.nextFocus()
           ? KeyEventResult.handled
           : KeyEventResult.ignored;
@@ -857,9 +913,9 @@ class _NavigationPageState extends State<NavigationPage> {
         icon: Icons.account_balance_wallet_rounded,
         title: lang.wallet,
       ),
-      tile(index: 8, icon: Icons.download_rounded, title: "Downloads"),
+      tile(index: 8, icon: Icons.download_rounded, title: lang.downloads),
       tile(index: 5, icon: Icons.person_rounded, title: lang.profile),
-      tile(index: 9, icon: Icons.settings_rounded, title: "Settings"),
+      tile(index: 9, icon: Icons.settings_rounded, title: lang.navSettings),
       tile(index: 10, icon: Icons.support_agent_rounded, title: lang.help),
       tile(
         index: -2,
@@ -933,7 +989,7 @@ class _NavigationPageState extends State<NavigationPage> {
             borderRadius: BorderRadius.circular(14),
           ),
           title: Text(
-            'Are you sure you want Logout?',
+            lang.navLogoutConfirm,
             style: TextStyle(
               color: theme.canvasColor,
               fontWeight: FontWeight.bold,

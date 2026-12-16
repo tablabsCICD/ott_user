@@ -2,19 +2,22 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:ott/app/core/services/DeepLinkService.dart';
 import 'package:ott/app/pages/gifted%20movies%20page/GiftDetailsPage.dart';
 import 'package:ott/app/pages/movie%20details%20page/MovieDetailsPage.dart';
 import 'package:ott/app/provider/giftProvider.dart';
 import 'package:ott/data/models/giftRecordModel.dart';
+import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:ott/app/widgets/filmytell_poster_image.dart';
 import 'package:ott/app/widgets/ott_tv_focus.dart';
 import 'package:ott/app/widgets/show_toast.dart';
 import 'package:ott/app/widgets/tv/tv_design.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
+import 'package:ott/l10n/app_localizations.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:ott/app/widgets/filmytell_app_bar.dart';
 
 class GiftedMoviesPage extends StatefulWidget {
   const GiftedMoviesPage({super.key});
@@ -39,7 +42,9 @@ class _GiftedMoviesPageState extends State<GiftedMoviesPage> {
 
   void copyToClipboard(BuildContext context, String text) {
     Clipboard.setData(ClipboardData(text: text));
-    CustomToast.show(context, "Copied: $text", isSuccess: true);
+    CustomToast.show(
+        context, AppLocalizations.of(context)!.giftCopiedText(text),
+        isSuccess: true);
   }
 
   Future<void> shareGiftLink(
@@ -48,22 +53,18 @@ class _GiftedMoviesPageState extends State<GiftedMoviesPage> {
   ) async {
     final giftLink = DeepLinkService.instance.buildGiftDeepLink(couponCode);
     final fallbackLink = DeepLinkService.instance.buildGiftAppLink(couponCode);
-    final message = '''
-You have received a Filmytell gift: $movieTitle
-
-Claim gift:
-$giftLink
-
-Fallback link:
-$fallbackLink
-
-Gift code: $couponCode
-''';
+    final lang = AppLocalizations.of(context)!;
+    final message = lang.giftShareMessage(
+      movieTitle,
+      giftLink.toString(),
+      fallbackLink.toString(),
+      couponCode,
+    );
 
     await SharePlus.instance.share(
       ShareParams(
         text: message.trim(),
-        subject: 'Filmytell movie gift',
+        subject: lang.giftShareSubject,
       ),
     );
   }
@@ -73,25 +74,24 @@ Gift code: $couponCode
     if (ResponsiveWidget.isAndroidTv(context)) return _buildTv(context);
 
     final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
     return Scaffold(
-      appBar: AppBar(
-        foregroundColor: Colors.white,
-        title: const Text(
-          "Gifted Movies",
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        backgroundColor: theme.primaryColor,
-        centerTitle: true,
-      ),
+      appBar: FilmytellAppBar(title: lang.giftedMovies),
       body: Consumer<GiftProvider>(
         builder: (context, provider, child) {
-          if (provider.isLoading) {
+          final failure = provider.historyFailure;
+          final hasRecords = provider.giftRecords.isNotEmpty;
+          // Loading until the first successful response (or a failure).
+          if (!hasRecords &&
+              (provider.isLoading ||
+                  (!provider.hasLoadedHistory && failure == null))) {
             return const Center(child: CircularProgressIndicator());
           }
-          if (provider.errorMessage != null) {
-            return const Center(child: Text("No gift history available."));
+          if (failure != null && !hasRecords) {
+            return ApiErrorView(
+              failure: failure,
+              onRetry: provider.fetchGiftHistory,
+            );
           }
           if (provider.giftRecords.isEmpty) {
             return Center(
@@ -104,21 +104,33 @@ Gift code: $couponCode
                     color: theme.canvasColor.withOpacity(0.5),
                   ),
                   const SizedBox(height: 20),
-                  const Text(
-                    "No gift history available.",
-                    style: TextStyle(fontSize: 16),
+                  Text(
+                    lang.giftNoHistoryAvailable,
+                    style: const TextStyle(fontSize: 16),
                   ),
                 ],
               ),
             );
           }
-          return ListView.separated(
+          final list = ListView.separated(
             padding: const EdgeInsets.all(20),
             itemCount: provider.giftRecords.length,
             separatorBuilder: (_, __) => const SizedBox(height: 16),
             itemBuilder: (context, index) {
               return _buildGiftCard(context, provider.giftRecords[index]);
             },
+          );
+          if (failure == null) return list;
+          // Failed refresh: keep the loaded gifts; non-blocking notice.
+          return Column(
+            children: [
+              ApiErrorView(
+                failure: failure,
+                compact: true,
+                onRetry: provider.fetchGiftHistory,
+              ),
+              Expanded(child: list),
+            ],
           );
         },
       ),
@@ -128,10 +140,11 @@ Gift code: $couponCode
   /// One gift record as a [GiftCard] (shared by the mobile list and the
   /// Android TV grid, so both use the same callbacks).
   Widget _buildGiftCard(BuildContext context, GiftRecordModel record) {
+    final lang = AppLocalizations.of(context)!;
     return GiftCard(
-      title: record.movie?.title ?? "Movie #${record.movie}",
+      title: record.movie?.title ?? lang.giftMovieNumber('${record.movie}'),
       date: record.createdDate == null
-          ? "Date not available"
+          ? lang.giftDateNotAvailable
           : formatDate(record.createdDate!),
       totalGifted: record.totalGiftCount ?? 0,
       remainingGifted: record.remainingGiftCount ?? 0,
@@ -156,7 +169,7 @@ Gift code: $couponCode
       onShare: record.couponCode != null
           ? () => shareGiftLink(
                 record.couponCode!,
-                record.movie?.title ?? "this movie",
+                record.movie?.title ?? lang.giftThisMovie,
               )
           : null,
       onMovieDetails: record.movie?.id == null
@@ -178,6 +191,7 @@ Gift code: $couponCode
   /// (same states, texts and callbacks as the mobile list).
   Widget _buildTv(BuildContext context) {
     final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
     final muted = theme.canvasColor.withValues(alpha: 0.62);
 
     return Scaffold(
@@ -193,16 +207,27 @@ Gift code: $couponCode
                 TvDesign.pageGutter,
                 12,
               ),
-              child: Text("Gifted Movies", style: TvDesign.pageTitle(theme)),
+              child: Text(lang.giftedMovies, style: TvDesign.pageTitle(theme)),
             ),
             Expanded(
               child: Consumer<GiftProvider>(
                 builder: (context, provider, child) {
-                  if (provider.isLoading) {
+                  final failure = provider.historyFailure;
+                  final hasRecords = provider.giftRecords.isNotEmpty;
+                  // Loading until the first successful response (or a
+                  // failure).
+                  if (!hasRecords &&
+                      (provider.isLoading ||
+                          (!provider.hasLoadedHistory && failure == null))) {
                     return const Center(child: CircularProgressIndicator());
                   }
-                  if (provider.errorMessage != null ||
-                      provider.giftRecords.isEmpty) {
+                  if (failure != null && !hasRecords) {
+                    return ApiErrorView(
+                      failure: failure,
+                      onRetry: provider.fetchGiftHistory,
+                    );
+                  }
+                  if (provider.giftRecords.isEmpty) {
                     return Center(
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
@@ -210,14 +235,14 @@ Gift code: $couponCode
                           Icon(Icons.movie_outlined, size: 48, color: muted),
                           const SizedBox(height: 10),
                           Text(
-                            "No gift history available.",
+                            lang.giftNoHistoryAvailable,
                             style: TextStyle(color: muted, fontSize: 13),
                           ),
                         ],
                       ),
                     );
                   }
-                  return GridView.builder(
+                  final grid = GridView.builder(
                     padding: const EdgeInsets.fromLTRB(
                       TvDesign.pageGutter,
                       4,
@@ -238,6 +263,20 @@ Gift code: $couponCode
                       // Initial focus on the first gift.
                       return index == 0 ? _TvInitialFocus(child: card) : card;
                     },
+                  );
+                  if (failure == null) return grid;
+                  // Failed refresh: keep the loaded gifts; non-blocking
+                  // notice.
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      ApiErrorView(
+                        failure: failure,
+                        compact: true,
+                        onRetry: provider.fetchGiftHistory,
+                      ),
+                      Expanded(child: grid),
+                    ],
                   );
                 },
               ),
@@ -289,6 +328,7 @@ class GiftCard extends StatelessWidget {
     if (ResponsiveWidget.isAndroidTv(context)) return _buildTv(context);
 
     final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
     final showMovieDetailsButton =
         !ResponsiveWidget.isDesktop(context) && onMovieDetails != null;
 
@@ -353,25 +393,25 @@ class GiftCard extends StatelessWidget {
                   _infoChip(
                     context,
                     icon: LucideIcons.gift,
-                    label1: 'Gifted: ',
+                    label1: lang.giftGiftedLabel,
                     label2: '$totalGifted',
                   ),
                   _infoChip(
                     context,
                     icon: Icons.inventory_2_outlined,
-                    label1: 'Remaining: ',
+                    label1: lang.giftRemainingLabel,
                     label2: '$remainingGifted',
                   ),
                   _infoChip(
                     context,
                     icon: Icons.payment,
-                    label1: 'Price: ',
+                    label1: lang.giftPriceLabel,
                     label2: "₹${moviePrice.toStringAsFixed(2)}",
                   ),
                   _infoChip(
                     context,
                     icon: Icons.payments_outlined,
-                    label1: 'Total Paid: ',
+                    label1: lang.giftTotalPaidLabel,
                     label2: '₹${totalPaid.toStringAsFixed(2)}',
                   ),
                 ],
@@ -411,7 +451,7 @@ class GiftCard extends StatelessWidget {
                             icon: const Icon(Icons.copy, size: 18),
                             color: theme.primaryColor,
                             onPressed: onCopy,
-                            tooltip: "Copy coupon code",
+                            tooltip: lang.giftCopyCouponCode,
                           ),
                         ),
                       if (onShare != null)
@@ -422,7 +462,7 @@ class GiftCard extends StatelessWidget {
                             icon: const Icon(Icons.share, size: 18),
                             color: theme.primaryColor,
                             onPressed: onShare,
-                            tooltip: "Share gift link",
+                            tooltip: lang.giftShareGiftLink,
                           ),
                         ),
                     ],
@@ -433,7 +473,7 @@ class GiftCard extends StatelessWidget {
                   OttTvFocus(
                     borderRadius: 8,
                     scale: 1.02,
-                    semanticLabel: "Share gift claim link",
+                    semanticLabel: lang.giftShareClaimLink,
                     onTap: onShare,
                     child: InkWell(
                       onTap: onShare,
@@ -450,7 +490,7 @@ class GiftCard extends StatelessWidget {
                             ),
                             const SizedBox(width: 6),
                             Text(
-                              "Share gift claim link",
+                              lang.giftShareClaimLink,
                               style: TextStyle(
                                 fontSize: 13,
                                 color: theme.primaryColor,
@@ -472,7 +512,7 @@ class GiftCard extends StatelessWidget {
                   child: OutlinedButton.icon(
                     onPressed: onMovieDetails,
                     icon: const Icon(Icons.movie_outlined, size: 18),
-                    label: const Text('Movie details'),
+                    label: Text(lang.giftMovieDetails),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: theme.primaryColor,
                       side: BorderSide(color: theme.primaryColor),
@@ -496,6 +536,7 @@ class GiftCard extends StatelessWidget {
   /// between them, Up returns to the card ([OttTvActionsCard]).
   Widget _buildTv(BuildContext context) {
     final theme = Theme.of(context);
+    final lang = AppLocalizations.of(context)!;
     final muted = theme.canvasColor.withValues(alpha: 0.62);
 
     final labels = <(String, IconData)>[];
@@ -505,11 +546,11 @@ class GiftCard extends StatelessWidget {
       actions.add(onCopy!);
     }
     if (couponCode != null && onShare != null) {
-      labels.add(('Share link', Icons.share));
+      labels.add((lang.cardShare, Icons.share));
       actions.add(onShare!);
     }
     if (onMovieDetails != null) {
-      labels.add(('Details', Icons.movie_outlined));
+      labels.add((lang.notifDetails, Icons.movie_outlined));
       actions.add(onMovieDetails!);
     }
 
@@ -590,9 +631,9 @@ class GiftCard extends StatelessWidget {
                     const SizedBox(height: 4),
                     Row(
                       children: [
-                        stat('Gifted: ', '$totalGifted'),
+                        stat(lang.giftGiftedLabel, '$totalGifted'),
                         const SizedBox(width: 10),
-                        stat('Remaining: ', '$remainingGifted'),
+                        stat(lang.giftRemainingLabel, '$remainingGifted'),
                       ],
                     ),
                     const SizedBox(height: 1),
@@ -603,10 +644,10 @@ class GiftCard extends StatelessWidget {
                       alignment: Alignment.centerLeft,
                       child: Row(
                         children: [
-                          stat('Price: ',
+                          stat(lang.giftPriceLabel,
                               "₹${moviePrice.toStringAsFixed(2)}"),
                           const SizedBox(width: 10),
-                          stat('Total Paid: ',
+                          stat(lang.giftTotalPaidLabel,
                               '₹${totalPaid.toStringAsFixed(2)}'),
                         ],
                       ),

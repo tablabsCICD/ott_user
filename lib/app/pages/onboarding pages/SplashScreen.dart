@@ -5,15 +5,14 @@ import 'package:flutter/material.dart';
 import 'package:ott/app/core/services/session_manager.dart';
 import 'package:ott/app/core/services/DeepLinkService.dart';
 import 'package:ott/app/core/constant/image_constant.dart';
-import 'package:ott/app/core/constant/app_constant.dart';
 import 'package:ott/app/core/services/referral_service.dart';
+import 'package:ott/app/core/services/gift_deep_link_service.dart';
 import 'package:ott/app/pages/NavigationPage.dart';
 import 'package:ott/app/pages/onboarding pages/selectLanguagePage.dart';
 import 'package:ott/app/pages/sign in page/LoginCard.dart';
 import 'package:ott/app/route/routes/web_navigation_routes.dart';
 import 'package:ott/presentation/web_landing/screens/web_landing_screen.dart';
 import 'package:ott/device/utils/ResponsiveWidget.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/constant/prefrense_constant.dart';
 import '../../core/utils/sharepreferences.dart';
@@ -45,8 +44,12 @@ class _SplashScreenState extends State<SplashScreen> {
     final flowVersion = ++_flowVersion;
     final requestedPath = widget.initialNavigationRoute?.path ?? '/';
 
-    // Recover any deferred install referral code on cold start / first launch
+    // Recover any deferred install referral code, gift code, or content link on cold start / first launch
     unawaited(ReferralService.instance.checkDeferredInstallReferrer());
+    unawaited(GiftDeepLinkService.instance.checkDeferredGiftInstall());
+    await DeepLinkService.instance
+        .checkDeferredContentInstall()
+        .timeout(const Duration(seconds: 2), onTimeout: () => null);
 
     final loggedIn =
         await _prefs.getBool(SharedPreferencesConstant.isUserLoggedIn);
@@ -111,8 +114,8 @@ class _SplashScreenState extends State<SplashScreen> {
       ),
     );
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && isLoggedIn) {
-        DeepLinkService.instance.consumePendingNavigation();
+      if (mounted) {
+        unawaited(DeepLinkService.instance.consumePendingNavigation());
       }
     });
   }

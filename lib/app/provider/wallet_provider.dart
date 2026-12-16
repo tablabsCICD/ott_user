@@ -1,27 +1,86 @@
-import 'dart:convert';
-
 import 'package:flutter/cupertino.dart';
-import 'package:ott/app/core/constant/api_constant.dart';
-import 'package:ott/data/models/response/addWalletResponse.dart';
 import 'package:ott/data/models/response/getWalletAmount.dart';
 import 'package:ott/data/models/response/walletHistory.dart';
-import 'package:ott/data/models/user.dart';
 
-import '../core/network/api_helper.dart';
 import '../core/services/WalletService.dart';
-import '../core/utils/sharepreferences.dart';
 import 'baseProvider.dart';
+import 'package:ott/app/core/network/api_error.dart';
+import 'package:ott/app/core/utils/app_l10n.dart';
+import 'package:ott/app/core/utils/sharepreferences.dart';
 
 class WalletProvider extends BaseProvider {
   WalletProvider({
     WalletService? walletService,
-  }) : _walletService = walletService ?? WalletService();
+    List<Duration>? balanceRefreshDelays,
+    Future<int?> Function()? currentUserId,
+  })  : _walletService = walletService ?? WalletService(),
+        _currentUserId = currentUserId ??
+            (() async =>
+                (await LocalSharePreferences.localSharePreferences.getUser())
+                    ?.id),
+        _balanceRefreshDelays = balanceRefreshDelays ??
+            const [
+              Duration(seconds: 2),
+              Duration(seconds: 3),
+              Duration(seconds: 5),
+            ];
 
   final WalletService _walletService;
+  final Future<int?> Function() _currentUserId;
+
+  /// The customer the loaded balance/history belong to. The provider is
+  /// app-wide and outlives a logout, so data of another account is dropped
+  /// (never shown, never labelled "last updated") when the customer changes.
+  int? _dataUserId;
+
+  Future<void> _dropOtherAccountData() async {
+    final int? userId;
+    try {
+      userId = await _currentUserId();
+    } catch (_) {
+      return;
+    }
+    if (userId == _dataUserId) return;
+    _dataUserId = userId;
+    _walletBalance = 0.0;
+    _wallet = Wallet();
+    _balanceLoaded = false;
+    _balanceError = null;
+    _transactionHistory = [];
+    _filteredTransactionHistory = [];
+    _historyLoaded = false;
+    _historyError = null;
+  }
+  final List<Duration> _balanceRefreshDelays;
   double _walletBalance = 0.0;
   List<Transactions> _transactionHistory = [];
 
   double get walletBalance => _walletBalance;
+
+  // Request state per API (independent: one failing never hides the other).
+  bool _isBalanceLoading = false;
+  bool _balanceLoaded = false;
+  ApiFailure? _balanceError;
+  bool _isHistoryLoading = false;
+  bool _historyLoaded = false;
+  ApiFailure? _historyError;
+
+  /// A balance request is running.
+  bool get isBalanceLoading => _isBalanceLoading;
+
+  /// At least one balance response succeeded ([walletBalance] is real).
+  bool get balanceLoaded => _balanceLoaded;
+
+  /// Last balance request failed; the previous balance (if any) is kept.
+  ApiFailure? get balanceError => _balanceError;
+
+  bool get isHistoryLoading => _isHistoryLoading;
+
+  /// At least one history response succeeded: an empty list is genuine.
+  bool get historyLoaded => _historyLoaded;
+
+  /// Last history request failed; previously loaded items are kept.
+  ApiFailure? get historyError => _historyError;
 
   List<Transactions> get transactionHistory => _transactionHistory;
 
@@ -41,199 +100,62 @@ class WalletProvider extends BaseProvider {
   TextEditingController referController = TextEditingController();
 
   Future<Map<String, Object>> refreshWalletData() async {
+    await _dropOtherAccountData();
     final result = await _walletService.refreshWalletSnapshot();
     if (result['success'] == true) {
       _wallet = result['wallet'] as Wallet;
       _walletBalance = (result['balance'] as num).toDouble();
+      _balanceLoaded = true;
+      _balanceError = null;
       if (result['historyUpdated'] != false) {
         _transactionHistory = List<Transactions>.from(
             result['transactions'] as List<Transactions>);
         _filteredTransactionHistory =
             List<Transactions>.from(_transactionHistory);
+        _historyLoaded = true;
+        _historyError = null;
       }
       notifyListeners();
       return {
         'success': true,
-        'message':
-            result['message']?.toString() ?? 'Wallet refreshed successfully.',
+        'message': result['message']?.toString() ??
+            appL10n().msgWalletRefreshedSuccessfully,
       };
     }
 
     return {
       'success': false,
-      'message': result['message']?.toString() ?? 'Failed to refresh wallet',
+      'message':
+          result['message']?.toString() ?? appL10n().msgFailedToRefreshWallet,
     };
   }
 
-  Future<Map<String, Object>> onPaymentVerified(
-      {double? expectedAmount}) async {
+  /// Called after the backend confirmed this recharge's wallet credit
+  /// (recharge-status `walletCreditStatus == CREDITED`). Only reloads the
+  /// balance and history from the backend: the app never credits the wallet
+  /// itself and never infers a credit from a balance change.
+  Future<Map<String, Object>> onPaymentVerified() async {
     if (_isAddingBalance) {
-      return {
-        'success': false,
-        'message': 'Recharge already in progress. Please wait.'
-      };
+      return {'success': false, 'message': appL10n().msgRechargeInProgress};
     }
 
     _isAddingBalance = true;
     notifyListeners();
 
     try {
-      final previousBalance = _walletBalance;
-      final result = await refreshWalletData();
-      if (result['success'] != true) {
-        return result;
+      var result = await refreshWalletData();
+      for (final delay in _balanceRefreshDelays) {
+        if (result['success'] == true) break;
+        await Future.delayed(delay);
+        result = await refreshWalletData();
       }
-
-      if (expectedAmount != null &&
-          _walletBalance + 0.01 < previousBalance + expectedAmount) {
-        await Future.delayed(const Duration(seconds: 2));
-        final retryResult = await refreshWalletData();
-        if (retryResult['success'] == true &&
-            _walletBalance + 0.01 >= previousBalance + expectedAmount) {
-          return {
-            'success': true,
-            'message': 'Wallet recharged successfully.',
-          };
-        }
-
-        final fallbackResult = await _addBalanceAfterVerifiedPayment(
-          expectedAmount,
-        );
-        if (fallbackResult['success'] == true) {
-          await refreshWalletData();
-          return {
-            'success': true,
-            'message': 'Wallet recharged successfully.',
-          };
-        }
-
-        return {
-          'success': false,
-          'message': fallbackResult['message']?.toString() ??
-              'Payment was verified, but the wallet balance has not updated yet. Please check again in a moment.',
-        };
-      }
-
       return {
+        // The credit is already confirmed by the backend; a failed refresh
+        // only means the balance on screen is not up to date yet.
         'success': true,
-        'message': 'Wallet recharged successfully.',
-      };
-    } finally {
-      _isAddingBalance = false;
-      notifyListeners();
-    }
-  }
-
-  Future<Map<String, Object>> _addBalanceAfterVerifiedPayment(
-    double amount,
-  ) async {
-    try {
-      final apiUrl = ApiConstant.addMoneyToWallet;
-      final user = await LocalSharePreferences.localSharePreferences.getUser();
-      if (user?.id == null) {
-        return {
-          'success': false,
-          'message': 'Please log in again to update your wallet balance.',
-        };
-      }
-
-      final response = await ApiHelper().postApiWithBody(
-        apiUrl,
-        {'amount': amount, 'userId': user!.id, "operatingSystem": "Android"},
-      );
-
-      if (response.statusCode != 200) {
-        return {
-          'success': false,
-          'message':
-              'Payment was successful, but wallet credit failed. Please contact support.',
-        };
-      }
-
-      final responseBody = json.decode(response.body);
-      if (responseBody is! Map<String, dynamic>) {
-        return {
-          'success': false,
-          'message':
-              'Payment was successful, but wallet credit returned an invalid response.',
-        };
-      }
-
-      final walletResponse = AddWalletAmountResponse.fromJson(responseBody);
-      if (walletResponse.success != true) {
-        return {
-          'success': false,
-          'message': walletResponse.message ??
-              'Payment was successful, but wallet credit failed.',
-        };
-      }
-
-      if (walletResponse.data?.balance != null) {
-        _walletBalance = walletResponse.data!.balance!;
-        await getTransactionHistory();
-        notifyListeners();
-      }
-
-      return {
-        'success': true,
-        'message': walletResponse.message ?? 'Wallet recharged successfully.',
-      };
-    } catch (error) {
-      return {
-        'success': false,
-        'message':
-            'Payment was successful, but wallet credit failed. Please contact support.',
-      };
-    }
-  }
-
-  Future<Map<String, Object>> addBalance(double amount) async {
-    if (_isAddingBalance) {
-      return {
-        'success': false,
-        'message': 'Recharge already in progress. Please wait.'
-      };
-    }
-
-    _isAddingBalance = true;
-    notifyListeners();
-
-    String apiUrl = ApiConstant.addMoneyToWallet;
-    User? user = await LocalSharePreferences.localSharePreferences.getUser();
-    Map<String, dynamic> mapData = {
-      "amount": amount,
-      "userId": user!.id,
-      "operatingSystem": "Android"
-    };
-    ApiHelper apiHelper = ApiHelper();
-
-    try {
-      var response = await apiHelper.postApiWithBody(apiUrl, mapData);
-      if (response.statusCode == 200) {
-        Map<String, dynamic> responseBody = json.decode(response.body);
-        AddWalletAmountResponse addUserResponse =
-            AddWalletAmountResponse.fromJson(responseBody);
-
-        if (addUserResponse.success == true) {
-          if (addUserResponse.data != null) {
-            _walletBalance = addUserResponse.data!.balance!;
-            await getTransactionHistory();
-            notifyListeners();
-            return {'success': true, 'message': addUserResponse.message!};
-          } else {
-            return {
-              'success': false,
-              'message': addUserResponse.message ?? 'No data returned'
-            };
-          }
-        } else {
-          return {
-            'success': false,
-            'message': addUserResponse.message ?? 'Error in response'
-          };
-        }
-      } else {
-        return {'failure': true, 'message': 'Something went wrong!'};
+        'message': result['success'] == true
+            ? appL10n().walletRechargedSuccessfully
+            : appL10n().msgWalletBalanceNotUpdatedYet,
       };
     } finally {
       _isAddingBalance = false;
@@ -244,10 +166,7 @@ class WalletProvider extends BaseProvider {
   Future<Map<String, Object>> deductBalance(
       double amount, int contentId) async {
     if (_isDeductingBalance) {
-      return {
-        'success': false,
-        'message': 'Payment already in progress. Please wait.'
-      };
+      return {'success': false, 'message': appL10n().msgPaymentInProgress};
     }
 
     _isDeductingBalance = true;
@@ -265,7 +184,8 @@ class WalletProvider extends BaseProvider {
       notifyListeners();
       return {
         'success': true,
-        'message': withdrawAmountresponse.message ?? 'Payment successful'
+        'message':
+            withdrawAmountresponse.message ?? appL10n().msgPaymentSuccessful
       };
     } catch (error) {
       return {
@@ -279,16 +199,21 @@ class WalletProvider extends BaseProvider {
   }
 
   String _cleanWalletError(Object error) {
+    // Network/parse failures: a classified message, never raw exception text.
+    final kind = ApiErrors.kindForException(error);
+    if (kind != ApiErrorKind.unexpected) {
+      return ApiErrors.fallbackMessage(kind, appL10n());
+    }
     final message = error.toString().replaceFirst('Exception: ', '');
     final normalized = message.toLowerCase();
     if (normalized.contains('transactionrequiredexception') ||
         normalized.contains('no entitymanager with actual transaction') ||
         normalized.contains("cannot reliably process 'remove' call") ||
         normalized.contains('nested exception is javax.persistence')) {
-      return 'Wallet payment could not be completed. Please try again in a moment.';
+      return appL10n().msgWalletPaymentNotCompleted;
     }
     if (message.trim().isEmpty) {
-      return 'Wallet payment failed. Please try again.';
+      return appL10n().msgWalletPaymentFailed;
     }
     return message;
   }
@@ -297,67 +222,103 @@ class WalletProvider extends BaseProvider {
   Wallet get wallet => _wallet;
 
   Future<Map<String, Object>> getTransactionHistory() async {
+    // No notification here: callers may run this during build. The UI
+    // treats "not loaded yet and no error" as loading.
+    _isHistoryLoading = true;
     try {
+      await _dropOtherAccountData();
       final walletHistory = await _walletService.getTransactionHistory();
-      _transactionHistory.clear();
-      _filteredTransactionHistory.clear();
-      if (walletHistory.success == true) {
-        if (walletHistory.data != null) {
-          _transactionHistory = walletHistory.data!;
-          _filteredTransactionHistory.addAll(_transactionHistory);
-          notifyListeners();
-          return {'success': true, 'message': walletHistory.message!};
-        } else {
-          return {
-            'success': false,
-            'message': walletHistory.message ?? 'No data returned'
-          };
-        }
-      } else {
+      // Replace the list only after a usable answer: a failed refresh keeps
+      // the history already on screen.
+      if (walletHistory.success == true && walletHistory.data != null) {
+        _historyError = null;
+        _transactionHistory = walletHistory.data!;
+        _filteredTransactionHistory = List.from(_transactionHistory);
+        _historyLoaded = true;
         return {
-          'success': false,
-          'message': walletHistory.message ?? 'Error in response'
+          'success': true,
+          'message': walletHistory.message ?? '',
         };
       }
+      final failure = ApiFailure(
+        kind: walletHistory.success == true
+            ? ApiErrorKind.invalidResponse
+            : ApiErrorKind.businessFailure,
+        backendMessage: ApiErrors.safeMessage(walletHistory.message),
+      );
+      _historyError = failure;
+      return {'success': false, 'message': failure.message(appL10n())};
     } catch (error) {
-      return {
-        'success': false,
-        'message': 'Failed to load transaction history: $error'
-      };
+      final failure = ApiException.failureOf(error, source: 'wallet_history');
+      _historyError = failure;
+      return {'success': false, 'message': failure.message(appL10n())};
+    } finally {
+      _isHistoryLoading = false;
+      notifyListeners();
     }
   }
 
   Future<Map<String, Object>> getBalance() async {
+    _isBalanceLoading = true;
     try {
-      final balanceResponse = await _walletService.getBalance();
-      if (balanceResponse.success == true && balanceResponse.data != null) {
-        _wallet = balanceResponse.data!;
-        _walletBalance = (_wallet.balance ?? 0).toDouble();
-        notifyListeners();
-        return {
-          'success': true,
-          'message': balanceResponse.message ?? 'Balance fetched successfully'
-        };
-      } else {
-        return {
-          'success': false,
-          'message': balanceResponse.message ?? 'Failed to load wallet balance'
-        };
+      await _dropOtherAccountData();
+      final response = await _walletService.getBalance();
+      final balance = response.data?.balance;
+      if (response.success == true && balance != null) {
+        _balanceError = null;
+        _wallet = response.data!;
+        _walletBalance = balance;
+        _balanceLoaded = true;
+        return {'success': true, 'message': response.message ?? ''};
       }
+      // Never show ₹0 for a balance the backend did not return.
+      final failure = ApiFailure(
+        kind: response.success == true
+            ? ApiErrorKind.invalidResponse
+            : ApiErrorKind.businessFailure,
+        backendMessage: ApiErrors.safeMessage(response.message),
+      );
+      _balanceError = failure;
+      return {'success': false, 'message': failure.message(appL10n())};
     } catch (error) {
-      _walletBalance = 0.0;
-      return {
-        'success': false,
-        'message': 'Failed to load wallet balance: $error'
-      };
+      final failure = ApiException.failureOf(error, source: 'wallet_balance');
+      _balanceError = failure;
+      return {'success': false, 'message': failure.message(appL10n())};
+    } finally {
+      _isBalanceLoading = false;
+      notifyListeners();
     }
   }
 
+  /// Try Again after a failed balance load: shows the loader immediately
+  /// (called from a tap, never during build) and repeats only that request.
+  Future<Map<String, Object>> retryBalance() {
+    _balanceError = null;
+    notifyListeners();
+    return getBalance();
+  }
+
+  /// Try Again after a failed history load (only that request).
+  Future<Map<String, Object>> retryHistory() {
+    _historyError = null;
+    notifyListeners();
+    return getTransactionHistory();
+  }
+
+  /// Logout (TV: the next person on a shared TV must never see the previous
+  /// account's balance or history, not even until the next refresh).
   void clear() {
+    _dataUserId = null;
     _walletBalance = 0.0;
     _wallet = Wallet();
-    _transactionHistory.clear();
-    _filteredTransactionHistory.clear();
+    _balanceLoaded = false;
+    _balanceError = null;
+    _isBalanceLoading = false;
+    _transactionHistory = [];
+    _filteredTransactionHistory = [];
+    _historyLoaded = false;
+    _historyError = null;
+    _isHistoryLoading = false;
     _isAddingBalance = false;
     _isDeductingBalance = false;
     amountController.clear();

@@ -1,6 +1,24 @@
 class ApiConstant {
-  static const String baseUrl = "https://filmytell.com/ott/";
+  /// Production backend.
+  static const String productionBaseUrl = "https://filmytell.com/ott/";
 
+  /// Test server. The Mini-Series v2 episodes API and the playback
+  /// preparation API are deployed here only (not on production).
+  static const String testServerBaseUrl =
+      "http://ec2-13-201-27-141.ap-south-1.compute.amazonaws.com:8080/ott/";
+
+  /// Backend chosen at build time: --dart-define=FILMYTELL_API_ENV=test.
+  /// Android TV defaults to production in every build mode; "test" is
+  /// honoured only in debug / profile builds, never in a release build, so a
+  /// store build always uses production.
+  static const String apiEnvironment =
+      String.fromEnvironment('FILMYTELL_API_ENV');
+  static const bool _isReleaseBuild = bool.fromEnvironment('dart.vm.product');
+  static const bool usesTestServer =
+      apiEnvironment == 'test' && !_isReleaseBuild;
+
+  static const String baseUrl =
+      usesTestServer ? testServerBaseUrl : productionBaseUrl;
   static String twoStepLogin = "${baseUrl}auth/two-step/login";
   static String twoStepVerifyOtp = "${baseUrl}auth/two-step/verify-otp";
 
@@ -21,6 +39,17 @@ class ApiConstant {
   static const String signedPlaybackUrl =
       "${baseUrl}anti-piracy/playback/signed-url";
   static String playbackAnalytics = "${baseUrl}anti-piracy/playback/analytics";
+
+  /// Completion-based attempt counting (opt-in; see PlaybackCompletionFeature).
+  /// Starts a new watch, or refreshes CDN credentials when [sessionId] is set.
+  static String completionSignedPlaybackUrl({String? sessionId}) =>
+      sessionId == null || sessionId.isEmpty
+          ? "${baseUrl}anti-piracy/playback/completion/signed-url"
+          : "${baseUrl}anti-piracy/playback/completion/signed-url"
+              "?sessionId=${Uri.encodeQueryComponent(sessionId)}";
+  static String completionPlaybackProgress(String sessionId) =>
+      "${baseUrl}anti-piracy/playback/completion/"
+      "${Uri.encodeComponent(sessionId)}/progress";
   static String currentWatermark = "${baseUrl}watermark/current";
   static String registration = '${baseUrl}user/RegisterUser';
 
@@ -99,11 +128,20 @@ class ApiConstant {
     final query = <String, String>{
       'page': page.toString(),
       'size': size.toString(),
-      if ((type ?? '').trim().isNotEmpty) 'type': type!.trim(),
+      // The documented value is MINI_SERIES; the app labels it "MINI SERIES".
+      if ((type ?? '').trim().isNotEmpty)
+        'type': type!.trim().toUpperCase().replaceAll(RegExp(r'[\s-]+'), '_'),
     };
     return Uri.parse("${baseUrl}api/forUser/public/Content/Latest")
         .replace(queryParameters: query)
         .toString();
+  }
+
+  /// Public (anonymous) detail of one title; returns the object directly.
+  /// [type]: MOVIE, SERIES, SHORT_FILM or MINI_SERIES.
+  static String publicContentDetail({required String type, required int id}) {
+    return Uri.parse("${baseUrl}api/forUser/public/Content/Detail").replace(
+        queryParameters: {'type': type, 'id': id.toString()}).toString();
   }
 
   static String uploadImg = "${baseUrl}api/other/upload-file";
@@ -114,23 +152,39 @@ class ApiConstant {
   static String getLatestVersion = "${baseUrl}api/GetLatestVaersion";
   static String legalDocumentUrls = "${baseUrl}api/legal/document-urls";
 
-  static String addMoneyToWallet = "${baseUrl}add-amount";
-  static String createWalletOrder(double amount, int userId) {
+  /// Wallet recharge order. [amount] is in rupees; the backend returns the
+  /// order amount in paise. [operatingSystem] is `Android` or `WEB`.
+  static String createWalletOrder(
+    double amount,
+    int userId, {
+    String? operatingSystem,
+    String? idempotencyKey,
+  }) {
     final normalizedAmount =
         amount == amount.truncateToDouble() ? amount.toInt() : amount;
-    return "${baseUrl}api/razorpay/create-order?amount=$normalizedAmount&customerId=$userId";
+    final query = <String, String>{
+      'amount': normalizedAmount.toString(),
+      'purpose': 'WALLET_RECHARGE',
+      'customerId': userId.toString(),
+      if (operatingSystem != null) 'operatingSystem': operatingSystem,
+      // One reference per recharge attempt, so a retried request after an
+      // ambiguous failure can be deduplicated by the backend.
+      if (idempotencyKey != null && idempotencyKey.isNotEmpty)
+        'idempotencyKey': idempotencyKey,
+    };
+    return "${baseUrl}api/razorpay/create-order?${Uri(queryParameters: query).query}";
   }
 
   static String verifyWalletPayment = "${baseUrl}api/razorpay/verify-payment";
 
-  static String createStripeCheckoutSession(double amount, int userId,
-      {String currency = 'USD'}) {
-    final normalizedAmount =
-        amount == amount.truncateToDouble() ? amount.toInt() : amount;
-    return "${baseUrl}api/stripe/create-checkout-session?amount=$normalizedAmount&customerId=$userId&currency=$currency";
-  }
+  /// GET: read the order's payment and wallet-credit state.
+  /// POST (same URL): ask the backend to reconcile the order with Razorpay
+  /// and credit it if captured. Recovery only, always the original order.
+  static String walletRechargeStatus(String orderId) =>
+      "${baseUrl}api/razorpay/recharge-status?${Uri(queryParameters: {
+            'orderId': orderId
+          }).query}";
 
-  static String verifyStripePayment = "${baseUrl}api/stripe/verify-payment";
   static String withdrawMoneyFromWallet(userId, amount, contentId) =>
       "${baseUrl}deduct?userId=$userId&amount=$amount&contentId=$contentId";
   static String getWalletBalanceByUserId(userId) =>
@@ -200,16 +254,110 @@ class ApiConstant {
       "${baseUrl}api/shortsMaster/part/$partId/unlike?userId=$userId";
   static String viewsShort(partId) =>
       "${baseUrl}api/shortsMaster/part/$partId/view";
-  static String purchaseShort(partId, userId) =>
-      "${baseUrl}api/shortsMaster/purchaseShort?partId=$partId&userId=$userId";
+  static String validateCoupon = "${baseUrl}api/coupons/validate";
+
+  static String createContentOrder({
+    required int customerId,
+    required int contentId,
+    String? couponCode,
+    String? idempotencyKey,
+  }) {
+    final query = <String, String>{
+      'customerId': customerId.toString(),
+      'contentId': contentId.toString(),
+      if (couponCode != null && couponCode.trim().isNotEmpty)
+        'couponCode': couponCode.trim().toUpperCase(),
+      if (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        'idempotencyKey': idempotencyKey.trim(),
+    };
+    final queryString = Uri(queryParameters: query).query;
+    return "${baseUrl}api/razorpay/create-order?$queryString";
+  }
+
+  static String purchaseShort(
+    dynamic partId,
+    dynamic userId, {
+    String? couponCode,
+    String? idempotencyKey,
+  }) {
+    final query = <String, String>{
+      'partId': partId.toString(),
+      'userId': userId.toString(),
+      if (couponCode != null && couponCode.trim().isNotEmpty)
+        'couponCode': couponCode.trim().toUpperCase(),
+      if (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        'idempotencyKey': idempotencyKey.trim(),
+    };
+    return "${baseUrl}api/shortsMaster/purchaseShort?${Uri(queryParameters: query).query}";
+  }
+
+  // Mini series gifting / full purchase — real backend endpoints, taken from
+  // the server's /v2/api-docs. The user is identified by the JWT; no userId
+  // parameter.
+  // Request/response field names are not published in the spec yet.
+  // Only used when FeatureFlags.miniSeriesCommerce is on.
+  static String miniSeriesFullPurchaseDetails(dynamic id) =>
+      "${baseUrl}api/mini-series/$id/full-purchase-details";
+
+  /// GET; data: giftUnitPrice, minQuantity, maxQuantity.
+  static String miniSeriesGiftDetails(dynamic id) =>
+      "${baseUrl}api/mini-series/$id/gift-details";
+  static String miniSeriesPurchaseStatus(dynamic id) =>
+      "${baseUrl}api/mini-series/$id/purchase-status";
+
+  /// POST; optional `Idempotency-Key` header; body fields unconfirmed.
+  static String miniSeriesPurchaseFull(dynamic id) =>
+      "${baseUrl}api/mini-series/$id/purchase-full";
+
+  /// POST; body fields unconfirmed.
+  static String miniSeriesGiftPurchase =
+      "${baseUrl}api/mini-series/gift/purchase";
+
+  /// POST; body fields unconfirmed.
+  static String miniSeriesGiftClaim = "${baseUrl}api/mini-series/gift/claim";
+  static String miniSeriesGiftHistory =
+      "${baseUrl}api/mini-series/gift/history";
+  static String miniSeriesGiftReceived =
+      "${baseUrl}api/mini-series/gift/received";
 
   //series
   static String seriesDetails(seriesId, userId) =>
       "${baseUrl}api/userSeries/$seriesId/user-details?userId=$userId";
-  static String purchaseEpisode(episodeId, userId) =>
-      '${baseUrl}series/purchase/episode?episodeId=$episodeId&userId=$userId';
-  static String purchaseSeason(seasonId, userId) =>
-      '${baseUrl}series/purchase/season?seasonId=$seasonId&userId=$userId';
+
+  static String purchaseEpisode(
+    dynamic episodeId,
+    dynamic userId, {
+    String? couponCode,
+    String? idempotencyKey,
+  }) {
+    final query = <String, String>{
+      'episodeId': episodeId.toString(),
+      'userId': userId.toString(),
+      if (couponCode != null && couponCode.trim().isNotEmpty)
+        'couponCode': couponCode.trim().toUpperCase(),
+      if (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        'idempotencyKey': idempotencyKey.trim(),
+    };
+    return "${baseUrl}series/purchase/episode?${Uri(queryParameters: query).query}";
+  }
+
+  static String purchaseSeason(
+    dynamic seasonId,
+    dynamic userId, {
+    String? couponCode,
+    String? idempotencyKey,
+  }) {
+    final query = <String, String>{
+      'seasonId': seasonId.toString(),
+      'userId': userId.toString(),
+      if (couponCode != null && couponCode.trim().isNotEmpty)
+        'couponCode': couponCode.trim().toUpperCase(),
+      if (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        'idempotencyKey': idempotencyKey.trim(),
+    };
+    return "${baseUrl}series/purchase/season?${Uri(queryParameters: query).query}";
+  }
+
   static String continueWatchedMoviesByUser(userId, type) =>
       "${baseUrl}continue-watching/user/$userId?contentType=$type";
 

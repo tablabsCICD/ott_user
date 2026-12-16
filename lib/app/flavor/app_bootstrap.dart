@@ -1,3 +1,5 @@
+import 'package:ott/data/themes/custom_theme.dart';
+import 'package:ott/app/core/utils/app_orientation.dart';
 import 'dart:async';
 
 import 'package:firebase_core/firebase_core.dart';
@@ -60,6 +62,7 @@ Future<void> _runFilmytellApp({
 }) async {
   WidgetsFlutterBinding.ensureInitialized();
   FlavorConfig.current = await _resolveFlavor(fallbackFlavor);
+  unawaited(AppOrientation.applyLaunchDefault());
   MediaKit.ensureInitialized();
   if (!kIsWeb) {
     FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
@@ -248,7 +251,9 @@ class _MyAppState extends State<MyApp> {
         Locale('bn'),
         Locale('ne'),
       ],
-      theme: themeProvider.getTheme,
+      theme: AppTheme.lightTheme,
+      darkTheme: AppTheme.darkTheme,
+      themeMode: themeProvider.isDark ? ThemeMode.dark : ThemeMode.light,
       debugShowCheckedModeBanner: false,
       navigatorKey: navigatorKey,
       navigatorObservers: [routeObserver],
