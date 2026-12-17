@@ -225,7 +225,7 @@ class _CouponSectionWidgetState extends State<CouponSectionWidget> {
                         borderRadius: BorderRadius.circular(10),
                         borderSide: BorderSide(
                           color: _errorMessage != null
-                              ? Colors.redAccent
+                              ? theme.primaryColor
                               : theme.dividerColor.withOpacity(0.2),
                         ),
                       ),
@@ -233,7 +233,7 @@ class _CouponSectionWidgetState extends State<CouponSectionWidget> {
                         borderRadius: BorderRadius.circular(10),
                         borderSide: BorderSide(
                           color: _errorMessage != null
-                              ? Colors.redAccent
+                              ? theme.primaryColor
                               : theme.dividerColor.withOpacity(0.2),
                         ),
                       ),
@@ -241,7 +241,7 @@ class _CouponSectionWidgetState extends State<CouponSectionWidget> {
                         borderRadius: BorderRadius.circular(10),
                         borderSide: BorderSide(
                           color: _errorMessage != null
-                              ? Colors.redAccent
+                              ? theme.primaryColor
                               : theme.primaryColor,
                           width: 1.5,
                         ),
@@ -293,18 +293,18 @@ class _CouponSectionWidgetState extends State<CouponSectionWidget> {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Icon(
+                  Icon(
                     Icons.error_outline,
                     size: 16,
-                    color: Colors.redAccent,
+                    color: theme.primaryColor,
                   ),
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
                       _errorMessage!,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12,
-                        color: Colors.redAccent,
+                        color: theme.primaryColor,
                         fontWeight: FontWeight.w500,
                       ),
                     ),

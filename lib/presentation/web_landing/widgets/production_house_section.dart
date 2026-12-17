@@ -521,6 +521,8 @@ Submitted At: $submittedAt''';
     required Color accentColor,
     String? errorText,
   }) {
+    final errorColor = Theme.of(context).primaryColor;
+
     return InputDecoration(
       hintText: hint,
       errorText: errorText,
@@ -531,7 +533,10 @@ Submitted At: $submittedAt''';
         fontSize: 13,
         fontWeight: FontWeight.w600,
       ),
-      errorStyle: const TextStyle(fontWeight: FontWeight.w700),
+      errorStyle: TextStyle(
+        color: errorColor,
+        fontWeight: FontWeight.w700,
+      ),
       contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(8),
@@ -545,13 +550,13 @@ Submitted At: $submittedAt''';
         borderRadius: const BorderRadius.all(Radius.circular(8)),
         borderSide: BorderSide(color: accentColor, width: 1.4),
       ),
-      errorBorder: const OutlineInputBorder(
-        borderRadius: BorderRadius.all(Radius.circular(8)),
-        borderSide: BorderSide(color: Colors.redAccent, width: 1.2),
+      errorBorder: OutlineInputBorder(
+        borderRadius: const BorderRadius.all(Radius.circular(8)),
+        borderSide: BorderSide(color: errorColor, width: 1.2),
       ),
-      focusedErrorBorder: const OutlineInputBorder(
-        borderRadius: BorderRadius.all(Radius.circular(8)),
-        borderSide: BorderSide(color: Colors.redAccent, width: 1.4),
+      focusedErrorBorder: OutlineInputBorder(
+        borderRadius: const BorderRadius.all(Radius.circular(8)),
+        borderSide: BorderSide(color: errorColor, width: 1.4),
       ),
     );
   }

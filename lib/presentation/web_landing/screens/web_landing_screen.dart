@@ -607,7 +607,10 @@ Submitted At: $submittedAt''';
         color: Colors.white.withOpacity(0.34),
         fontWeight: FontWeight.w600,
       ),
-      errorStyle: const TextStyle(fontWeight: FontWeight.w700),
+      errorStyle: TextStyle(
+        color: theme.primaryColor,
+        fontWeight: FontWeight.w700,
+      ),
       enabledBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(8),
         borderSide: BorderSide(color: Colors.white.withOpacity(0.10)),
@@ -618,11 +621,11 @@ Submitted At: $submittedAt''';
       ),
       errorBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(8),
-        borderSide: const BorderSide(color: Colors.redAccent),
+        borderSide: BorderSide(color: theme.primaryColor),
       ),
       focusedErrorBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(8),
-        borderSide: const BorderSide(color: Colors.redAccent, width: 1.4),
+        borderSide: BorderSide(color: theme.primaryColor, width: 1.4),
       ),
     );
   }

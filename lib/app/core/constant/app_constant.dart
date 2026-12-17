@@ -1,6 +1,6 @@
 class AppConstant {
   static const String appVersion = "2.0.8";
-  static const int appBuildNumber = 78;
+  static const int appBuildNumber = 80;
   static final String GOOGLE_KEY = "AIzaSyDbIESWMKX_4TqGEiFUhbu8-PUpLnVBPrc";
   static const String razorpayKeyId = String.fromEnvironment(
     'RAZORPAY_KEY_ID',
