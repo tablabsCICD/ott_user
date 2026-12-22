@@ -28,6 +28,7 @@ class CustomTextField extends StatefulWidget {
   final Widget? prefixIcon;
   final Color? backgroundColor;
   final String? Function(String?)? validator;
+  final AutovalidateMode? autovalidateMode;
   final bool autofocus;
   final FocusNode? focusNode;
   final TextInputAction? textInputAction;
@@ -55,6 +56,7 @@ class CustomTextField extends StatefulWidget {
     this.prefixIcon,
     this.backgroundColor,
     this.validator,
+    this.autovalidateMode,
     this.autofocus = false,
     this.focusNode,
     this.textInputAction,
@@ -102,6 +104,7 @@ class _CustomTextFieldState extends State<CustomTextField> {
             cursorColor: const Color(0xFFE50914),
             inputFormatters: _buildInputFormatters(),
             validator: _buildValidator(),
+            autovalidateMode: widget.autovalidateMode,
             style: TextStyle(color: selectedTheme.canvasColor, fontSize: 14),
             decoration: InputDecoration(
               filled: true,

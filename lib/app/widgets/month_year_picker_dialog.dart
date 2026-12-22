@@ -251,8 +251,8 @@ Future<Map<String, dynamic>?> showBirthMonthYearPicker({
                     const SizedBox(height: 8),
                     Text(
                       errorMessage,
-                      style: const TextStyle(
-                        color: Colors.redAccent,
+                      style: TextStyle(
+                        color: themeData.primaryColor,
                         fontSize: 12,
                       ),
                     ),

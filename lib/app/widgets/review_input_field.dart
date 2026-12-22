@@ -50,9 +50,9 @@ class ReviewInputField extends StatelessWidget {
           border: border(foreground.withValues(alpha: isDark ? 0.24 : 0.16)),
           enabledBorder: border(foreground.withValues(alpha: isDark ? 0.24 : 0.16)),
           focusedBorder: border(theme.primaryColor, 1.5),
-          errorBorder: border(theme.colorScheme.error),
-          focusedErrorBorder: border(theme.colorScheme.error, 1.5),
-          errorStyle: TextStyle(color: theme.colorScheme.error),
+          errorBorder: border(theme.primaryColor),
+          focusedErrorBorder: border(theme.primaryColor, 1.5),
+          errorStyle: TextStyle(color: theme.primaryColor),
         ),
       ),
     );

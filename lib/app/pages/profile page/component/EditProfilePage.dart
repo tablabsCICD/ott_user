@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:ott/app/core/constant/image_constant.dart';
+import 'package:ott/app/core/utils/email_validator.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/app/provider/themeProvider.dart';
 import 'package:ott/app/widgets/customtextfield.dart';
@@ -219,15 +220,20 @@ class _EditProfilePageState extends State<EditProfilePage> {
                       label: lang.homeEmailOptional,
                       isEmail: false,
                       isValidator: false,
+                      // Once an error is shown, re-check on every edit so it
+                      // clears as soon as the address is valid.
+                      autovalidateMode:
+                          AutovalidateMode.onUserInteractionIfError,
                       validator: (val) {
-                        if (val != null && val.trim().isNotEmpty) {
-                          final emailRegex =
-                              RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}\$');
-                          if (!emailRegex.hasMatch(val.trim())) {
-                            return lang.profileEnterValidEmail;
-                          }
+                        final email = (val ?? '').trim();
+                        // Optional field; the saved address is not
+                        // re-checked when only other details change.
+                        if (email.isEmpty ||
+                            email == userProvider.userObj.emailId?.trim() ||
+                            isValidEmail(email)) {
+                          return null;
                         }
-                        return null;
+                        return lang.profileEnterValidEmail;
                       },
                       hintText: userProvider.userObj.emailId ??
                           lang.profileEnterValidEmail,

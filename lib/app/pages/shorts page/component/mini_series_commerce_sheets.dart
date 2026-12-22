@@ -760,6 +760,15 @@ class _MiniSeriesCommerceSheetState extends State<_MiniSeriesCommerceSheet> {
         enabled: !_submitting,
         decoration: InputDecoration(
           border: const OutlineInputBorder(),
+          errorBorder: OutlineInputBorder(
+            borderSide: BorderSide(color: Theme.of(context).primaryColor),
+          ),
+          focusedErrorBorder: OutlineInputBorder(
+            borderSide: BorderSide(
+              color: Theme.of(context).primaryColor,
+              width: 2,
+            ),
+          ),
           errorText: _countError,
         ),
         onChanged: (_) => setState(() {

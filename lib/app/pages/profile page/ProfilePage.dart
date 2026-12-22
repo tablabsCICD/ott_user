@@ -226,7 +226,7 @@ class _ProfilePageState extends State<ProfilePage> {
                               [
                                 ProfileOption(
                                   icon: Icons.account_balance_wallet,
-                                  title: lang.wallet,
+                                  title: lang.rechargeWallet,
                                   balance: walletBalance,
                                   onTap: () =>
                                       _openDetail(lang.wallet, WalletPage()),
