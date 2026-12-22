@@ -42,6 +42,29 @@ class ApiHelper {
     return _handleResponse(request);
   }
 
+  /// DELETE with optional extra headers and timeout (no request body).
+  /// When [includeContentType] is false, `Content-Type` is omitted so endpoints
+  /// that expect only `Authorization` and `Accept` receive clean headers.
+  Future<Response> deleteApiWithHeaders(
+    String url, {
+    Map<String, String> extraHeaders = const {},
+    bool includeContentType = false,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    _logRequest("DELETE", url);
+    final baseHeaders = Map<String, String>.from(await _headers());
+    if (!includeContentType) {
+      baseHeaders.remove("Content-Type");
+    }
+    final response = await http
+        .delete(
+          Uri.parse(url),
+          headers: {...baseHeaders, ...extraHeaders},
+        )
+        .timeout(timeout);
+    return _handleResponse(response);
+  }
+
   Future<dynamic> postApi(String url) async {
     _logRequest("POST", url);
     final request = await http.post(Uri.parse(url), headers: await _headers());

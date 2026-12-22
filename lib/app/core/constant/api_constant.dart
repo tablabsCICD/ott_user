@@ -19,8 +19,7 @@ class ApiConstant {
   static const bool usesTestServer = apiEnvironment == 'test' ||
       (apiEnvironment != 'production' && !_isReleaseBuild);
 
-  static const String baseUrl =
-      usesTestServer ? testServerBaseUrl : productionBaseUrl;
+  static const String baseUrl = testServerBaseUrl;
 
   static String legacyLogin = "${baseUrl}user/email/login2";
   static String sessionLogout = "${baseUrl}auth/session/logout";
@@ -212,12 +211,24 @@ class ApiConstant {
     bool isExpired = false,
   }) =>
       "${baseUrl}api/filter/remainingDays/$id?isGifted=$isGifted&isExpired=$isExpired";
-  static String purchaseHistory(userId, fromDate, toDate, selectedType) {
+  static String purchaseHistory(
+    userId,
+    fromDate,
+    toDate,
+    selectedType, {
+    int? page,
+    int? size,
+  }) {
     final type = selectedType?.toString().trim() ?? '';
     final typeQuery =
         type.isEmpty || type.toLowerCase() == 'all' ? '' : '&type=$type';
-    return "${baseUrl}api/purchase-history?userId=$userId&fromDate=$fromDate&toDate=$toDate$typeQuery";
+    final pageQuery = page != null && page >= 0 ? '&page=$page' : '';
+    final sizeQuery = size != null && size > 0 ? '&size=$size' : '';
+    return "${baseUrl}api/purchase-history?userId=$userId&fromDate=$fromDate&toDate=$toDate$typeQuery$pageQuery$sizeQuery";
   }
+
+  static String deletePurchaseHistory(int userId, int purchaseId) =>
+      "${baseUrl}api/purchase-history/$userId/$purchaseId";
 
   static String saveViewHistory = "${baseUrl}api/saveOrUpdate";
 

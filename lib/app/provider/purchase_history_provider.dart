@@ -1,35 +1,76 @@
-import 'package:flutter/foundation.dart';
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:ott/app/core/constant/api_constant.dart';
 import 'package:ott/app/core/network/api_error.dart';
 import 'package:ott/app/core/network/api_helper.dart';
+import 'package:ott/app/core/repositories/purchase_history_repository.dart';
+import 'package:ott/app/core/services/purchase_history_service.dart';
+import 'package:ott/app/core/services/session_manager.dart';
+import 'package:ott/app/core/utils/app_l10n.dart';
 import 'package:ott/app/core/utils/sharepreferences.dart';
 import 'package:ott/data/models/response/purchase_history_response.dart';
 import 'baseProvider.dart';
-import 'package:ott/app/core/utils/app_l10n.dart';
 
 class PurchaseHistoryProvider extends BaseProvider {
-  final ApiHelper _apiHelper = ApiHelper();
+  PurchaseHistoryProvider({
+    ApiHelper? apiHelper,
+    PurchaseHistoryRepository? repository,
+    LocalSharePreferences? preferences,
+    Future<void> Function(String message)? onUnauthorized,
+  })  : _apiHelper = apiHelper ?? ApiHelper(),
+        _preferences =
+            preferences ?? LocalSharePreferences.localSharePreferences,
+        _onUnauthorized = onUnauthorized {
+    _repository = repository ??
+        PurchaseHistoryRepository(
+          service: PurchaseHistoryService(apiHelper: _apiHelper),
+          preferences: _preferences,
+        );
+    final now = DateTime.now();
+    _defaultToDate = now;
+    _defaultFromDate = now.subtract(const Duration(days: 30));
+    _selectedToDate = _defaultToDate;
+    _selectedFromDate = _defaultFromDate;
+  }
+
+  final ApiHelper _apiHelper;
+  final LocalSharePreferences _preferences;
+  final Future<void> Function(String message)? _onUnauthorized;
+  late final PurchaseHistoryRepository _repository;
 
   bool _isLoading = false;
+  bool _isRefreshing = false;
   bool _hasLoaded = false;
   String? _error;
 
-  /// The query (dates + type) [_items] belongs to; a failed refresh of the
-  /// same query keeps them.
+  /// The query (dates + type + page) [_items] belongs to; a failed refresh of
+  /// the same query keeps them.
   String? _itemsQuery;
-  DateTime _selectedToDate = DateTime.now();
-  DateTime _selectedFromDate =
-      DateTime.now().subtract(const Duration(days: 30));
+  late final DateTime _defaultToDate;
+  late final DateTime _defaultFromDate;
+  late DateTime _selectedToDate;
+  late DateTime _selectedFromDate;
 
-// Dropdown value
+  // Pagination state (populated when backend returns paginated metadata).
+  bool _isPaginated = false;
+  int _currentPage = 0;
+  int? _pageSize;
+  int _totalCount = 0;
+  int _totalPages = 0;
+
+  // In-flight delete guards keyed by purchase history ID.
+  final Set<int> _deletingPurchaseIds = <int>{};
+
+  // Dropdown value
   String selectedType = "All";
   List<PurchaseHistoryItem> _items = <PurchaseHistoryItem>[];
 
   bool get isLoading => _isLoading;
+  bool get isRefreshing => _isRefreshing;
 
   /// False until the first request has completed (success or failure), so
   /// "No purchase history" is never shown before anything was fetched.
@@ -39,8 +80,25 @@ class PurchaseHistoryProvider extends BaseProvider {
   DateTime get selectedToDate => _selectedToDate;
   List<PurchaseHistoryItem> get items => List.unmodifiable(_items);
 
+  bool get isPaginated => _isPaginated;
+  int get currentPage => _currentPage;
+  int? get pageSize => _pageSize;
+  int get totalCount => _totalCount;
+  int get totalPages => _totalPages;
+  bool get isDeleting => _deletingPurchaseIds.isNotEmpty;
+  bool isDeletingItem(int? purchaseId) =>
+      purchaseId != null && _deletingPurchaseIds.contains(purchaseId);
+
+  bool get isFiltered =>
+      selectedType != 'All' ||
+      DateUtils.dateOnly(_selectedFromDate) !=
+          DateUtils.dateOnly(_defaultFromDate) ||
+      DateUtils.dateOnly(_selectedToDate) !=
+          DateUtils.dateOnly(_defaultToDate);
+
   Future<void> setDate(DateTime date, bool isFromDate) async {
     isFromDate ? _selectedFromDate = date : _selectedToDate = date;
+    _currentPage = 0;
     notifyListeners();
     await fetchPurchaseHistory();
   }
@@ -48,40 +106,82 @@ class PurchaseHistoryProvider extends BaseProvider {
   Future<void> setSelectedType(String type) async {
     if (selectedType == type) return;
     selectedType = type;
+    _currentPage = 0;
     notifyListeners();
     await fetchPurchaseHistory();
   }
 
-  Future<Map<String, Object>> fetchPurchaseHistory() async {
+  Future<void> resetFilters() async {
+    final now = DateTime.now();
+    selectedType = 'All';
+    _selectedToDate = now;
+    _selectedFromDate = now.subtract(const Duration(days: 30));
+    _currentPage = 0;
+    notifyListeners();
+    await fetchPurchaseHistory();
+  }
+
+  Future<void> goToPage(int page) async {
+    if (!_isPaginated || page < 0 || page == _currentPage) return;
+    if (_totalPages > 0 && page >= _totalPages) return;
+    _currentPage = page;
+    notifyListeners();
+    await fetchPurchaseHistory(silent: true);
+  }
+
+  Future<Map<String, Object>> fetchPurchaseHistory({
+    bool silent = false,
+    bool preserveErrorsOnFailure = false,
+    int? overridePage,
+  }) async {
+    final targetPage = overridePage ?? _currentPage;
     if (!_isValidDateRange(_selectedFromDate, _selectedToDate)) {
       _isLoading = false;
+      _isRefreshing = false;
       _items = <PurchaseHistoryItem>[];
       _itemsQuery = null;
+      _totalCount = 0;
+      _totalPages = 0;
       _error = appL10n().startDateBeforeEndDate;
       _hasLoaded = true;
       notifyListeners();
       return {'success': false, 'message': _error!};
     }
 
-    _isLoading = true;
-    _error = null;
+    if (silent && _hasLoaded) {
+      _isRefreshing = true;
+    } else {
+      _isLoading = true;
+      _error = null;
+    }
     notifyListeners();
-    final query = '$_selectedFromDate|$_selectedToDate|$selectedType';
+    final query =
+        '$_selectedFromDate|$_selectedToDate|$selectedType|${_isPaginated ? targetPage : 0}';
 
     try {
-      final user = await LocalSharePreferences.localSharePreferences.getUser();
+      final user = await _preferences.getUser();
       if (user?.id == null) {
-        _items = <PurchaseHistoryItem>[];
-        _itemsQuery = null;
-        _error = appL10n().msgUserNotFoundPeriod;
-        return {'success': false, 'message': _error!};
+        if (!preserveErrorsOnFailure) {
+          _items = <PurchaseHistoryItem>[];
+          _itemsQuery = null;
+          _totalCount = 0;
+          _totalPages = 0;
+          _error = appL10n().msgUserNotFoundPeriod;
+        }
+        return {'success': false, 'message': appL10n().msgUserNotFoundPeriod};
       }
 
       final formattedFromDate =
           DateFormat('yyyy-MM-dd').format(_selectedFromDate);
       final formattedToDate = DateFormat('yyyy-MM-dd').format(_selectedToDate);
       final url = ApiConstant.purchaseHistory(
-          user!.id!, formattedFromDate, formattedToDate, selectedType);
+        user!.id!,
+        formattedFromDate,
+        formattedToDate,
+        selectedType,
+        page: _isPaginated ? targetPage : null,
+        size: _isPaginated ? _pageSize : null,
+      );
       final stopwatch = Stopwatch()..start();
       _log('[PURCHASE_HISTORY]', 'REQUEST GET $url');
       final response = await _apiHelper.getApi(url);
@@ -94,6 +194,13 @@ class PurchaseHistoryProvider extends BaseProvider {
         final parsed = PurchaseHistoryResponse.fromJson(body);
         _items = parsed.data;
         _itemsQuery = query;
+        _isPaginated = parsed.isPaginated;
+        _currentPage = parsed.currentPage ?? targetPage;
+        _pageSize = parsed.pageSize ?? _pageSize;
+        _totalCount = parsed.totalCount ?? parsed.data.length;
+        _totalPages =
+            parsed.totalPages ?? (parsed.data.isEmpty ? 0 : 1);
+        _error = null;
         _log('[PURCHASE_HISTORY]', 'PARSED ITEMS: ${_items.length}');
         return {
           'success': true,
@@ -101,23 +208,168 @@ class PurchaseHistoryProvider extends BaseProvider {
         };
       }
 
-      _clearItemsUnlessSameQuery(query);
-      _error = ApiErrors.extractMessage(response.body) ??
-          appL10n().msgFailedToLoadPurchaseHistory;
-      return {'success': false, 'message': _error!};
+      if (!preserveErrorsOnFailure) {
+        _clearItemsUnlessSameQuery(query);
+        _error = ApiErrors.extractMessage(response.body) ??
+            appL10n().msgFailedToLoadPurchaseHistory;
+      }
+      return {
+        'success': false,
+        'message': ApiErrors.extractMessage(response.body) ??
+            appL10n().msgFailedToLoadPurchaseHistory,
+      };
     } catch (error, stackTrace) {
       _log('[PURCHASE_HISTORY]',
           'EXCEPTION ${error.runtimeType}: $error\n${stackTrace.toString().split('\n').take(5).join('\n')}');
-      _clearItemsUnlessSameQuery(query);
       final failure = ApiErrors.fromException(error, source: 'purchaseHistory');
-      _error = failure.isConnectivity
+      final msg = failure.isConnectivity
           ? failure.message(appL10n())
           : appL10n().msgFailedToLoadPurchaseHistory;
-      return {'success': false, 'message': _error!};
+      if (!preserveErrorsOnFailure) {
+        _clearItemsUnlessSameQuery(query);
+        _error = msg;
+      }
+      return {'success': false, 'message': msg};
     } finally {
       _isLoading = false;
+      _isRefreshing = false;
       _hasLoaded = true;
       notifyListeners();
+    }
+  }
+
+  /// Deletes a single purchase history record using ONLY its top-level
+  /// [PurchaseHistoryItem.userId] and [PurchaseHistoryItem.id].
+  ///
+  /// Never removes items locally on failure. On verified success, removes only
+  /// the matching record, updates pagination/count, and refreshes silently so
+  /// active filters and scroll position are preserved.
+  Future<DeletePurchaseHistoryResult> deletePurchaseHistory(
+    PurchaseHistoryItem item,
+  ) async {
+    final purchaseId = item.id;
+    final userId = item.userId;
+
+    if (purchaseId == null ||
+        purchaseId <= 0 ||
+        userId == null ||
+        userId <= 0) {
+      return const DeletePurchaseHistoryResult(
+        success: false,
+        statusCode: 400,
+        message: 'Invalid user ID or purchase ID.',
+        errorKind: ApiErrorKind.badRequest,
+      );
+    }
+
+    if (_deletingPurchaseIds.contains(purchaseId)) {
+      return const DeletePurchaseHistoryResult(
+        success: false,
+        message: 'Deletion already in progress.',
+        errorKind: ApiErrorKind.conflict,
+      );
+    }
+
+    // Reserve immediately before any async gap so rapid/same-tick duplicate
+    // calls for the same purchaseId are always blocked.
+    _deletingPurchaseIds.add(purchaseId);
+    notifyListeners();
+
+    try {
+      final currentUser = await _preferences.getUser();
+      final authenticatedUserId = currentUser?.id;
+      if (authenticatedUserId == null || authenticatedUserId <= 0) {
+        const result = DeletePurchaseHistoryResult(
+          success: false,
+          statusCode: 401,
+          message: 'Authentication required.',
+          errorKind: ApiErrorKind.unauthorized,
+        );
+        await _handleUnauthorized(result.message);
+        return result;
+      }
+
+      if (authenticatedUserId != userId) {
+        return const DeletePurchaseHistoryResult(
+          success: false,
+          statusCode: 403,
+          message: 'You are not authorized to delete this purchase history.',
+          errorKind: ApiErrorKind.forbidden,
+        );
+      }
+
+      final result = await _repository.deletePurchaseHistory(
+        userId: userId,
+        purchaseId: purchaseId,
+      );
+
+      if (result.isUnauthorized) {
+        await _handleUnauthorized(result.message);
+        return result;
+      }
+
+      if (result.isNotFound) {
+        // Stale history on client: refresh from server without clearing UI first.
+        await fetchPurchaseHistory(
+          silent: true,
+          preserveErrorsOnFailure: true,
+        );
+        return result;
+      }
+
+      if (result.success) {
+        // Remove ONLY the exact purchase history record (never by content.id).
+        final beforeCount = _items.length;
+        _items = _items
+            .where((entry) =>
+                !(entry.id == purchaseId && entry.userId == userId))
+            .toList();
+        final removedCount = beforeCount - _items.length;
+        if (removedCount > 0 && _totalCount > 0) {
+          _totalCount = (_totalCount - removedCount).clamp(0, _totalCount);
+        }
+
+        // If the last item on a paginated page > 0 was deleted, step back to
+        // the previous valid page.
+        if (_isPaginated && _items.isEmpty && _currentPage > 0) {
+          _currentPage = _currentPage - 1;
+        }
+        notifyListeners();
+
+        // Refresh silently so filters & scroll position remain preserved.
+        final refreshResult = await fetchPurchaseHistory(
+          silent: true,
+          preserveErrorsOnFailure: true,
+          overridePage: _isPaginated ? _currentPage : null,
+        );
+
+        // If after server refresh a paginated page > 0 is empty, step back one page.
+        if (refreshResult['success'] == true &&
+            _isPaginated &&
+            _items.isEmpty &&
+            _currentPage > 0) {
+          _currentPage = _currentPage - 1;
+          await fetchPurchaseHistory(
+            silent: true,
+            preserveErrorsOnFailure: true,
+            overridePage: _currentPage,
+          );
+        }
+      }
+
+      return result;
+    } finally {
+      _deletingPurchaseIds.remove(purchaseId);
+      notifyListeners();
+    }
+  }
+
+  Future<void> _handleUnauthorized(String message) async {
+    final handler = _onUnauthorized;
+    if (handler != null) {
+      await handler(message);
+    } else {
+      await SessionManager.instance.handleSessionExpired(message);
     }
   }
 
@@ -127,6 +379,8 @@ class PurchaseHistoryProvider extends BaseProvider {
     if (_itemsQuery == query) return;
     _items = <PurchaseHistoryItem>[];
     _itemsQuery = null;
+    _totalCount = 0;
+    _totalPages = 0;
   }
 
   void _log(String tag, String message) {

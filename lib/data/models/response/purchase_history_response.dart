@@ -6,33 +6,129 @@ class PurchaseHistoryResponse {
     this.statusCode,
     this.success,
     this.data = const <PurchaseHistoryItem>[],
+    this.totalCount,
+    this.currentPage,
+    this.pageSize,
+    this.totalPages,
+    this.isPaginated = false,
   });
 
   final String? message;
   final int? statusCode;
   final bool? success;
   final List<PurchaseHistoryItem> data;
+  final int? totalCount;
+  final int? currentPage;
+  final int? pageSize;
+  final int? totalPages;
+  final bool isPaginated;
 
   factory PurchaseHistoryResponse.fromJson(Map<String, dynamic> json) {
     final rawData = json['data'];
+    final dataMap = rawData is Map<String, dynamic>
+        ? rawData
+        : rawData is Map
+            ? Map<String, dynamic>.from(rawData)
+            : null;
     final rawList = rawData is List
         ? rawData
-        : rawData is Map<String, dynamic> && rawData['items'] is List
-            ? rawData['items'] as List
-            : <dynamic>[];
+        : dataMap != null && dataMap['items'] is List
+            ? dataMap['items'] as List
+            : dataMap != null && dataMap['content'] is List
+                ? dataMap['content'] as List
+                : <dynamic>[];
+
+    final items = rawList
+        .whereType<Map>()
+        .map((item) => PurchaseHistoryItem.fromJson(
+              Map<String, dynamic>.from(item),
+            ))
+        .toList();
+
+    final parsedTotal = dataMap == null
+        ? null
+        : _asInt(dataMap['totalElements'] ??
+            dataMap['totalCount'] ??
+            dataMap['totalItems'] ??
+            dataMap['total'] ??
+            dataMap['count']);
+    final parsedPage = dataMap == null
+        ? null
+        : _asInt(dataMap['page'] ??
+            dataMap['pageNo'] ??
+            dataMap['currentPage'] ??
+            dataMap['number']);
+    final parsedSize = dataMap == null
+        ? null
+        : _asInt(dataMap['size'] ?? dataMap['pageSize'] ?? dataMap['limit']);
+    final parsedTotalPages =
+        dataMap == null ? null : _asInt(dataMap['totalPages']);
+    final paginated = dataMap != null &&
+        (parsedTotal != null || parsedPage != null || parsedTotalPages != null);
 
     return PurchaseHistoryResponse(
       message: json['message']?.toString(),
-      statusCode: json['statusCode'] is int
-          ? json['statusCode'] as int
-          : int.tryParse('${json['statusCode']}'),
+      statusCode: _asInt(json['statusCode']),
       success: json['success'] == true,
-      data: rawList
-          .whereType<Map>()
-          .map((item) => PurchaseHistoryItem.fromJson(
-                Map<String, dynamic>.from(item),
-              ))
-          .toList(),
+      data: items,
+      totalCount: parsedTotal ?? items.length,
+      currentPage: parsedPage ?? 0,
+      pageSize: parsedSize,
+      totalPages: parsedTotalPages ?? (items.isEmpty ? 0 : 1),
+      isPaginated: paginated,
+    );
+  }
+}
+
+class DeletePurchaseHistoryResponse {
+  const DeletePurchaseHistoryResponse({
+    this.success = false,
+    this.message,
+    this.statusCode,
+    this.data,
+  });
+
+  final bool success;
+  final String? message;
+  final int? statusCode;
+  final DeletePurchaseHistoryData? data;
+
+  factory DeletePurchaseHistoryResponse.fromJson(Map<String, dynamic> json) {
+    final rawData = json['data'];
+    DeletePurchaseHistoryData? parsedData;
+    if (rawData is Map<String, dynamic>) {
+      parsedData = DeletePurchaseHistoryData.fromJson(rawData);
+    } else if (rawData is Map) {
+      parsedData = DeletePurchaseHistoryData.fromJson(
+        Map<String, dynamic>.from(rawData),
+      );
+    }
+
+    return DeletePurchaseHistoryResponse(
+      success: json['success'] == true,
+      message: json['message']?.toString(),
+      statusCode: _asInt(json['statusCode']),
+      data: parsedData,
+    );
+  }
+}
+
+class DeletePurchaseHistoryData {
+  const DeletePurchaseHistoryData({
+    this.userId,
+    this.purchaseId,
+    this.deleted = false,
+  });
+
+  final int? userId;
+  final int? purchaseId;
+  final bool deleted;
+
+  factory DeletePurchaseHistoryData.fromJson(Map<String, dynamic> json) {
+    return DeletePurchaseHistoryData(
+      userId: _asInt(json['userId']),
+      purchaseId: _asInt(json['purchaseId']),
+      deleted: json['deleted'] == true,
     );
   }
 }
@@ -57,6 +153,9 @@ class PurchaseHistoryItem {
     this.orderId,
     this.transactionId,
     this.rawStatus,
+    this.purchaseType,
+    this.expiryDate,
+    this.giftedByName,
   });
 
   final int? id;
@@ -82,6 +181,15 @@ class PurchaseHistoryItem {
 
   /// Status exactly as returned by the API (e.g. SUCCESS, CANCELLED).
   final String? rawStatus;
+
+  /// Optional purchase type returned by the API (may be null).
+  final String? purchaseType;
+
+  /// Optional content expiry date returned by the API (may be null).
+  final DateTime? expiryDate;
+
+  /// Optional gift sender name if provided by the API (may be null).
+  final String? giftedByName;
 
   PurchaseStatus get status => PurchaseStatus.fromRaw(rawStatus);
 
@@ -153,6 +261,9 @@ class PurchaseHistoryItem {
         'transactionStatus',
         'purchaseStatus',
       ]),
+      purchaseType: _firstText(json, const ['purchaseType']),
+      expiryDate: _asDateTime(json['expiryDate']),
+      giftedByName: _firstText(json, const ['giftedByName']),
     );
   }
 }

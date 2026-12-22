@@ -8,6 +8,7 @@ import 'package:ott/app/provider/purchase_history_provider.dart';
 import 'package:ott/app/provider/themeProvider.dart';
 import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:ott/app/widgets/content_type_chip.dart';
+import 'package:ott/app/widgets/delete_purchase_history_dialog.dart';
 import 'package:ott/app/widgets/responsive_poster_image.dart';
 import 'package:ott/app/widgets/show_toast.dart';
 import 'package:ott/data/models/response/purchase_history_response.dart';
@@ -44,6 +45,8 @@ class PurchaseHistoryPage extends StatefulWidget {
 }
 
 class _PurchaseHistoryPageState extends State<PurchaseHistoryPage> {
+  final ScrollController _scrollController = ScrollController();
+
   @override
   void initState() {
     super.initState();
@@ -51,6 +54,12 @@ class _PurchaseHistoryPageState extends State<PurchaseHistoryPage> {
       if (!mounted) return;
       context.read<PurchaseHistoryProvider>().fetchPurchaseHistory();
     });
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
   }
 
   String _filterLabel(AppLocalizations l10n, String value) {
@@ -175,6 +184,15 @@ class _PurchaseHistoryPageState extends State<PurchaseHistoryPage> {
     }
 
     if (provider.items.isEmpty) {
+      if (provider.isFiltered) {
+        return _EmptyState(
+          icon: Icons.filter_list_off_rounded,
+          title: 'No matching purchases',
+          subtitle: 'No purchase history matches the selected filters.',
+          actionLabel: 'Reset Filters',
+          onAction: provider.resetFilters,
+        );
+      }
       return _EmptyState(
         icon: Icons.receipt_long_outlined,
         title: l10n.noPurchaseHistory,
@@ -185,16 +203,46 @@ class _PurchaseHistoryPageState extends State<PurchaseHistoryPage> {
     final list = RefreshIndicator(
       onRefresh: provider.fetchPurchaseHistory,
       child: ListView.separated(
+        controller: _scrollController,
+        key: const PageStorageKey<String>('purchase_history_list'),
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         itemCount: provider.items.length,
         separatorBuilder: (_, __) => const SizedBox(height: 14),
-        itemBuilder: (context, index) =>
-            _PurchaseHistoryCard(item: provider.items[index]),
+        itemBuilder: (context, index) {
+          final item = provider.items[index];
+          return _PurchaseHistoryCard(
+            key: ValueKey('purchase_history_card_${item.id ?? index}_$index'),
+            item: item,
+            isDeleting: provider.isDeletingItem(item.id),
+            onDelete: () => _handleDeletePurchase(context, provider, item),
+          );
+        },
       ),
     );
+
+    final content = provider.isPaginated && provider.totalCount > 0
+        ? Column(
+            children: [
+              Expanded(child: list),
+              _PaginationBar(
+                totalCount: provider.totalCount,
+                currentPage: provider.currentPage,
+                totalPages: provider.totalPages,
+                isBusy: provider.isRefreshing || provider.isLoading,
+                onPrevious: provider.currentPage > 0
+                    ? () => provider.goToPage(provider.currentPage - 1)
+                    : null,
+                onNext: provider.currentPage + 1 < provider.totalPages
+                    ? () => provider.goToPage(provider.currentPage + 1)
+                    : null,
+              ),
+            ],
+          )
+        : list;
+
     final refreshError = provider.error;
-    if (refreshError == null) return list;
+    if (refreshError == null) return content;
     // Failed refresh: the loaded history stays; non-blocking notice.
     return Column(
       children: [
@@ -206,8 +254,39 @@ class _PurchaseHistoryPageState extends State<PurchaseHistoryPage> {
           compact: true,
           onRetry: provider.fetchPurchaseHistory,
         ),
-        Expanded(child: list),
+        Expanded(child: content),
       ],
+    );
+  }
+
+  Future<void> _handleDeletePurchase(
+    BuildContext context,
+    PurchaseHistoryProvider provider,
+    PurchaseHistoryItem item,
+  ) async {
+    final l10n = AppLocalizations.of(context)!;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final title =
+        item.content?.title ?? item.itemTitle ?? l10n.purchasedContent;
+
+    final result = await showDeletePurchaseHistoryDialog(
+      context,
+      contentTitle: title,
+      onConfirmDelete: () => provider.deletePurchaseHistory(item),
+    );
+
+    if (!mounted || result == null) return;
+    if (result.isUnauthorized) return;
+    if (messenger == null) return;
+    messenger.clearSnackBars();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(result.message),
+        backgroundColor:
+            result.success ? const Color(0xFF2E7D32) : const Color(0xFFC62828),
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
     );
   }
 
@@ -402,9 +481,16 @@ class _StatusStyle {
 }
 
 class _PurchaseHistoryCard extends StatelessWidget {
-  const _PurchaseHistoryCard({required this.item});
+  const _PurchaseHistoryCard({
+    super.key,
+    required this.item,
+    required this.isDeleting,
+    required this.onDelete,
+  });
 
   final PurchaseHistoryItem item;
+  final bool isDeleting;
+  final VoidCallback onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -516,6 +602,48 @@ class _PurchaseHistoryCard extends StatelessWidget {
                     Text(
                       l10n.amountPaid,
                       style: TextStyle(fontSize: 11, color: mutedText),
+                    ),
+                    const SizedBox(height: 8),
+                    Tooltip(
+                      message: 'Delete purchase history',
+                      child: Material(
+                        color: Colors.transparent,
+                        borderRadius: BorderRadius.circular(8),
+                        child: InkWell(
+                          key: ValueKey('delete_purchase_history_${item.id}'),
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: isDeleting ? null : onDelete,
+                          child: Container(
+                            width: 32,
+                            height: 32,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: theme.primaryColor.withValues(
+                                  alpha: isDeleting ? 0.25 : 0.55,
+                                ),
+                              ),
+                            ),
+                            alignment: Alignment.center,
+                            child: isDeleting
+                                ? SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      valueColor: AlwaysStoppedAnimation<Color>(
+                                        theme.primaryColor,
+                                      ),
+                                    ),
+                                  )
+                                : Icon(
+                                    Icons.delete_outline_rounded,
+                                    size: 18,
+                                    color: theme.primaryColor,
+                                  ),
+                          ),
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -654,12 +782,16 @@ class _StatusPill extends StatelessWidget {
         children: [
           Icon(style.icon, size: 13, color: style.color),
           const SizedBox(width: 4),
-          Text(
-            style.label,
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              color: style.color,
+          Flexible(
+            child: Text(
+              style.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: style.color,
+              ),
             ),
           ),
         ],
@@ -755,6 +887,69 @@ class _DashedDivider extends StatelessWidget {
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+class _PaginationBar extends StatelessWidget {
+  const _PaginationBar({
+    required this.totalCount,
+    required this.currentPage,
+    required this.totalPages,
+    required this.isBusy,
+    this.onPrevious,
+    this.onNext,
+  });
+
+  final int totalCount;
+  final int currentPage;
+  final int totalPages;
+  final bool isBusy;
+  final VoidCallback? onPrevious;
+  final VoidCallback? onNext;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final mutedText = theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.7);
+    final label = totalCount == 1 ? '1 record' : '$totalCount records';
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      decoration: BoxDecoration(
+        color: theme.scaffoldBackgroundColor,
+        border: Border(
+          top: BorderSide(color: theme.dividerColor.withValues(alpha: 0.5)),
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              totalPages > 1
+                  ? '$label • Page ${currentPage + 1} of $totalPages'
+                  : label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, color: mutedText),
+            ),
+          ),
+          if (totalPages > 1) ...[
+            IconButton(
+              icon: const Icon(Icons.chevron_left_rounded),
+              tooltip: 'Previous page',
+              onPressed: isBusy ? null : onPrevious,
+              visualDensity: VisualDensity.compact,
+            ),
+            IconButton(
+              icon: const Icon(Icons.chevron_right_rounded),
+              tooltip: 'Next page',
+              onPressed: isBusy ? null : onNext,
+              visualDensity: VisualDensity.compact,
+            ),
+          ],
+        ],
       ),
     );
   }
