@@ -29,6 +29,7 @@ val hasReleaseKeystore = keystorePropertiesFile.exists() &&
 android {
     namespace = "com.filmytell.ott"
     compileSdk = 36
+    ndkVersion = "28.2.13676358"
 
     // ✅ Required for desugaring + Java 17
     compileOptions {

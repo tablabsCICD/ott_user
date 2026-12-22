@@ -47,6 +47,10 @@ class PurchaseHistoryProvider extends BaseProvider {
   bool _hasLoaded = false;
   String? _error;
 
+  /// Monotonic counter so stale/out-of-order fetch responses can never
+  /// override a newer successful result or set a stale error banner.
+  int _fetchGeneration = 0;
+
   /// The query (dates + type + page) [_items] belongs to; a failed refresh of
   /// the same query keeps them.
   String? _itemsQuery;
@@ -134,6 +138,7 @@ class PurchaseHistoryProvider extends BaseProvider {
     bool preserveErrorsOnFailure = false,
     int? overridePage,
   }) async {
+    final generation = ++_fetchGeneration;
     final targetPage = overridePage ?? _currentPage;
     if (!_isValidDateRange(_selectedFromDate, _selectedToDate)) {
       _isLoading = false;
@@ -155,11 +160,17 @@ class PurchaseHistoryProvider extends BaseProvider {
       _error = null;
     }
     notifyListeners();
+    final formattedFromDate =
+        DateFormat('yyyy-MM-dd').format(_selectedFromDate);
+    final formattedToDate = DateFormat('yyyy-MM-dd').format(_selectedToDate);
     final query =
-        '$_selectedFromDate|$_selectedToDate|$selectedType|${_isPaginated ? targetPage : 0}';
+        '$formattedFromDate|$formattedToDate|$selectedType|${_isPaginated ? targetPage : 0}';
 
     try {
       final user = await _preferences.getUser();
+      if (generation != _fetchGeneration) {
+        return {'success': false, 'message': ''};
+      }
       if (user?.id == null) {
         if (!preserveErrorsOnFailure) {
           _items = <PurchaseHistoryItem>[];
@@ -171,9 +182,6 @@ class PurchaseHistoryProvider extends BaseProvider {
         return {'success': false, 'message': appL10n().msgUserNotFoundPeriod};
       }
 
-      final formattedFromDate =
-          DateFormat('yyyy-MM-dd').format(_selectedFromDate);
-      final formattedToDate = DateFormat('yyyy-MM-dd').format(_selectedToDate);
       final url = ApiConstant.purchaseHistory(
         user!.id!,
         formattedFromDate,
@@ -188,9 +196,24 @@ class PurchaseHistoryProvider extends BaseProvider {
       _log('[PURCHASE_HISTORY]',
           'RESPONSE status=${response.statusCode} duration=${stopwatch.elapsedMilliseconds}ms');
 
+      if (generation != _fetchGeneration) {
+        _log('[PURCHASE_HISTORY]',
+            'DISCARDED STALE RESPONSE gen=$generation current=$_fetchGeneration');
+        return {'success': false, 'message': ''};
+      }
+
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body) as Map<String, dynamic>;
         _logResponseShape(body);
+        if (body['success'] == false) {
+          final msg = ApiErrors.extractMessage(body) ??
+              appL10n().msgFailedToLoadPurchaseHistory;
+          if (!preserveErrorsOnFailure) {
+            _clearItemsUnlessSameQuery(query);
+            _error = msg;
+          }
+          return {'success': false, 'message': msg};
+        }
         final parsed = PurchaseHistoryResponse.fromJson(body);
         _items = parsed.data;
         _itemsQuery = query;
@@ -208,17 +231,17 @@ class PurchaseHistoryProvider extends BaseProvider {
         };
       }
 
+      final msg = ApiErrors.extractMessage(response.body) ??
+          appL10n().msgFailedToLoadPurchaseHistory;
       if (!preserveErrorsOnFailure) {
         _clearItemsUnlessSameQuery(query);
-        _error = ApiErrors.extractMessage(response.body) ??
-            appL10n().msgFailedToLoadPurchaseHistory;
+        _error = msg;
       }
-      return {
-        'success': false,
-        'message': ApiErrors.extractMessage(response.body) ??
-            appL10n().msgFailedToLoadPurchaseHistory,
-      };
+      return {'success': false, 'message': msg};
     } catch (error, stackTrace) {
+      if (generation != _fetchGeneration) {
+        return {'success': false, 'message': ''};
+      }
       _log('[PURCHASE_HISTORY]',
           'EXCEPTION ${error.runtimeType}: $error\n${stackTrace.toString().split('\n').take(5).join('\n')}');
       final failure = ApiErrors.fromException(error, source: 'purchaseHistory');
@@ -231,10 +254,12 @@ class PurchaseHistoryProvider extends BaseProvider {
       }
       return {'success': false, 'message': msg};
     } finally {
-      _isLoading = false;
-      _isRefreshing = false;
-      _hasLoaded = true;
-      notifyListeners();
+      if (generation == _fetchGeneration) {
+        _isLoading = false;
+        _isRefreshing = false;
+        _hasLoaded = true;
+        notifyListeners();
+      }
     }
   }
 
@@ -318,6 +343,10 @@ class PurchaseHistoryProvider extends BaseProvider {
       }
 
       if (result.success) {
+        // Invalidate any earlier in-flight GET so it cannot resurrect the
+        // deleted item or overwrite state with a stale error.
+        _fetchGeneration++;
+
         // Remove ONLY the exact purchase history record (never by content.id).
         final beforeCount = _items.length;
         _items = _items
