@@ -10,6 +10,7 @@ import 'package:ott/app/widgets/continue_watching_banner.dart';
 import 'package:ott/data/models/content.dart';
 import 'package:ott/data/models/response/get_dashboard_data.dart';
 import 'package:ott/data/models/user.dart';
+import 'package:ott/app/widgets/customtextfield.dart';
 import 'package:ott/data/themes/custom_theme.dart';
 import 'package:ott/l10n/app_localizations.dart';
 import 'package:ott/app/provider/themeProvider.dart';
@@ -179,6 +180,39 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(milliseconds: 100));
   }
+
+  testWidgets('profile popup email: same rules as Edit Profile', (tester) async {
+    tester.view.physicalSize = const Size(390 * 3, 844 * 3);
+    tester.view.devicePixelRatio = 3.0;
+    addTearDown(tester.view.reset);
+    await pumpHomeScreen(tester);
+    final home = find.byType(HomePage);
+    (tester.state(home) as dynamic).stage1ProfilePopUp(tester.element(home));
+    await tester.pump(const Duration(seconds: 1));
+
+    final email = find.descendant(
+        of: find.widgetWithText(CustomTextField, 'Email (Optional)'),
+        matching: find.byType(TextFormField));
+    expect(email, findsOneWidget);
+    final field = tester.state<FormFieldState<String>>(email);
+    for (final ok in [
+      'swati+test@gmail.com',
+      ' swati@studio.technology ',
+      'swati@company.co.in',
+      '', // optional
+    ]) {
+      await tester.enterText(email, ok);
+      expect(field.validate(), isTrue, reason: ok);
+    }
+    await tester.enterText(email, 'swati@gmail');
+    expect(field.validate(), isFalse);
+    await tester.pump();
+    expect(field.errorText, 'Enter a valid email');
+    await tester.enterText(email, 'swati+test@gmail.com');
+    await tester.pump();
+    expect(field.errorText, isNull, reason: 'clears itself');
+    await cleanUpHomeScreen(tester);
+  });
 
   group('Home Screen UI Recreation & Redesign Tests', () {
     testWidgets(

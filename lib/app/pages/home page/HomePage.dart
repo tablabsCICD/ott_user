@@ -10,6 +10,7 @@ import 'package:ott/app/widgets/api_error_view.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:ott/app/core/constant/image_constant.dart';
+import 'package:ott/app/core/utils/email_validator.dart';
 import 'package:ott/app/core/utils/image_url_utils.dart';
 import 'package:ott/app/core/utils/content_type.dart';
 import 'package:ott/app/core/utils/release_date_formatter.dart';
@@ -2921,15 +2922,19 @@ class _HomePageState extends State<HomePage>
                         label: lang.homeEmailOptional,
                         hintText: lang.enterEmail,
                         textInputType: TextInputType.emailAddress,
+                        // Same rules as Edit Profile: optional, the saved
+                        // address is accepted, and a shown error clears as
+                        // soon as the address is valid.
+                        autovalidateMode:
+                            AutovalidateMode.onUserInteractionIfError,
                         validator: (val) {
-                          if (val != null && val.trim().isNotEmpty) {
-                            final emailRegex =
-                                RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$');
-                            if (!emailRegex.hasMatch(val.trim())) {
-                              return lang.enterEmail;
-                            }
+                          final email = (val ?? '').trim();
+                          if (email.isEmpty ||
+                              email == provider.userObject.emailId?.trim() ||
+                              isValidEmail(email)) {
+                            return null;
                           }
-                          return null;
+                          return lang.enterEmail;
                         },
                       ),
                       const SizedBox(height: 12),
